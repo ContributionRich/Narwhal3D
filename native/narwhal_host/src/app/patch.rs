@@ -43,6 +43,24 @@ pub(super) struct Sticky {
     /// None = Auto (OURS).
     pub spacing: Option<f64>,
     pub preserve: bool,
+    /// Method: 0 = Plate (OCCT plate fit), 1 = LoopFill (trimmed loop fill,
+    /// geometry_core `patch_loopfill`), 2 = Square (four-sided untrimmed,
+    /// geometry_core `patch_square`).
+    pub method: u8,
+    /// Continuity for LoopFill surface sides: 0 = G0, 1 = G1, 2 = G2.
+    pub continuity: u8,
+    /// Per-edge continuity overrides for the two-edge blend (None = Auto,
+    /// i.e. use `continuity`): first/second picked edge.
+    pub cont_a: Option<u8>,
+    pub cont_b: Option<u8>,
+    /// Bulge (tangent-length) factors for the two-edge blend (None = 1).
+    pub bulge_a: Option<f64>,
+    pub bulge_b: Option<f64>,
+    /// Running as the BlendSrf command (first/second-edge prompts).
+    pub blend_srf: bool,
+    /// The pop-out tool window (floating-palette style) shows while Patch or
+    /// BlendSrf runs. `ToolWindow=On/Off` (or the window's close button).
+    pub tool_window: bool,
 }
 
 impl Default for Sticky {
@@ -57,6 +75,14 @@ impl Default for Sticky {
             delete: false,
             spacing: None,
             preserve: false,
+            method: 0,
+            continuity: 1,
+            cont_a: None,
+            cont_b: None,
+            bulge_a: None,
+            bulge_b: None,
+            blend_srf: false,
+            tool_window: true,
         }
     }
 }
@@ -72,7 +98,8 @@ fn yes(b: bool) -> &'static str {
 fn options(s: &Sticky) -> String {
     format!(
         "( SamplePointSpacing={} USpans={} VSpans={} Stiffness={} AdjustTangency={} \
-         AutomaticTrim={} StartingSurface={} PreserveEdges={} DeleteInput={} )",
+         AutomaticTrim={} StartingSurface={} PreserveEdges={} DeleteInput={} Method={} \
+         Continuity={} ContinuityA={} ContinuityB={} BulgeA={} BulgeB={} ToolWindow={} )",
         s.spacing
             .map(narwhal_pure_core::coords_message::py_format_g)
             .unwrap_or_else(|| "Auto".into()),
@@ -83,19 +110,67 @@ fn options(s: &Sticky) -> String {
         yes(s.trim),
         yes(s.start),
         yes(s.preserve),
-        yes(s.delete)
+        yes(s.delete),
+        ["Plate", "LoopFill", "Square"][s.method as usize],
+        ["G0", "G1", "G2"][s.continuity as usize],
+        s.cont_a.map_or("Auto", |c| ["G0", "G1", "G2"][c as usize]),
+        s.cont_b.map_or("Auto", |c| ["G0", "G1", "G2"][c as usize]),
+        s.bulge_a
+            .map(narwhal_pure_core::coords_message::py_format_g)
+            .unwrap_or_else(|| "Auto".into()),
+        s.bulge_b
+            .map(narwhal_pure_core::coords_message::py_format_g)
+            .unwrap_or_else(|| "Auto".into()),
+        yes(s.tool_window)
     )
 }
 
-pub(super) fn prompt(s: &Sticky, empty: bool) -> String {
+pub(super) fn prompt(s: &Sticky, empty: bool, edges: usize) -> String {
+    if s.blend_srf {
+        let g = |c: u8| ["G0", "G1", "G2"][c as usize];
+        let ba = s
+            .bulge_a
+            .map(narwhal_pure_core::coords_message::py_format_g)
+            .unwrap_or_else(|| "Auto".into());
+        let bb = s
+            .bulge_b
+            .map(narwhal_pure_core::coords_message::py_format_g)
+            .unwrap_or_else(|| "Auto".into());
+        let opts = format!(
+            "( Continuity={} ContinuityA={} ContinuityB={} BulgeA={} BulgeB={} )",
+            g(s.continuity),
+            s.cont_a.map_or("Auto", g),
+            s.cont_b.map_or("Auto", g),
+            ba,
+            bb
+        );
+        return match edges {
+            0 => format!("Select first edge to blend from {opts}"),
+            1 => format!("Select second edge to blend from {opts}"),
+            _ => format!("Press Enter to build the blend {opts}"),
+        };
+    }
     if empty {
-        format!(
-            "Select curves, points, meshes and surfaces to patch {}. Press Enter when done",
-            options(s)
-        )
+        if s.method >= 1 {
+            format!(
+                "Select curves and surface edges around the opening to patch {}. \
+                 Press Enter when done",
+                options(s)
+            )
+        } else {
+            format!(
+                "Select curves, points, point clouds and meshes to fit surface through (or click surface \
+                 edges around an opening for Method=LoopFill) {}. Press Enter when done",
+                options(s)
+            )
+        }
     } else {
         format!("Press Enter to build the patch {}", options(s))
     }
+}
+
+fn expr_none() -> Option<f64> {
+    None
 }
 
 /// One option word (`Key=Value`, or a bare toggle); `Err` = the message to show.
@@ -140,6 +215,86 @@ pub(super) fn option(word: &str, s: &mut Sticky) -> Result<(), String> {
                 }
             },
         },
+        "method" => match v.as_deref() {
+            Some("loopfill" | "loop" | "x") => s.method = 1,
+            Some("square") => s.method = 2,
+            Some("plate") => s.method = 0,
+            None => s.method = if s.method == 0 { 1 } else { 0 },
+            Some(o) => {
+                return Err(format!(
+                    "Patch: {word}: Method must be Plate, LoopFill or Square, not {o}"
+                ))
+            }
+        },
+        "continuity" => match v.as_deref() {
+            Some("g0" | "position") => s.continuity = 0,
+            Some("g1" | "tangency") => s.continuity = 1,
+            Some("g2" | "curvature") => s.continuity = 2,
+            _ => {
+                return Err(format!(
+                    "Patch: {word}: Continuity must be G0, G1 or G2"
+                ))
+            }
+        },
+        "continuitya" => match v.as_deref() {
+            Some("g0" | "position") => s.cont_a = Some(0),
+            Some("g1" | "tangency") => s.cont_a = Some(1),
+            Some("g2" | "curvature") => s.cont_a = Some(2),
+            Some("auto") => s.cont_a = None,
+            _ => {
+                return Err(format!(
+                    "Patch: {word}: ContinuityA must be G0, G1, G2 or Auto"
+                ))
+            }
+        },
+        "continuityb" => match v.as_deref() {
+            Some("g0" | "position") => s.cont_b = Some(0),
+            Some("g1" | "tangency") => s.cont_b = Some(1),
+            Some("g2" | "curvature") => s.cont_b = Some(2),
+            Some("auto") => s.cont_b = None,
+            _ => {
+                return Err(format!(
+                    "Patch: {word}: ContinuityB must be G0, G1, G2 or Auto"
+                ))
+            }
+        },
+        "bulge" | "bulgea" | "bulgeb" => {
+            let parsed = match v.as_deref() {
+                Some("auto") => expr_none(),
+                _ => v.as_deref()
+                    .and_then(|t| t.parse::<f64>().ok())
+                    .filter(|x| *x > 0.0 && x.is_finite())
+                    .map(Some)
+                    .unwrap_or_else(|| {
+                        // refined below by the error arm
+                        Some(f64::NAN)
+                    }),
+            };
+            match parsed {
+                Some(x) if x.is_finite() && x > 0.0 => {
+                    if k == "bulge" || k == "bulgea" {
+                        s.bulge_a = Some(x);
+                    }
+                    if k == "bulge" || k == "bulgeb" {
+                        s.bulge_b = Some(x);
+                    }
+                }
+                Some(_) => {
+                    return Err(format!(
+                        "Patch: {word}: Bulge must be a number greater than 0 (or Auto)"
+                    ))
+                }
+                None => {
+                    if k == "bulge" || k == "bulgea" {
+                        s.bulge_a = None;
+                    }
+                    if k == "bulge" || k == "bulgeb" {
+                        s.bulge_b = None;
+                    }
+                }
+            }
+        },
+        "toolwindow" | "tool" => s.tool_window = flag(s.tool_window)?,
         "startingsurfacepull" => {
             return Err(format!(
                 "Patch: {word}: StartingSurfacePull is not implemented yet (the OCCT plate \
@@ -238,8 +393,339 @@ pub(super) fn message(r: &[f64; 9], has_curves: bool, has_points: bool, has_edge
     msg
 }
 
+/// geometry_core `patch_loopfill_v1`: the trimmed face (BinTools) and its report
+/// (loop deviation, guide deviation, max tangency angle, spans u/v, trimmed,
+/// degree, side count, samples).
+#[cfg(feature = "exact")]
+pub(super) fn fit_loopfill(input: &Value) -> Result<(Vec<u8>, [f64; 9]), String> {
+    extern "C" {
+        fn narwhal_geometry_core_patch_loopfill_v1(
+            input: *const u8,
+            input_length: usize,
+            output: *mut u8,
+            capacity: usize,
+            report: *mut f64,
+            detail: *mut u8,
+            detail_capacity: usize,
+        ) -> i64;
+    }
+    let payload = input.to_string();
+    let mut capacity = 1 << 16;
+    loop {
+        let mut out = vec![0u8; capacity];
+        let mut report = [f64::NAN; 9];
+        let mut detail = vec![0u8; 1024];
+        let n = unsafe {
+            narwhal_geometry_core_patch_loopfill_v1(
+                payload.as_ptr(),
+                payload.len(),
+                out.as_mut_ptr(),
+                capacity,
+                report.as_mut_ptr(),
+                detail.as_mut_ptr(),
+                detail.len(),
+            )
+        };
+        if n < 0 {
+            let end = detail.iter().position(|&b| b == 0).unwrap_or(detail.len());
+            let d = String::from_utf8_lossy(&detail[..end]).into_owned();
+            return Err(if d.is_empty() {
+                format!("the loop-fill patch failed ({n})")
+            } else {
+                d
+            });
+        }
+        let n = n as usize;
+        if n <= capacity {
+            out.truncate(n);
+            return Ok((out, report));
+        }
+        capacity = n;
+    }
+}
+#[cfg(not(feature = "exact"))]
+pub(super) fn fit_loopfill(_: &Value) -> Result<(Vec<u8>, [f64; 9]), String> {
+    Err("needs the exact (OCCT) build of the native host".into())
+}
+
+/// The LoopFill result line: the loop fit and tangency achieved, reported.
+pub(super) fn message_loopfill(r: &[f64; 9], has_surfaces: bool, continuity: u8) -> String {
+    let g = |x: f64| narwhal_pure_core::coords_message::py_format_g(x.max(1e-12));
+    if r[5] == 0.0 {
+        // Untrimmed loft (2 edges, or sections): report slots carry CV
+        // counts and both degrees.
+        let deg_v = if r[7] > 0.0 { r[7] as u64 } else { r[6] as u64 };
+        return format!(
+            "Patch (loop fill): 1 surface created ({} x {} CVs, degree {} x {}); \
+             boundary fit within {}",
+            r[3] as u64,
+            r[4] as u64,
+            r[6] as u64,
+            deg_v,
+            g(r[0])
+        );
+    }
+    let mut msg = format!(
+        "Patch (loop fill): 1 trimmed surface created ({} x {} CVs, degree {}); \
+         loop fit within {}",
+        r[3] as u64 + r[6] as u64,
+        r[4] as u64 + r[6] as u64,
+        r[6] as u64,
+        g(r[0])
+    );
+    if r[1].is_finite() && r[1] > 0.0 {
+        msg += &format!(", guides within {}", g(r[1]));
+    }
+    if has_surfaces {
+        msg += &format!(", {} degrees of the surfaces", g(r[2]));
+    }
+    let _ = continuity;
+    msg
+}
+
+/// geometry_core `patch_square_v1`: the untrimmed face (BinTools) and its
+/// report (boundary gap, tangency angle, curvature mismatch, spans u/v,
+/// folds, degrees, sides).
+#[cfg(feature = "exact")]
+pub(super) fn fit_square(input: &Value) -> Result<(Vec<u8>, [f64; 9]), String> {
+    extern "C" {
+        fn narwhal_geometry_core_patch_square_v1(
+            input: *const u8,
+            input_length: usize,
+            output: *mut u8,
+            capacity: usize,
+            report: *mut f64,
+            detail: *mut u8,
+            detail_capacity: usize,
+        ) -> i64;
+    }
+    let payload = input.to_string();
+    let mut capacity = 1 << 16;
+    loop {
+        let mut out = vec![0u8; capacity];
+        let mut report = [f64::NAN; 9];
+        let mut detail = vec![0u8; 1024];
+        let n = unsafe {
+            narwhal_geometry_core_patch_square_v1(
+                payload.as_ptr(),
+                payload.len(),
+                out.as_mut_ptr(),
+                capacity,
+                report.as_mut_ptr(),
+                detail.as_mut_ptr(),
+                detail.len(),
+            )
+        };
+        if n < 0 {
+            let end = detail.iter().position(|&b| b == 0).unwrap_or(detail.len());
+            let d = String::from_utf8_lossy(&detail[..end]).into_owned();
+            return Err(if d.is_empty() {
+                format!("the Square patch failed ({n})")
+            } else {
+                d
+            });
+        }
+        let n = n as usize;
+        if n <= capacity {
+            out.truncate(n);
+            return Ok((out, report));
+        }
+        capacity = n;
+    }
+}
+#[cfg(not(feature = "exact"))]
+pub(super) fn fit_square(_: &Value) -> Result<(Vec<u8>, [f64; 9]), String> {
+    Err("needs the exact (OCCT) build of the native host".into())
+}
+
+/// The Square result line: achieved boundary fit, tangency and curvature.
+pub(super) fn message_square(r: &[f64; 9]) -> String {
+    let g = |x: f64| narwhal_pure_core::coords_message::py_format_g(x.max(1e-12));
+    let mut msg = format!(
+        "Patch (Square): 1 surface created ({} x {} CVs, spans {} x {}, degree {} x {}); \
+         boundary fit within {}, tangency within {} degrees, curvature within {}%",
+        r[3] as u64 + r[6] as u64,
+        r[4] as u64 + r[7] as u64,
+        r[3] as u64,
+        r[4] as u64,
+        r[6] as u64,
+        r[7] as u64,
+        g(r[0]),
+        g(r[1]),
+        g(r[2] * 100.0)
+    );
+    if r[5] > 0.0 {
+        msg += &format!(" (net has {} folded quads)", r[5] as u64);
+    }
+    msg
+}
+
 /// The StartingSurface=Yes step's prompt.
 pub(super) const START_PROMPT: &str = "Select the starting surface";
+
+impl App {
+    /// Sync the pop-out tool window's labels with the running Patch/BlendSrf
+    /// command: visible while it runs (and `ToolWindow` is on), hidden with
+    /// it. The rect is remembered in the HostUi between runs.
+    pub(super) fn sync_patch_tool(&mut self) {
+        let running = matches!(&self.shapec, Some(r) if r.name == "Patch");
+        if !running || !self.shapec_sticky.patch.tool_window {
+            self.hud.patch_tool_view = None;
+            self.hud.patch_tool_drag = None;
+            return;
+        }
+        let s = &self.shapec_sticky.patch;
+        let (edges, picked) = self
+            .shapec
+            .as_ref()
+            .map_or((0, 0), |r| (r.edges.len(), r.picked.len()));
+        let g = |c: u8| ["G0", "G1", "G2"][c as usize].to_string();
+        let auto_g = |o: Option<u8>| o.map_or_else(|| "Auto".to_string(), g);
+        let bulge = |o: Option<f64>| {
+            o.map(narwhal_pure_core::coords_message::py_format_g)
+                .unwrap_or_else(|| "Auto".into())
+        };
+        let status = if s.blend_srf {
+            format!("Edges picked: {edges}")
+        } else {
+            format!("Edges: {edges}  Objects: {picked}")
+        };
+        if self.hud.patch_tool_rect.is_none() {
+            let scale = self.hud.chrome_state.scale.max(0.5);
+            self.hud.patch_tool_rect = Some(crate::ui::patch_tool_default_rect(
+                self.width as f64,
+                self.height as f64,
+                scale,
+            ));
+        }
+        self.hud.patch_tool_view = Some(crate::ui::PatchToolView {
+            title: if s.blend_srf { "BlendSrf" } else { "Patch" }.into(),
+            method: ["Plate", "LoopFill", "Square"][s.method as usize].into(),
+            continuity: g(s.continuity),
+            cont_a: auto_g(s.cont_a),
+            cont_b: auto_g(s.cont_b),
+            bulge_a: bulge(s.bulge_a),
+            bulge_b: bulge(s.bulge_b),
+            status,
+        });
+    }
+
+    /// A press on the tool window (window pixels, y down): handled here and
+    /// never reaching the viewport pick. `None` = the press misses the window.
+    pub(super) fn patch_tool_press(&mut self, x: f64, y: f64) -> Option<Changed> {
+        self.hud.patch_tool_view.as_ref()?;
+        let rect = self.hud.patch_tool_rect?;
+        if x < rect[0] || y < rect[1] || x >= rect[0] + rect[2] || y >= rect[1] + rect[3] {
+            return None;
+        }
+        let scale = self.hud.chrome_state.scale.max(0.5);
+        let act = crate::ui::patch_tool_rows(rect, scale)
+            .into_iter()
+            // Reverse: the Close button sits inside the Title row's rect and
+            // is pushed after it, so the last match wins there.
+            .rev()
+            .find(|(r, _)| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3])
+            .map(|(_, a)| a);
+        let redraw = Changed {
+            redraw: true,
+            ..Default::default()
+        };
+        Some(match act {
+            Some(crate::ui::PatchToolAct::Title) => {
+                self.hud.patch_tool_drag = Some((x - rect[0], y - rect[1]));
+                redraw
+            }
+            Some(crate::ui::PatchToolAct::Close) => {
+                let _ = option("ToolWindow=Off", &mut self.shapec_sticky.patch);
+                self.sync_patch_tool();
+                redraw
+            }
+            Some(crate::ui::PatchToolAct::Build) => {
+                let c = self.type_text("\n");
+                self.sync_patch_tool();
+                c
+            }
+            Some(crate::ui::PatchToolAct::Cancel) => {
+                let c = self.type_text("\u{1b}");
+                self.sync_patch_tool();
+                c
+            }
+            Some(a) => self.patch_tool_apply(a),
+            // On the window but no control: swallow (never pick behind it).
+            None => redraw,
+        })
+    }
+
+    /// One tool-window control: the SAME option word the command line would
+    /// take, through [`option`], so refusals and effects match exactly.
+    fn patch_tool_apply(&mut self, act: crate::ui::PatchToolAct) -> Changed {
+        use crate::ui::PatchToolAct as A;
+        let s = &self.shapec_sticky.patch;
+        let word: String = match act {
+            A::Method => {
+                format!("Method={}", ["LoopFill", "Square", "Plate"][s.method as usize])
+            }
+            A::Continuity => format!("Continuity=G{}", (s.continuity + 1) % 3),
+            A::ContinuityA => {
+                let next = match s.cont_a {
+                    None => Some(0),
+                    Some(2) => None,
+                    Some(c) => Some(c + 1),
+                };
+                match next {
+                    None => "ContinuityA=Auto".into(),
+                    Some(c) => format!("ContinuityA=G{c}"),
+                }
+            }
+            A::ContinuityB => {
+                let next = match s.cont_b {
+                    None => Some(0),
+                    Some(2) => None,
+                    Some(c) => Some(c + 1),
+                };
+                match next {
+                    None => "ContinuityB=Auto".into(),
+                    Some(c) => format!("ContinuityB=G{c}"),
+                }
+            }
+            A::BulgeAMinus | A::BulgeAPlus | A::BulgeAValue => {
+                let d = if act == A::BulgeAMinus { -0.25 } else { 0.25 };
+                bulge_word("BulgeA", s.bulge_a, d)
+            }
+            A::BulgeBMinus | A::BulgeBPlus | A::BulgeBValue => {
+                let d = if act == A::BulgeBMinus { -0.25 } else { 0.25 };
+                bulge_word("BulgeB", s.bulge_b, d)
+            }
+            // Handled in patch_tool_press; unreachable here.
+            A::Title | A::Close | A::Status | A::Build | A::Cancel => {
+                return Changed {
+                    redraw: true,
+                    ..Default::default()
+                }
+            }
+        };
+        if let Err(e) = option(&word, &mut self.shapec_sticky.patch) {
+            self.hud.cmd.message(e);
+        }
+        self.shapec_ask();
+        self.sync_patch_tool();
+        Changed {
+            redraw: true,
+            ..Default::default()
+        }
+    }
+}
+
+/// A bulge stepper word: current (Auto = 1) plus `d`, clamped to >= 0.05 and
+/// rounded to cents so the prompt and the window always agree.
+fn bulge_word(key: &str, cur: Option<f64>, d: f64) -> String {
+    let v = ((cur.unwrap_or(1.0) + d) * 100.0).round() / 100.0;
+    let v = v.max(0.05);
+    format!(
+        "{key}={}",
+        narwhal_pure_core::coords_message::py_format_g(v)
+    )
+}
 
 impl App {
     /// The starting-surface step typed: an object's name picks it; Enter cancels.
@@ -264,7 +750,75 @@ impl App {
                 ..Default::default()
             };
         }
-        self.patch_run(picked, Some(word.to_string()))
+        let edges = self
+            .shapec
+            .as_ref()
+            .map(|r| r.edges.clone())
+            .unwrap_or_default();
+        self.patch_run(picked, Some(word.to_string()), edges)
+    }
+
+    /// A viewport click for Patch with Method=LoopFill/Square: if a surface
+    /// edge is under the cursor, pick it (highlighted) and report the count;
+    /// `None` lets the caller fall back to picking whole objects (curves).
+    pub(super) fn patch_edge_click(&mut self, x: f64, y: f64) -> Option<Changed> {
+        let (name, line) = self.edge_at(x, y)?;
+
+        let k = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .position(|o| o.id_string() == name)?;
+        let oid = self.scene.doc.objects[k].id;
+        let edge = self
+            .scene
+            .exact
+            .get(&oid)?
+            .edge_ids
+            .get(line - 1)
+            .copied()?;
+        let shown = self.object_display_name(k);
+        let switched = self.shapec_sticky.patch.method == 0;
+        let (already, count) = {
+            let r = self.shapec.as_mut()?;
+            let already = r.edges.contains(&(name.clone(), edge));
+            if !already {
+                r.edges.push((name.clone(), edge));
+            }
+            (already, r.edges.len())
+        };
+        if switched && !already {
+            self.shapec_sticky.patch.method = 1;
+        }
+        if already {
+            self.hud.cmd.message(format!(
+                "Patch: that edge of {shown} is already picked ({count} edges)"
+            ));
+            return Some(super::exactcmds::quiet());
+        }
+        let part = (
+            u128::from_le_bytes(oid),
+            narwhal_host_select::PartKind::Edge,
+            edge,
+        );
+        if !self.sel_parts.contains(&part) {
+            self.sel_parts.push(part);
+        }
+        if switched && !already {
+            self.hud.cmd.message(format!(
+                "Patch: edge of {shown} picked ({count} edges) -- Method=LoopFill; \
+                 click the edges around the opening, then Enter"
+            ));
+        } else {
+            self.hud.cmd.message(format!(
+                "Patch: edge of {shown} picked ({count} edges)"
+            ));
+        }
+        Some(Changed {
+            upload: true,
+            ..super::exactcmds::quiet()
+        })
     }
 
     /// The exact (BinTools) shape of a surface object.
@@ -276,8 +830,14 @@ impl App {
     }
 
     /// Fits the patch through `names` (the plate fit runs on the exact worker), deformed
-    /// from `start` when given.
-    pub(super) fn patch_run(&mut self, names: Vec<String>, start: Option<String>) -> Changed {
+    /// from `start` when given. `edges` are picked surface edges (object id,
+    /// OCCT edge index) for Method=LoopFill/Square.
+    pub(super) fn patch_run(
+        &mut self,
+        names: Vec<String>,
+        start: Option<String>,
+        edges: Vec<(String, u32)>,
+    ) -> Changed {
         let what = "Patch";
         let s = self.shapec_sticky.patch.clone();
         let (mut curves, mut points, mut surfaces) = (Vec::new(), Vec::new(), Vec::new());
@@ -334,7 +894,7 @@ impl App {
                 }
             }
         };
-        if curves.is_empty() && surfaces.is_empty() && points.len() < 3 {
+        if curves.is_empty() && surfaces.is_empty() && points.len() < 3 && edges.is_empty() {
             return self.shapec_hole_end(format!(
                 "{what}: pick at least one curve or surface, or three points. Nothing was changed."
             ));
@@ -345,6 +905,127 @@ impl App {
             !points.is_empty(),
             !surfaces.is_empty(),
         );
+        if s.method == 1 || s.method == 2 {
+            // Trimmed loop fill (method 1) and Square (method 2,
+            // four-sided untrimmed): the picked curves/surfaces' edges are
+            // the boundary; curve sides are G0, surface sides take
+            // Continuity. Points, meshes, point clouds and a starting
+            // surface are refused by name.
+            let mname = if s.method == 2 { "Square" } else { "LoopFill" };
+            // Picked surface edges: each contributes its own sampled side.
+            let mut edge_inputs: Vec<Value> = Vec::new();
+            for (ename, eidx) in &edges {
+                let Some(o) = self
+                    .scene
+                    .doc
+                    .objects
+                    .iter()
+                    .find(|o| o.id_string() == *ename)
+                else {
+                    return self.shapec_hole_end(format!(
+                        "{what}: {ename}: no longer in the document"
+                    ));
+                };
+                if !matches!(o.geometry, Geometry::Solid(_) | Geometry::Brep { .. }) {
+                    return self.shapec_hole_end(format!(
+                        "{what}: {ename} is not a surface (picked edges come from surfaces)"
+                    ));
+                }
+                match self.patch_shape(o.id) {
+                    Ok(b) => edge_inputs.push(json!({
+                        "surface": super::intersect::native_master_recipe(&b),
+                        "edge": eidx,
+                    })),
+                    Err(e) => {
+                        return self.shapec_hole_end(format!("{what}: {ename}: {e}"));
+                    }
+                }
+            }
+            if !points.is_empty() {
+                return self.shapec_hole_end(format!(
+                    "{what}: Method={mname} takes the boundary's curves and surfaces only \
+                     (points, meshes and point clouds are not supported yet). \
+                     Nothing was changed."
+                ));
+            }
+            if !start.is_null() {
+                return self.shapec_hole_end(format!(
+                    "{what}: Method={mname} does not take a starting surface. \
+                     Nothing was changed."
+                ));
+            }
+            if curves.is_empty() && surfaces.is_empty() && edge_inputs.is_empty() {
+                return self.shapec_hole_end(format!(
+                    "{what}: Method={mname} needs the boundary's curves, surfaces or \
+                     picked edges. Nothing was changed."
+                ));
+            }
+            if s.method == 1 && (s.u > 35 || s.v > 35) {
+                return self.shapec_hole_end(format!(
+                    "{what}: Method=LoopFill CVs are USpans/VSpans + 5 (degree 5), \
+                     at most 40. Nothing was changed."
+                ));
+            }
+            let has_surfaces = !surfaces.is_empty();
+            let cont = ["G0", "G1", "G2"][s.continuity as usize];
+            let mut input = if s.method == 2 {
+                // Square: spans/degree auto from the continuity (USpans and
+                // VSpans do not apply).
+                json!({"curves": curves, "surfaces": surfaces, "edges": edge_inputs,
+                    "tol": tol, "continuity": cont})
+            } else {
+                json!({"curves": curves, "surfaces": surfaces, "edges": edge_inputs,
+                    "tol": tol, "cvs_u": s.u + 5, "cvs_v": s.v + 5, "degree": 5,
+                    "continuity": cont, "fair": 1.0})
+            };
+            if let Some(ca) = s.cont_a {
+                input["continuity_a"] = json!(["G0", "G1", "G2"][ca as usize]);
+            }
+            if let Some(cb) = s.cont_b {
+                input["continuity_b"] = json!(["G0", "G1", "G2"][cb as usize]);
+            }
+            if let Some(ba) = s.bulge_a {
+                input["bulge_a"] = json!(ba);
+            }
+            if let Some(bb) = s.bulge_b {
+                input["bulge_b"] = json!(bb);
+            }
+            let target = names
+                .first()
+                .cloned()
+                .or_else(|| edges.first().map(|e| e.0.clone()))
+                .expect("a boundary input was picked");
+            self.shapec_set_target(target);
+            let color = color.unwrap_or(crate::edit::DEFAULT_COLOR);
+            let continuity = s.continuity;
+            let square = s.method == 2;
+            let build: super::boolean_bg::Build = Box::new(move || {
+                let (bytes, report) = if square {
+                    fit_square(&input).map_err(|e| format!("{what}: {e}. Nothing was changed."))?
+                } else {
+                    fit_loopfill(&input).map_err(|e| format!("{what}: {e}. Nothing was changed."))?
+                };
+                let face = super::intersect::native_master_recipe(&bytes);
+                Ok(super::boolean_bg::Built {
+                    made: vec![super::exact_solid(what, face)?],
+                    remove: Vec::new(),
+                    color,
+                    extra: None,
+                    suffix: Some(if square {
+                        message_square(&report)
+                    } else {
+                        message_loopfill(&report, has_surfaces, continuity)
+                    }),
+                })
+            });
+            return self.shapec_spawn_or_publish(what, build);
+        }
+        if !edges.is_empty() {
+            self.hud.cmd.message(
+                "Patch: picked edges are used by Method=LoopFill/Square only (ignored by the plate fit)"
+                    .to_string(),
+            );
+        }
         let input = json!({"curves": curves, "points": points, "surfaces": surfaces,
             "start": start, "spans_u": s.u, "spans_v": s.v, "tangency": s.tangency,
             "trim": s.trim, "tol": tol, "stiffness": s.stiffness,
@@ -388,9 +1069,9 @@ mod tests {
         assert_eq!((s.u, s.v, s.tangency, s.trim), (4, 7, true, false));
         assert_eq!((s.stiffness, s.delete), (250.0, true));
         assert!(
-            prompt(&s, false).contains("Stiffness=250 "),
+            prompt(&s, false, 0).contains("Stiffness=250 "),
             "{}",
-            prompt(&s, false)
+            prompt(&s, false, 0)
         );
         assert!(option("Stiffness=0.5", &mut s)
             .unwrap_err()
@@ -406,16 +1087,16 @@ mod tests {
     #[test]
     fn spacing_preserve_and_pull_options() {
         let mut s = Sticky::default();
-        assert!(prompt(&s, true).contains("SamplePointSpacing=Auto "));
+        assert!(prompt(&s, true, 0).contains("SamplePointSpacing=Auto "));
         option("SamplePointSpacing=0.5", &mut s).unwrap();
         assert_eq!(s.spacing, Some(0.5));
-        assert!(prompt(&s, false).contains("SamplePointSpacing=0.5 "));
+        assert!(prompt(&s, false, 0).contains("SamplePointSpacing=0.5 "));
         assert!(option("SamplePointSpacing=0", &mut s).is_err());
         assert_eq!(s.spacing, Some(0.5));
         option("SamplePointSpacing=Auto", &mut s).unwrap();
         assert_eq!(s.spacing, None);
         option("PreserveEdges", &mut s).unwrap();
-        assert!(s.preserve && prompt(&s, false).contains("PreserveEdges=Yes "));
+        assert!(s.preserve && prompt(&s, false, 0).contains("PreserveEdges=Yes "));
         let e = option("StartingSurfacePull=5", &mut s).unwrap_err();
         assert!(
             e.contains("StartingSurfacePull is not implemented yet"),
@@ -535,6 +1216,317 @@ mod tests {
         let d =
             ((f[0][0] - 5.0).powi(2) + (f[0][1] - 5.0).powi(2) + (f[0][2] - 4.0).powi(2)).sqrt();
         assert!(d < 1e-2, "the cloud point is {d} from the patch");
+    }
+
+    #[test]
+    fn method_and_continuity_options() {
+        let mut s = Sticky::default();
+        option("Method=LoopFill", &mut s).unwrap();
+        assert_eq!(s.method, 1);
+        assert!(prompt(&s, true, 0).contains("Method=LoopFill "));
+        option("Method=Square", &mut s).unwrap();
+        assert_eq!(s.method, 2);
+        assert!(prompt(&s, true, 0).contains("Method=Square "));
+        assert!(prompt(&s, true, 0).contains("Continuity=G1 "));
+        option("Continuity=G2", &mut s).unwrap();
+        assert_eq!(s.continuity, 2);
+        option("ContinuityA=G0", &mut s).unwrap();
+        option("ContinuityB=G2", &mut s).unwrap();
+        assert_eq!((s.cont_a, s.cont_b), (Some(0), Some(2)));
+        assert!(prompt(&s, true, 0).contains("ContinuityA=G0 "));
+        assert!(prompt(&s, true, 0).contains("ContinuityB=G2 "));
+        option("ContinuityA=Auto", &mut s).unwrap();
+        assert_eq!(s.cont_a, None);
+        option("BulgeA=1.5", &mut s).unwrap();
+        assert_eq!(s.bulge_a, Some(1.5));
+        assert!(option("BulgeA=0", &mut s).is_err());
+        assert_eq!(s.bulge_a, Some(1.5), "a refusal changes nothing");
+        option("Bulge=2", &mut s).unwrap();
+        assert_eq!((s.bulge_a, s.bulge_b), (Some(2.0), Some(2.0)));
+        option("Continuity=Tangency", &mut s).unwrap();
+        assert_eq!(s.continuity, 1);
+        assert!(option("Continuity=G9", &mut s).is_err());
+        assert_eq!(s.continuity, 1, "a refusal changes nothing");
+        option("ToolWindow=Off", &mut s).unwrap();
+        assert!(!s.tool_window);
+        assert!(prompt(&s, true, 0).contains("ToolWindow=No "));
+        option("ToolWindow", &mut s).unwrap();
+        assert!(s.tool_window, "bare ToolWindow toggles back on");
+        option("Method=Plate", &mut s).unwrap();
+        assert_eq!(s.method, 0);
+    }
+
+    /// Method=LoopFill over the saddle's four boundary lines: ONE trimmed face,
+    /// ONE Undo record, reported as the loop fill.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn a_loopfill_square_is_one_trimmed_face() {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        let z = |x: f64, y: f64| [x, y, x * y / 10.0];
+        let c = [z(0., 0.), z(10., 0.), z(10., 10.), z(0., 10.)];
+        for i in 0..4 {
+            line(&mut a, c[i], c[(i + 1) % 4]);
+        }
+        a.sync();
+        a.scene.selected = (0..4).collect();
+        typed(&mut a, "Patch\nMethod=LoopFill\n\n");
+        let t = a.hud.cmd.transcript();
+        let l = t
+            .iter()
+            .find(|l| l.starts_with("Patch (loop fill): 1 trimmed surface created"))
+            .unwrap_or_else(|| panic!("{t:?}"));
+        assert!(l.contains("degree 5"), "{l}");
+        assert_eq!(a.scene.doc.objects.len(), 5);
+        let Geometry::Solid(s) = &a.scene.doc.objects[4].geometry else {
+            panic!("{:?}", a.hud.cmd.transcript())
+        };
+        let i = crate::exact::inspect_brep(&crate::exact::brep_bytes(s).unwrap()).unwrap();
+        assert_eq!(i.kinds.iter().sum::<u64>(), 1, "one face: {:?}", i.kinds);
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 4);
+    }
+
+    /// Method=Square over the saddle's four boundary lines: ONE untrimmed
+    /// face, ONE Undo record.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn a_square_patch_is_one_untrimmed_face() {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        let z = |x: f64, y: f64| [x, y, x * y / 10.0];
+        let c = [z(0., 0.), z(10., 0.), z(10., 10.), z(0., 10.)];
+        for i in 0..4 {
+            line(&mut a, c[i], c[(i + 1) % 4]);
+        }
+        a.sync();
+        a.scene.selected = (0..4).collect();
+        typed(&mut a, "Patch\nMethod=Square\n\n");
+        let t = a.hud.cmd.transcript();
+        let l = t
+            .iter()
+            .find(|l| l.starts_with("Patch (Square): 1 surface created"))
+            .unwrap_or_else(|| panic!("{t:?}"));
+        assert!(l.contains("boundary fit within"), "{l}");
+        assert_eq!(a.scene.doc.objects.len(), 5);
+        let Geometry::Solid(s) = &a.scene.doc.objects[4].geometry else {
+            panic!("{:?}", a.hud.cmd.transcript())
+        };
+        let i = crate::exact::inspect_brep(&crate::exact::brep_bytes(s).unwrap()).unwrap();
+        assert_eq!(i.kinds.iter().sum::<u64>(), 1, "one face: {:?}", i.kinds);
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 4);
+    }
+
+    /// Surface edges selected before the command (sel_parts) seed the
+    /// LoopFill loop: the box's four top edges fill its top opening.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn preselected_surface_edges_seed_the_loopfill_loop() {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        typed(&mut a, "Box\n0,0,0\n10,10,0\n10\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "{}", a.hud.cmd.transcript().join(" | "));
+        let oid = a.scene.doc.objects[0].id;
+        let d = a.scene.exact.get(&oid).expect("displayed exact box");
+        let mut seeded = 0usize;
+        for (line, edge) in d.edges.iter().zip(&d.edge_ids) {
+            let top = line.iter().all(|p| (p[2] - 10.0).abs() < 1e-9);
+            let perimeter = line
+                .iter()
+                .all(|p| (p[0].abs() < 1e-9 || (p[0] - 10.0).abs() < 1e-9) && (p[1].abs() < 1e-9 || (p[1] - 10.0).abs() < 1e-9));
+            let spans = line.iter().any(|p| p[0].abs() < 1e-9)
+                && line.iter().any(|p| (p[0] - 10.0).abs() < 1e-9)
+                || line.iter().any(|p| p[1].abs() < 1e-9)
+                    && line.iter().any(|p| (p[1] - 10.0).abs() < 1e-9);
+            if top && perimeter && spans {
+                a.sel_parts.push((
+                    u128::from_le_bytes(oid),
+                    narwhal_host_select::PartKind::Edge,
+                    *edge,
+                ));
+                seeded += 1;
+            }
+        }
+        assert_eq!(seeded, 4, "top edges seeded");
+        typed(&mut a, "Patch\nMethod=LoopFill\nContinuity=G0\n\n");
+        let t = a.hud.cmd.transcript();
+        assert!(
+            t.iter().any(|l| l.starts_with("Patch (loop fill): 1 trimmed surface created")),
+            "{t:?}"
+        );
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+    }
+
+    /// Two picked edges with Method=LoopFill loft between them (untrimmed),
+    /// instead of refusing the open loop.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn loopfill_two_edges_loft_between_them() {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        line(&mut a, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0]);
+        line(&mut a, [0.0, 10.0, 0.0], [10.0, 10.0, 0.0]);
+        a.sync();
+        a.scene.selected = (0..2).collect();
+        typed(&mut a, "Patch\nMethod=LoopFill\n\n");
+        let t = a.hud.cmd.transcript();
+        assert!(
+            t.iter().any(|l| l.starts_with("Patch (loop fill): 1 surface created")),
+            "{t:?}"
+        );
+        assert_eq!(a.scene.doc.objects.len(), 3);
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 2);
+    }
+
+    /// BlendSrf with two preselected box edges:
+    /// first/second-edge prompts, then one lofted surface on Enter.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn blend_srf_prompts_and_builds() {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        typed(&mut a, "Box\n0,0,0\n10,10,0\n10\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        let oid = a.scene.doc.objects[0].id;
+        let d = a.scene.exact.get(&oid).expect("displayed exact box");
+        let mut seeded = 0usize;
+        for (line, edge) in d.edges.iter().zip(&d.edge_ids) {
+            let top = line.iter().all(|p| (p[2] - 10.0).abs() < 1e-9);
+            let long_x = line.iter().any(|p| p[0].abs() < 1e-9)
+                && line.iter().any(|p| (p[0] - 10.0).abs() < 1e-9);
+            if top && long_x && seeded < 2 {
+                a.sel_parts.push((
+                    u128::from_le_bytes(oid),
+                    narwhal_host_select::PartKind::Edge,
+                    *edge,
+                ));
+                seeded += 1;
+            }
+        }
+        assert_eq!(seeded, 2, "two top edges seeded");
+        typed(&mut a, "BlendSrf\n");
+        assert!(
+            a.prompt().starts_with("Press Enter to build the blend"),
+            "{}",
+            a.prompt()
+        );
+        typed(&mut a, "Continuity=Curvature\n\n");
+        let t = a.hud.cmd.transcript();
+        assert!(
+            t.iter().any(|l| l.starts_with("Patch (loop fill): 1 surface created")),
+            "{t:?}"
+        );
+        assert_eq!(a.scene.doc.objects.len(), 2);
+    }
+
+    /// The pop-out tool window's pure layout: every row inside the rect,
+    /// the expected acts present, height accounted for.
+    #[test]
+    fn patch_tool_layout_rows_fit_the_window() {
+        use crate::ui::{patch_tool_default_rect, patch_tool_height, patch_tool_rows, PatchToolAct as A};
+        let rect = [10.0, 20.0, 300.0, patch_tool_height(1.0)];
+        let rows = patch_tool_rows(rect, 1.0);
+        for (r, _) in &rows {
+            assert!(r[0] >= rect[0] && r[1] >= rect[1], "{r:?} escapes top-left");
+            assert!(r[0] + r[2] <= rect[0] + rect[2] + 1e-9, "{r:?} escapes right");
+            assert!(r[1] + r[3] <= rect[1] + rect[3] + 1e-9, "{r:?} escapes bottom");
+        }
+        for act in [
+            A::Title, A::Close, A::Method, A::Continuity, A::ContinuityA, A::ContinuityB,
+            A::BulgeAMinus, A::BulgeAValue, A::BulgeAPlus,
+            A::BulgeBMinus, A::BulgeBValue, A::BulgeBPlus,
+            A::Status, A::Build, A::Cancel,
+        ] {
+            assert!(rows.iter().any(|(_, a)| *a == act), "{act:?} missing");
+        }
+        let d = patch_tool_default_rect(640.0, 400.0, 1.0);
+        assert!(d[0] + d[2] <= 640.0 && d[1] + d[3] <= 400.0, "{d:?} off-window");
+    }
+
+    /// BlendSrf pops the tool window out; its buttons drive the same sticky
+    /// state as the command-line options, Close hides it without cancelling,
+    /// ToolWindow=On brings it back, Build finishes the command.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn blend_srf_tool_window_pops_out_and_drives_options() {
+        use crate::ui::{patch_tool_rows, PatchToolAct as A};
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        typed(&mut a, "Box\n0,0,0\n10,10,0\n10\n");
+        let oid = a.scene.doc.objects[0].id;
+        let d = a.scene.exact.get(&oid).expect("displayed exact box");
+        let mut seeded = 0usize;
+        for (line, edge) in d.edges.iter().zip(&d.edge_ids) {
+            let top = line.iter().all(|p| (p[2] - 10.0).abs() < 1e-9);
+            let long_x = line.iter().any(|p| p[0].abs() < 1e-9)
+                && line.iter().any(|p| (p[0] - 10.0).abs() < 1e-9);
+            if top && long_x && seeded < 2 {
+                a.sel_parts.push((
+                    u128::from_le_bytes(oid),
+                    narwhal_host_select::PartKind::Edge,
+                    *edge,
+                ));
+                seeded += 1;
+            }
+        }
+        assert_eq!(seeded, 2);
+        typed(&mut a, "BlendSrf\n");
+        let view = a.hud.patch_tool_view.clone().expect("tool window popped out");
+        assert_eq!(view.title, "BlendSrf");
+        assert_eq!(view.status, "Edges picked: 2");
+        let click_act = |a: &mut App, act: A| {
+            let rect = a.hud.patch_tool_rect.expect("tool rect");
+            let scale = a.hud.chrome_state.scale.max(0.5);
+            let (r, _) = patch_tool_rows(rect, scale)
+                .into_iter()
+                .find(|(_, x)| *x == act)
+                .expect("row present");
+            a.click(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        };
+        // Continuity cycles G1 -> G2 in the sticky state and the window.
+        click_act(&mut a, A::Continuity);
+        assert_eq!(a.shapec_sticky.patch.continuity, 2);
+        assert_eq!(a.hud.patch_tool_view.as_ref().unwrap().continuity, "G2");
+        // Bulge steppers: Auto(1) +0.25 (button and value box alike), -0.25.
+        click_act(&mut a, A::BulgeAPlus);
+        assert_eq!(a.shapec_sticky.patch.bulge_a, Some(1.25));
+        click_act(&mut a, A::BulgeAValue);
+        assert_eq!(a.shapec_sticky.patch.bulge_a, Some(1.5));
+        click_act(&mut a, A::BulgeAMinus);
+        assert_eq!(a.shapec_sticky.patch.bulge_a, Some(1.25));
+        // A press on the title bar starts a drag, never a viewport pick.
+        click_act(&mut a, A::Title);
+        assert_eq!(a.shapec.as_ref().unwrap().edges.len(), 2);
+        // Close hides the window; the command keeps running.
+        click_act(&mut a, A::Close);
+        assert!(a.hud.patch_tool_view.is_none());
+        assert!(a.shapec.is_some(), "command still running after Close");
+        // Typed option brings it back, synced.
+        typed(&mut a, "ToolWindow=On\n");
+        assert!(a.hud.patch_tool_view.is_some());
+        // Build finishes the command like Enter and the window goes away.
+        click_act(&mut a, A::Build);
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        assert!(a.hud.patch_tool_view.is_none());
+    }
+
+    /// Method=LoopFill refuses picked points by name and changes nothing.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn loopfill_refuses_points() {
+        let mut a = app();
+        saddle(&mut a);
+        typed(&mut a, "Patch\nMethod=LoopFill\n\n");
+        let t = a.hud.cmd.transcript();
+        assert!(
+            t.iter().any(|l| l.contains("curves and surfaces only")),
+            "{t:?}"
+        );
+        assert_eq!(a.scene.doc.objects.len(), 5);
     }
 
     /// One trimmed NURBS face through the saddle's boundary and centre point, ONE Undo

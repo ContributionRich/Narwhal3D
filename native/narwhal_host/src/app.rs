@@ -5270,6 +5270,7 @@ impl App {
         self.sync_layers();
         self.sync_properties();
         self.sync_display_panel();
+        self.sync_patch_tool();
         let now = self.selection_names();
         if now != self.seen_selection {
             if !self.seen_selection.is_empty() {
@@ -9379,6 +9380,23 @@ impl App {
                 ..Default::default()
             };
         }
+        // The Patch/BlendSrf tool window drags by its title bar.
+        if let Some((dx, dy)) = self.hud.patch_tool_drag {
+            self.cursor = Some((x, y));
+            let scale = self.hud.chrome_state.scale.max(0.5);
+            let w = crate::ui::PATCH_TOOL_W * scale;
+            let h = crate::ui::patch_tool_height(scale);
+            if let Some(r) = self.hud.patch_tool_rect.as_mut() {
+                r[0] = (x - dx).clamp(0.0, (self.width as f64 - w).max(0.0));
+                r[1] = (y - dy).clamp(0.0, (self.height as f64 - h).max(0.0));
+                r[2] = w;
+                r[3] = h;
+            }
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
         let _ = self.chrome_input(ChromeInput::PointerMove { x, y });
         self.cursor = Some((x, y));
         self.library_pointer(x, y);
@@ -9776,6 +9794,12 @@ impl App {
         if let Some(c) = self.dialog_input(narwhal_host_chrome::DialogInput::Up { x, y }) {
             return c;
         }
+        if self.hud.patch_tool_drag.take().is_some() {
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
         if self.dock_resize.take().is_some() {
             return Changed {
                 redraw: true,
@@ -10129,6 +10153,11 @@ impl App {
             if !on_name {
                 self.layer_rename_commit(false);
             }
+        }
+        // The Patch/BlendSrf tool window is above the viewports: a press on
+        // it drives the command's options, never a viewport pick.
+        if let Some(c) = self.patch_tool_press(x, y) {
+            return c;
         }
         // The floating panel is above the viewports (and their dividers).
         if let Some(r) =

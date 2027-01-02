@@ -62,6 +62,7 @@ pub(super) const NAMES: &[&str] = &[
     "CutPlane",
     "NetworkSrf",
     "Patch",
+    "BlendSrf",
     "CurvatureGraph",
     "ExtractCurvatureGraph",
     "CreateUVCrv",
@@ -186,6 +187,9 @@ pub(super) struct Running {
     pub(super) name: &'static str,
     stage: Stage,
     pub(super) picked: Vec<String>,
+    /// Patch (Method=LoopFill/Square): picked surface edges as (object id,
+    /// OCCT edge index), clicked or preselected before the command.
+    pub(super) edges: Vec<(String, u32)>,
     /// ArraySrf / Bounce / ContinueCurve / MoveCrv: their step state.
     pub(super) step: super::step_cmds::State,
     /// RemapCPlane: the source CPlane (active when the command started).
@@ -772,6 +776,18 @@ impl App {
     pub(super) fn shapec_command(&mut self, word: &str) -> Option<Changed> {
         let name = *NAMES.iter().find(|n| n.eq_ignore_ascii_case(word))?;
         self.hud.cmd.set_last(name);
+        // BlendSrf runs the Patch flow in LoopFill
+        // mode with its own prompts; a plain Patch run clears the flag.
+        let name = if name == "BlendSrf" {
+            self.shapec_sticky.patch.method = 1;
+            self.shapec_sticky.patch.blend_srf = true;
+            "Patch"
+        } else {
+            if name == "Patch" {
+                self.shapec_sticky.patch.blend_srf = false;
+            }
+            name
+        };
         if let Err(e) = self.ensure_authority() {
             self.hud.cmd.message(format!("{name}: {e}"));
             return Some(quiet());
@@ -854,10 +870,37 @@ impl App {
                 _ => Stage::Solid,
             }
         };
+        // Patch: edge parts selected before the command seed the picked
+        // edges (used by Method=LoopFill/Square; the method may be typed
+        // after the command starts).
+        let edges_seed: Vec<(String, u32)> = if name == "Patch" {
+            let mut v: Vec<(String, u32)> = Vec::new();
+            for p in &self.sel_parts {
+                if p.1 == narwhal_host_select::PartKind::Edge {
+                    let id = hd::Id(p.0.to_le_bytes());
+                    if let Some(o) = self
+                        .scene
+                        .doc
+                        .objects
+                        .iter()
+                        .find(|o| o.id == id.0)
+                    {
+                        let s = o.id_string();
+                        if !v.contains(&(s.clone(), p.2)) {
+                            v.push((s, p.2));
+                        }
+                    }
+                }
+            }
+            v
+        } else {
+            Vec::new()
+        };
         self.shapec = Some(Running {
             name,
             stage,
             picked,
+            edges: edges_seed,
             source: self.scene.camera().cplane,
             copy: false,
             solid,
@@ -930,9 +973,11 @@ impl App {
                 super::netsrf::PROMPT_PICK.to_string()
             }
             ("NetworkSrf", Stage::Objects) => super::netsrf::PROMPT_GO.to_string(),
-            ("Patch", Stage::Objects) => {
-                super::patch::prompt(&self.shapec_sticky.patch, r.picked.is_empty())
-            }
+            ("Patch", Stage::Objects) => super::patch::prompt(
+                &self.shapec_sticky.patch,
+                r.picked.is_empty() && r.edges.is_empty(),
+                r.edges.len(),
+            ),
             // OURS: the prompt wording.
             ("ShowKnots", Stage::Objects) => {
                 "Select curves to show knots ( Off ). Press Enter when done".to_string()
@@ -1063,6 +1108,8 @@ impl App {
             },
         };
         self.post_ask(text);
+        // The Patch/BlendSrf tool window (if any) follows the same prompt.
+        self.sync_patch_tool();
     }
 
     fn convert_options(&self, r: &Running) -> String {
@@ -1206,6 +1253,7 @@ impl App {
             name,
             stage,
             picked: if takes_objects { picked } else { Vec::new() },
+            edges: Vec::new(),
             source: self.scene.camera().cplane,
             copy: false,
             solid: None,
@@ -1472,6 +1520,7 @@ impl App {
                         self.hud.cmd.message(e);
                     }
                     self.shapec_ask();
+                    self.sync_patch_tool();
                     return quiet();
                 }
                 if name == "NetworkSrf" && !word.is_empty() {
@@ -1493,7 +1542,7 @@ impl App {
                     || (name == "ThicknessAnalysis"
                         && self.draft_angle.thickness
                         && !self.draft_angle.ids.is_empty());
-                if r.picked.is_empty() && !reapply {
+                if r.picked.is_empty() && r.edges.is_empty() && !reapply {
                     return self.shapec_end(format!("{name}: nothing selected"), false);
                 }
                 if name == "DisableClippingPlane" {
@@ -1530,7 +1579,8 @@ impl App {
                 }
                 if name == "Patch" {
                     let picked = r.picked.clone();
-                    return self.patch_run(picked, None);
+                    let edges = r.edges.clone();
+                    return self.patch_run(picked, None, edges);
                 }
                 if name == "NetworkSrf" {
                     let picked = r.picked.clone();
@@ -1851,6 +1901,20 @@ impl App {
         };
         match stage {
             Stage::Objects | Stage::Solid => {
+                // Patch: a click on a surface edge picks that edge (the
+                // loop's boundary), not the whole surface (switching the
+                // method to LoopFill); a click elsewhere picks objects as
+                // before.
+                if stage == Stage::Objects
+                    && self
+                        .shapec
+                        .as_ref()
+                        .is_some_and(|r| r.name == "Patch")
+                {
+                    if let Some(changed) = self.patch_edge_click(x, y) {
+                        return changed;
+                    }
+                }
                 let Some(k) = self.pick_object(x, y) else {
                     return Changed::default();
                 };
@@ -1875,7 +1939,8 @@ impl App {
                     }
                     if r.name == "Patch" {
                         let picked = r.picked.clone();
-                        return self.patch_run(picked, Some(id));
+                        let edges = r.edges.clone();
+                        return self.patch_run(picked, Some(id), edges);
                     }
                     if matches!(
                         r.name,

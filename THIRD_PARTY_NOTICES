@@ -133,6 +133,23 @@ SOFTWARE.
 - CDR generations outside the embedded range can still use an optional local TraceDraw CLI fallback. Development runtime staging pins and verifies the same revision, but the executable is not bundled.
 - Inkscape, Poppler, Ghostscript, LibreOffice, and the TraceDraw CLI are not included. Features requiring them report the missing optional dependency; they do not claim those tools are bundled.
 
+blender-nurbs Patch solver (Rust port in smart_patch)
+------------------------------------------------------
+Use: `native/smart_patch/src/loopfill.rs` and `native/smart_patch/src/square.rs`
+are Rust ports of the Patch (trimmed N-sided fill) and Square
+(four-sided) solvers from `blender_nurbs/patch.py` and
+`blender_nurbs/square.py` in blender-nurbs v0.21.1 (commit 509bf41), by
+cekuhnen. The Patch port covers the four-corner split, geodesic (u, v)
+layout, the G0/G1/G2 least-squares net solve with guide curves (G2 by
+damped Gauss-Newton) and the geometric fairness passes; the Square port
+covers the CV-row boolean-sum net with its least-squares refinement
+(G0/G1/G2 per side). Not ported: Patch per-edge tension, Square's
+matched-neighbour layout path and planar re-trim.
+Source: https://github.com/cekuhnen/blender-nurbs/tree/v0.21.1
+License: GNU General Public License v3.0 or later (GPL-3.0-or-later), the
+same license as Narwhal 3D (GPL-3.0-or-later throughout the
+upstream project).
+
 Trademarks
 ----------
 

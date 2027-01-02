@@ -138,6 +138,934 @@ pub fn patch(json: &[u8]) -> Result<(Vec<u8>, [f64; REPORT_LEN]), Refusal> {
     Ok((crate::recipe::serialize_top(&replay)?, report))
 }
 
+extern "C" {
+    fn narwhal_occt_adapter_replay_loopfill_sample(
+        context: *mut std::ffi::c_void,
+        curve_count: usize,
+        surface_count: usize,
+        out: *mut f64,
+        capacity: usize,
+        required: *mut usize,
+        edge_count: usize,
+        edge_indices: *const i32,
+    ) -> i32;
+    fn narwhal_occt_adapter_replay_loopfill_build_untrimmed(
+        context: *mut std::ffi::c_void,
+        curve_count: usize,
+        surface_count: usize,
+        degree_u: i32,
+        degree_v: i32,
+        nu: i32,
+        nv: i32,
+        poles: *const f64,
+        knots_u: *const f64,
+        knots_u_len: usize,
+        knots_v: *const f64,
+        knots_v_len: usize,
+        edge_count: usize,
+        edge_indices: *const i32,
+    ) -> i32;
+    fn narwhal_occt_adapter_replay_loopfill_build(
+        context: *mut std::ffi::c_void,
+        curve_count: usize,
+        surface_count: usize,
+        degree: i32,
+        nu: i32,
+        nv: i32,
+        poles: *const f64,
+        knots_u: *const f64,
+        knots_u_len: usize,
+        knots_v: *const f64,
+        knots_v_len: usize,
+        side_uv: *const f64,
+        side_counts: *const i32,
+        side_count: usize,
+        tolerance: f64,
+        edge_count: usize,
+        edge_indices: *const i32,
+    ) -> i32;
+}
+
+/// Parse an optional positive bulge factor ("bulge_a"/"bulge_b").
+fn parse_bulge(input: &serde_json::Map<String, Value>, key: &str) -> Result<Option<f64>, Refusal> {
+    match input.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_f64()
+            .filter(|x| *x > 0.0 && x.is_finite())
+            .map(Some)
+            .ok_or_else(|| refuse(format!("the patch '{key}' must be a number greater than 0"))),
+    }
+}
+
+/// Parse the `edges` list: picked surface edges as {"surface": <recipe>,
+/// "edge": <index>} (the host's exact edge ids, TopExp::MapShapes order).
+fn parse_edge_specs(input: &serde_json::Map<String, Value>) -> Result<Vec<(Value, i32)>, Refusal> {
+    let mut out = Vec::new();
+    match input.get("edges") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(arr)) => {
+            for e in arr {
+                let obj = e
+                    .as_object()
+                    .ok_or_else(|| refuse("a picked edge must be an object {surface, edge}"))?;
+                let surf = obj
+                    .get("surface")
+                    .filter(|v| !v.is_null())
+                    .cloned()
+                    .ok_or_else(|| refuse("a picked edge needs its surface recipe"))?;
+                let idx = obj
+                    .get("edge")
+                    .and_then(Value::as_i64)
+                    .filter(|n| *n >= 0 && *n <= i32::MAX as i64)
+                    .ok_or_else(|| refuse("a picked edge needs a valid edge index"))?;
+                out.push((surf, idx as i32));
+            }
+        }
+        Some(_) => return Err(refuse("patch 'edges' must be a list")),
+    }
+    Ok(out)
+}
+
+/// Push one straight line curve (a connector side) onto the replay wires.
+fn push_line_curve(replay: &Replay, a: [f64; 3], b: [f64; 3]) -> Result<(), Refusal> {
+    crate::recipe_profiles::push_curve(
+        replay,
+        &serde_json::json!({"ctype": "line", "a": a, "b": b}),
+    )
+}
+
+/// Chaining order of the sides, the internal gaps between consecutive
+/// oriented sides, and the closing gap (last end back to the first start).
+fn chain_gaps(sides: &[patch_core::loopfill::Side]) -> (Vec<(usize, bool)>, Vec<f64>, f64) {
+    let (order, closing) = patch_core::loopfill::chain(sides);
+    let oriented: Vec<patch_core::loopfill::Side> = order
+        .iter()
+        .map(|&(i, rev)| {
+            if rev {
+                sides[i].reversed()
+            } else {
+                sides[i].clone()
+            }
+        })
+        .collect();
+    let internal: Vec<f64> = oriented
+        .windows(2)
+        .map(|w| w[0].points.last().unwrap().distance(w[1].points[0]))
+        .collect();
+    (order, internal, closing)
+}
+
+/// Should side `b` be flipped to match side `a`'s direction (the connectors
+/// between matching ends shorter than the crossed ones)?
+fn connector_reversed(a: &patch_core::loopfill::Side, b: &patch_core::loopfill::Side) -> bool {
+    let (a0, a1) = (a.points[0], *a.points.last().unwrap());
+    let (b0, b1) = (b.points[0], *b.points.last().unwrap());
+    let direct = a0.distance(b0) + a1.distance(b1);
+    let crossed = a0.distance(b1) + a1.distance(b0);
+    crossed < direct
+}
+
+fn loop_size(sides: &[patch_core::loopfill::Side]) -> f64 {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for sd in sides {
+        for pt in &sd.points {
+            for d in 0..3 {
+                lo[d] = lo[d].min(pt.component(d));
+                hi[d] = hi[d].max(pt.component(d));
+            }
+        }
+    }
+    ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2))
+        .sqrt()
+        .max(1e-300)
+}
+
+/// Build an untrimmed face from a solved net and serialize it; the report
+/// uses the untrimmed slots (CV counts in [3]/[4], 0 trimmed in [5]).
+#[allow(clippy::too_many_arguments)]
+fn finish_untrimmed(
+    replay: &Replay,
+    curve_count: usize,
+    surface_count: usize,
+    edge_indices: &[i32],
+    cvs: &[Vec<patch_core::math::Vec3>],
+    knots_u: &[f64],
+    knots_v: &[f64],
+    degree_u: usize,
+    degree_v: usize,
+    lead: [f64; 3],
+    side_count: usize,
+) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
+    let poles: Vec<f64> = cvs.iter().flatten().flat_map(|p| [p.x, p.y, p.z]).collect();
+    let status = unsafe {
+        narwhal_occt_adapter_replay_loopfill_build_untrimmed(
+            replay.context(),
+            curve_count,
+            surface_count,
+            degree_u as i32,
+            degree_v as i32,
+            cvs.len() as i32,
+            cvs[0].len() as i32,
+            poles.as_ptr(),
+            knots_u.as_ptr(),
+            knots_u.len(),
+            knots_v.as_ptr(),
+            knots_v.len(),
+            edge_indices.len(),
+            edge_indices.as_ptr(),
+        )
+    };
+    replay.check(status, "untrimmed patch")?;
+    let report = [
+        lead[0],
+        lead[1],
+        lead[2],
+        cvs.len() as f64,
+        cvs[0].len() as f64,
+        0.0,
+        degree_u as f64,
+        degree_v as f64,
+        side_count as f64,
+    ];
+    Ok((crate::recipe::serialize_top(replay)?, report))
+}
+
+fn sides_only_point(sd: &patch_core::loopfill::Side, at_end: bool) -> patch_core::math::Vec3 {
+    if at_end {
+        sd.points[0]
+    } else {
+        *sd.points.last().unwrap()
+    }
+}
+
+/// Sample the loop sides on the replay stack (curves, then surfaces' naked
+/// edges) into solver sides, with each side's has-surface flag. Buffer
+/// format: [input_count, total_samples], per input [count, has_surface],
+/// then count records of 11 doubles (point, normal, cross, curvature, t).
+fn sample_loop_sides(
+    replay: &Replay,
+    curve_count: usize,
+    surface_count: usize,
+    edge_indices: &[i32],
+) -> Result<Vec<(patch_core::loopfill::Side, bool)>, Refusal> {
+    use patch_core::math::Vec3 as Xyz;
+    let mut capacity = 1usize << 15;
+    let sampled: Vec<f64> = loop {
+        let mut out = vec![0.0f64; capacity];
+        let mut required = 0usize;
+        let status = unsafe {
+            narwhal_occt_adapter_replay_loopfill_sample(
+                replay.context(),
+                curve_count,
+                surface_count,
+                out.as_mut_ptr(),
+                capacity,
+                &mut required,
+                edge_indices.len(),
+                edge_indices.as_ptr(),
+            )
+        };
+        if status == 1 {
+            if required <= capacity {
+                return Err(refuse("the loop-fill patch sampling failed"));
+            }
+            capacity = required;
+            continue;
+        }
+        replay.check(status, "loopfill patch sampling")?;
+        out.truncate(required);
+        break out;
+    };
+    let mut pos = 0usize;
+    let take = |sampled: &[f64], pos: &mut usize| -> Result<f64, Refusal> {
+        let v = sampled
+            .get(*pos)
+            .copied()
+            .ok_or_else(|| refuse("the loop-fill patch sampling is truncated"))?;
+        *pos += 1;
+        Ok(v)
+    };
+    let input_count = take(&sampled, &mut pos)? as usize;
+    let _total_samples = take(&sampled, &mut pos)? as usize;
+    let mut sides: Vec<(patch_core::loopfill::Side, bool)> = Vec::with_capacity(input_count);
+    for _ in 0..input_count {
+        let count = take(&sampled, &mut pos)? as usize;
+        let has_surface = take(&sampled, &mut pos)? != 0.0;
+        let (mut points, mut normals, mut cross, mut curv, mut param) = (
+            Vec::with_capacity(count),
+            Vec::with_capacity(count),
+            Vec::with_capacity(count),
+            Vec::with_capacity(count),
+            Vec::with_capacity(count),
+        );
+        for _ in 0..count {
+            let mut rec = [0.0f64; 11];
+            for r in &mut rec {
+                *r = take(&sampled, &mut pos)?;
+            }
+            points.push(Xyz::new(rec[0], rec[1], rec[2]));
+            normals.push(Xyz::new(rec[3], rec[4], rec[5]));
+            cross.push(Xyz::new(rec[6], rec[7], rec[8]));
+            curv.push(rec[9]);
+            param.push(rec[10]);
+        }
+        let mut side = if has_surface {
+            patch_core::loopfill::Side::surface(points, normals, cross, curv)
+        } else {
+            patch_core::loopfill::Side::curve(points)
+        }
+        .map_err(|e| refuse(format!("the loop-fill patch failed: {e}")))?;
+        side.param = param;
+        sides.push((side, has_surface));
+    }
+    Ok(sides)
+}
+
+/// Trimmed loop-fill Patch: one trimmed B-spline face filling the closed
+/// loop the input curves / naked surface edges form, solved by
+/// `patch_core::loopfill` (Rust port of blender-nurbs' Patch solver) from
+/// OCCT-sampled sides and built back by `loopfill_adapter.inc`. Unlike the
+/// plate [`patch`], the loop itself is the trim boundary; `continuity`
+/// ("G0"/"G1"/"G2", default G1) applies to surface sides. `guides` are interior curves the
+/// surface passes through. Report: loop deviation (world), guide deviation,
+/// max tangency angle (deg), spans u, spans v, trimmed (1), degree, side
+/// count, total loop samples.
+/// Continuity tolerances the solvers themselves score against (tangent
+/// angle 0.1 degrees, relative curvature mismatch 0.10 -- see the Square
+/// side score in patch_core::square). A requested G1/G2 that the solved
+/// patch does not hold within these is refused by name and nothing is
+/// created, instead of being reported as held. The two-edge blend is
+/// exempt: its G2 is the defined 0.25-factor construction, whose
+/// mismatch is reported as-is.
+const G1_TOL_DEG: f64 = 0.1;
+const G2_TOL_REL: f64 = 0.10;
+
+fn refuse_unmet_continuity(
+    method: &str,
+    side: usize,
+    requested_g1: bool,
+    requested_g2: bool,
+    angle_deg: f64,
+    curv_rel: f64,
+) -> Result<(), Refusal> {
+    if requested_g1 && angle_deg > G1_TOL_DEG {
+        return Err(refuse(format!(
+            "the {method} patch cannot hold the requested G1 tangency on side {side} ({angle_deg:.4} degrees exceeds {G1_TOL_DEG}); nothing was created - retry with Continuity=G0"
+        )));
+    }
+    if requested_g2 && curv_rel > G2_TOL_REL {
+        return Err(refuse(format!(
+            "the {method} patch cannot hold the requested G2 curvature continuity on side {side} (relative mismatch {curv_rel:.4} exceeds {G2_TOL_REL}); nothing was created - retry with Continuity=G1"
+        )));
+    }
+    Ok(())
+}
+
+pub fn patch_loopfill(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
+    use patch_core::math::Vec3 as Xyz;
+    use patch_core::spec::Continuity;
+    let value: Value = serde_json::from_slice(json)
+        .map_err(|e| refuse(format!("the loop-fill patch input is not JSON: {e}")))?;
+    let input = value
+        .as_object()
+        .ok_or_else(|| refuse("the loop-fill patch input must be a dict"))?;
+    let list = |k: &str| -> Result<Vec<Value>, Refusal> {
+        match input.get(k) {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(Value::Array(a)) => Ok(a.clone()),
+            Some(_) => Err(refuse(format!("patch_loopfill '{k}' must be a list"))),
+        }
+    };
+    let (curves, surfaces) = (list("curves")?, list("surfaces")?);
+    let edge_specs = parse_edge_specs(input)?;
+    if curves.is_empty() && surfaces.is_empty() && edge_specs.is_empty() {
+        return Err(refuse(
+            "a loop-fill patch needs the loop's curves or surfaces",
+        ));
+    }
+    let int_opt = |k: &str, default: i64, lo: i64, hi: i64| -> Result<i64, Refusal> {
+        match input.get(k) {
+            None | Some(Value::Null) => Ok(default),
+            Some(v) => v
+                .as_i64()
+                .filter(|n| (lo..=hi).contains(n))
+                .ok_or_else(|| refuse(format!("the patch '{k}' must be an integer {lo}..{hi}"))),
+        }
+    };
+    let nu = int_opt("cvs_u", 24, 6, 40)? as usize;
+    let nv = int_opt("cvs_v", nu as i64, 6, 40)? as usize;
+    let degree = int_opt("degree", 5, 2, 5)? as usize;
+    if nu <= degree || nv <= degree {
+        return Err(refuse("the patch CV counts must exceed the degree"));
+    }
+    let fair = input.get("fair").and_then(Value::as_f64).unwrap_or(1.0);
+    if !(fair.is_finite() && fair >= 0.0) {
+        return Err(refuse("the patch fairness must be a finite number >= 0"));
+    }
+    let tol = input.get("tol").and_then(Value::as_f64).unwrap_or(1e-3);
+    if !(tol > 0.0 && tol.is_finite()) {
+        return Err(refuse("the patch tolerance must be positive"));
+    }
+    let continuity = match input.get("continuity") {
+        None | Some(Value::Null) => Continuity::G1,
+        Some(Value::String(s)) => match s.to_ascii_lowercase().as_str() {
+            "g0" => Continuity::G0,
+            "g1" => Continuity::G1,
+            "g2" => Continuity::G2,
+            _ => {
+                return Err(refuse(format!(
+                    "the patch continuity {s:?} is not implemented (G0, G1 or G2)"
+                )))
+            }
+        },
+        Some(_) => return Err(refuse("the patch continuity must be G0, G1 or G2")),
+    };
+    let cont_override = |key: &str| -> Result<Option<Continuity>, Refusal> {
+        match input.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(v)) => match v.to_ascii_lowercase().as_str() {
+                "g0" => Ok(Some(Continuity::G0)),
+                "g1" => Ok(Some(Continuity::G1)),
+                "g2" => Ok(Some(Continuity::G2)),
+                _ => Err(refuse(format!("the patch '{key}' must be G0, G1 or G2"))),
+            },
+            Some(_) => Err(refuse(format!("the patch '{key}' must be G0, G1 or G2"))),
+        }
+    };
+    let continuity_a = cont_override("continuity_a")?;
+    let continuity_b = cont_override("continuity_b")?;
+    let bulge_a = parse_bulge(input, "bulge_a")?.unwrap_or(1.0);
+    let bulge_b = parse_bulge(input, "bulge_b")?.unwrap_or(1.0);
+    let mut guides: Vec<Vec<Xyz>> = Vec::new();
+    for g in list("guides")? {
+        let arr = g
+            .as_array()
+            .ok_or_else(|| refuse("a patch guide must be a list of points"))?;
+        if arr.len() < 2 {
+            return Err(refuse("a patch guide needs at least 2 points"));
+        }
+        let mut pts = Vec::with_capacity(arr.len());
+        for p in arr {
+            let xyz = p
+                .as_array()
+                .filter(|a| a.len() == 3)
+                .and_then(|a| a.iter().map(Value::as_f64).collect::<Option<Vec<_>>>())
+                .filter(|v| v.iter().all(|x| x.is_finite()))
+                .ok_or_else(|| refuse("a patch guide point must be [x, y, z]"))?;
+            pts.push(Xyz::new(xyz[0], xyz[1], xyz[2]));
+        }
+        guides.push(pts);
+    }
+
+    let replay = Replay::new(false)?;
+    for c in &curves {
+        crate::recipe_profiles::push_curve(&replay, c)?;
+    }
+    for s in &surfaces {
+        crate::recipe::eval(&replay, s, 0)?;
+    }
+    for (surf, _) in &edge_specs {
+        crate::recipe::eval(&replay, surf, 0)?;
+    }
+    let edge_indices: Vec<i32> = edge_specs.iter().map(|(_, i)| *i).collect();
+
+    let sampled_sides = sample_loop_sides(&replay, curves.len(), surfaces.len(), &edge_indices)?;
+    let mut sampled_sides = sampled_sides;
+    let mut curve_count_eff = curves.len();
+    // Route by loop shape: 2 disjoint edges loft between them (Square with
+    // straight connectors, per-edge continuity); a loop with only its
+    // closing gap open gets one straight connector and fills; 3+ disjoint
+    // sections loft through the sections.
+    if sampled_sides.len() >= 2 {
+        let only: Vec<patch_core::loopfill::Side> =
+            sampled_sides.iter().map(|(side, _)| side.clone()).collect();
+        let tol_loop = 1e-3 * loop_size(&only);
+        let (order, internal, closing) = chain_gaps(&only);
+        if only.len() == 2 && closing > tol_loop {
+            // Two disjoint edges: loft between them (upstream Loft's
+            // two-edge blend), per-edge continuity from the option.
+            let (has_a, has_b) = (sampled_sides[0].1, sampled_sides[1].1);
+            let ord = |has: bool, ov: Option<Continuity>| {
+                if !has {
+                    0
+                } else {
+                    match ov.unwrap_or(continuity) {
+                        Continuity::G0 => 0,
+                        Continuity::G2 | Continuity::G3 => 2,
+                        _ => 1,
+                    }
+                }
+            };
+            let sol2 = patch_core::square::blend_loft_bulge(
+                &only[0],
+                &only[1],
+                ord(has_a, continuity_a),
+                ord(has_b, continuity_b),
+                bulge_a,
+                bulge_b,
+            )
+            .map_err(|e| refuse(format!("the loop-fill patch failed: {e}")))?;
+            return finish_untrimmed(
+                &replay,
+                curves.len(),
+                surfaces.len(),
+                &edge_indices,
+                &sol2.cvs,
+                &sol2.knots_u,
+                &sol2.knots_v,
+                sol2.degree_u,
+                sol2.degree_v,
+                [sol2.gap, sol2.angle_deg, sol2.curv_rel],
+                only.len(),
+            );
+        } else if closing > tol_loop && internal.iter().all(|g| *g <= tol_loop) {
+            let (first_i, first_rev) = order[0];
+            let (last_i, last_rev) = *order.last().unwrap();
+            let first_start = if first_rev {
+                sides_only_point(&only[first_i], true)
+            } else {
+                only[first_i].points[0]
+            };
+            let last_end = if last_rev {
+                only[last_i].points[0]
+            } else {
+                *only[last_i].points.last().unwrap()
+            };
+            push_line_curve(
+                &replay,
+                [last_end.x, last_end.y, last_end.z],
+                [first_start.x, first_start.y, first_start.z],
+            )?;
+            curve_count_eff += 1;
+            sampled_sides =
+                sample_loop_sides(&replay, curve_count_eff, surfaces.len(), &edge_indices)?;
+        } else if closing > tol_loop {
+            let sol3 = patch_core::square::loft_sections(&only)
+                .map_err(|e| refuse(format!("the loop-fill patch failed: {e}")))?;
+            return finish_untrimmed(
+                &replay,
+                curves.len(),
+                surfaces.len(),
+                &edge_indices,
+                &sol3.cvs,
+                &sol3.knots_u,
+                &sol3.knots_v,
+                sol3.degree_u,
+                sol3.degree_v,
+                [sol3.max_section_dev, 0.0, 0.0],
+                only.len(),
+            );
+        }
+    }
+    let conts: Vec<Continuity> = sampled_sides
+        .iter()
+        .map(|(_, has)| if *has { continuity } else { Continuity::G0 })
+        .collect();
+    let sides_in: Vec<patch_core::loopfill::Side> =
+        sampled_sides.into_iter().map(|(side, _)| side).collect();
+
+    let opts = patch_core::loopfill::SolveQuadOptions {
+        nu,
+        nv,
+        degree,
+        fair,
+        guides,
+        ..Default::default()
+    };
+    let sol = patch_core::loopfill::solve_quad(&sides_in, &conts, &opts)
+        .map_err(|e| refuse(format!("the loop-fill patch failed: {e}")))?;
+    for (i, c) in conts.iter().enumerate() {
+        refuse_unmet_continuity(
+            "loop-fill",
+            i,
+            matches!(c, Continuity::G1 | Continuity::G2),
+            matches!(c, Continuity::G2),
+            sol.side_fits[i].angle_deg,
+            sol.side_fits[i].curv_rel,
+        )?;
+    }
+
+    // Loop-ordered (u, v) samples for the trim edges.
+    let mut uv_flat: Vec<f64> = Vec::new();
+    let mut counts: Vec<i32> = Vec::with_capacity(sol.order.len());
+    for &(inp, rev) in &sol.order {
+        let mut uvs = sol.sample_uv[inp].clone();
+        if rev {
+            uvs.reverse();
+        }
+        counts.push(uvs.len() as i32);
+        for uv in uvs {
+            uv_flat.push(uv[0]);
+            uv_flat.push(uv[1]);
+        }
+    }
+    let poles: Vec<f64> = sol
+        .cvs
+        .iter()
+        .flatten()
+        .flat_map(|p| [p.x, p.y, p.z])
+        .collect();
+    let max_gap = sol.side_fits.iter().map(|f| f.gap).fold(0.0f64, f64::max);
+    let status = unsafe {
+        narwhal_occt_adapter_replay_loopfill_build(
+            replay.context(),
+            curve_count_eff,
+            surfaces.len(),
+            degree as i32,
+            nu as i32,
+            nv as i32,
+            poles.as_ptr(),
+            sol.knots_u.as_ptr(),
+            sol.knots_u.len(),
+            sol.knots_v.as_ptr(),
+            sol.knots_v.len(),
+            uv_flat.as_ptr(),
+            counts.as_ptr(),
+            counts.len(),
+            tol.max(2.0 * max_gap),
+            edge_indices.len(),
+            edge_indices.as_ptr(),
+        )
+    };
+    replay.check(status, "loopfill patch")?;
+    let max_ang = sol
+        .side_fits
+        .iter()
+        .map(|f| f.angle_deg)
+        .fold(0.0f64, f64::max);
+    let report = [
+        max_gap,
+        sol.guide_dev,
+        max_ang,
+        (nu - degree) as f64,
+        (nv - degree) as f64,
+        1.0,
+        degree as f64,
+        sol.order.len() as f64,
+        counts.iter().sum::<i32>() as f64,
+    ];
+    Ok((crate::recipe::serialize_top(&replay)?, report))
+}
+
+/// FFI of [`patch_loopfill`]: same contract as [`narwhal_geometry_core_patch_v1`].
+///
+/// # Safety
+///
+/// Same requirements as [`narwhal_geometry_core_patch_v1`].
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_patch_loopfill_v1(
+    input: *const u8,
+    input_length: usize,
+    output: *mut u8,
+    capacity: usize,
+    report: *mut f64,
+    detail: *mut u8,
+    detail_capacity: usize,
+) -> i64 {
+    crate::recipe::write_detail(detail, detail_capacity, "");
+    if input_length == 0
+        || report.is_null()
+        || !crate::span_metadata_is_valid(input, input_length)
+        || !crate::output_metadata_is_valid(output, capacity)
+    {
+        return crate::ERROR_INVALID_ARGUMENT;
+    }
+    if input_length > crate::MAX_BUFFER_BYTES || capacity > crate::MAX_BUFFER_BYTES {
+        return crate::ERROR_LIMIT_EXCEEDED;
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let json = unsafe { std::slice::from_raw_parts(input, input_length) };
+        match patch_loopfill(json) {
+            Ok((bytes, r)) => {
+                unsafe { std::ptr::copy_nonoverlapping(r.as_ptr(), report, REPORT_LEN) };
+                if bytes.len() <= capacity && !bytes.is_empty() {
+                    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len()) };
+                }
+                bytes.len() as i64
+            }
+            Err(refusal) => {
+                crate::recipe::write_detail(detail, detail_capacity, &refusal.detail);
+                refusal.code
+            }
+        }
+    }))
+    .unwrap_or(crate::ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Square: one UNTRIMMED B-spline face through exactly 4 boundary sides
+/// (or 3, one corner collapsing), solved by `patch_core::square` (Rust port
+/// of blender-nurbs' Square) from OCCT-sampled sides. `continuity`
+/// ("G0"/"G1"/"G2", default G1) applies to every surface side; curve sides
+/// are G0. `degree_u`/`degree_v` (1..7) and `spans_u`/`spans_v` (0 = auto)
+/// are optional. Report: max boundary gap (world), max tangency angle
+/// (deg), max curvature mismatch (relative), spans u, spans v, folded net
+/// quads, degree u, degree v, side count.
+pub fn patch_square(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
+    use patch_core::square::SquareCont;
+    let value: Value = serde_json::from_slice(json)
+        .map_err(|e| refuse(format!("the Square patch input is not JSON: {e}")))?;
+    let input = value
+        .as_object()
+        .ok_or_else(|| refuse("the Square patch input must be a dict"))?;
+    let list = |k: &str| -> Result<Vec<Value>, Refusal> {
+        match input.get(k) {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(Value::Array(a)) => Ok(a.clone()),
+            Some(_) => Err(refuse(format!("patch_square '{k}' must be a list"))),
+        }
+    };
+    let (curves, surfaces) = (list("curves")?, list("surfaces")?);
+    let edge_specs = parse_edge_specs(input)?;
+    if curves.is_empty() && surfaces.is_empty() && edge_specs.is_empty() {
+        return Err(refuse("a Square needs its boundary curves or surfaces"));
+    }
+    let continuity = match input.get("continuity") {
+        None | Some(Value::Null) => SquareCont::G1,
+        Some(Value::String(s)) => match s.to_ascii_lowercase().as_str() {
+            "free" => SquareCont::Free,
+            "g0" => SquareCont::G0,
+            "g1" => SquareCont::G1,
+            "g2" => SquareCont::G2,
+            _ => {
+                return Err(refuse(format!(
+                    "the Square continuity {s:?} is not implemented (Free, G0, G1 or G2)"
+                )))
+            }
+        },
+        Some(_) => return Err(refuse("the Square continuity must be Free, G0, G1 or G2")),
+    };
+    let opt_int = |k: &str, lo: i64, hi: i64| -> Result<Option<usize>, Refusal> {
+        match input.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v
+                .as_i64()
+                .filter(|n| (lo..=hi).contains(n))
+                .map(|n| Some(n as usize))
+                .ok_or_else(|| refuse(format!("the Square '{k}' must be an integer {lo}..{hi}"))),
+        }
+    };
+    let cont_override_sq = |key: &str| -> Result<Option<SquareCont>, Refusal> {
+        match input.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(v)) => match v.to_ascii_lowercase().as_str() {
+                "free" => Ok(Some(SquareCont::Free)),
+                "g0" => Ok(Some(SquareCont::G0)),
+                "g1" => Ok(Some(SquareCont::G1)),
+                "g2" => Ok(Some(SquareCont::G2)),
+                _ => Err(refuse(format!(
+                    "the Square '{key}' must be Free, G0, G1 or G2"
+                ))),
+            },
+            Some(_) => Err(refuse(format!(
+                "the Square '{key}' must be Free, G0, G1 or G2"
+            ))),
+        }
+    };
+    let continuity_a = cont_override_sq("continuity_a")?;
+    let continuity_b = cont_override_sq("continuity_b")?;
+    let bulge_a = parse_bulge(input, "bulge_a")?.unwrap_or(1.0);
+    let bulge_b = parse_bulge(input, "bulge_b")?.unwrap_or(1.0);
+    let degree_u = opt_int("degree_u", 1, 7)?;
+    let degree_v = opt_int("degree_v", 1, 7)?;
+    let spans_u = opt_int("spans_u", 0, 20)?.unwrap_or(0);
+    let spans_v = opt_int("spans_v", 0, 20)?.unwrap_or(0);
+
+    let replay = Replay::new(false)?;
+    for c in &curves {
+        crate::recipe_profiles::push_curve(&replay, c)?;
+    }
+    for s in &surfaces {
+        crate::recipe::eval(&replay, s, 0)?;
+    }
+    for (surf, _) in &edge_specs {
+        crate::recipe::eval(&replay, surf, 0)?;
+    }
+    let edge_indices: Vec<i32> = edge_specs.iter().map(|(_, i)| *i).collect();
+    let sampled_sides = sample_loop_sides(&replay, curves.len(), surfaces.len(), &edge_indices)?;
+    let mut sampled_sides = sampled_sides;
+    // Two disjoint edges: loft between them (blend_loft, as in Patch).
+    if sampled_sides.len() == 2 {
+        let only: Vec<patch_core::loopfill::Side> =
+            sampled_sides.iter().map(|(side, _)| side.clone()).collect();
+        let tol_loop = 1e-3 * loop_size(&only);
+        let (_, _, closing) = chain_gaps(&only);
+        if closing > tol_loop {
+            let ord = |has: bool, ov: Option<SquareCont>| {
+                if !has {
+                    0
+                } else {
+                    match ov.unwrap_or(continuity) {
+                        SquareCont::G2 => 2,
+                        SquareCont::G1 => 1,
+                        _ => 0,
+                    }
+                }
+            };
+            let sol2 = patch_core::square::blend_loft_bulge(
+                &only[0],
+                &only[1],
+                ord(sampled_sides[0].1, continuity_a),
+                ord(sampled_sides[1].1, continuity_b),
+                bulge_a,
+                bulge_b,
+            )
+            .map_err(|e| refuse(format!("the Square patch failed: {e}")))?;
+            let poles: Vec<f64> = sol2
+                .cvs
+                .iter()
+                .flatten()
+                .flat_map(|pt| [pt.x, pt.y, pt.z])
+                .collect();
+            let status = unsafe {
+                narwhal_occt_adapter_replay_loopfill_build_untrimmed(
+                    replay.context(),
+                    curves.len(),
+                    surfaces.len(),
+                    sol2.degree_u as i32,
+                    sol2.degree_v as i32,
+                    sol2.cvs.len() as i32,
+                    sol2.cvs[0].len() as i32,
+                    poles.as_ptr(),
+                    sol2.knots_u.as_ptr(),
+                    sol2.knots_u.len(),
+                    sol2.knots_v.as_ptr(),
+                    sol2.knots_v.len(),
+                    edge_indices.len(),
+                    edge_indices.as_ptr(),
+                )
+            };
+            replay.check(status, "square patch")?;
+            let spans_v = sol2.cvs[0].len() - sol2.degree_v;
+            let report = [
+                sol2.gap,
+                sol2.angle_deg,
+                sol2.curv_rel,
+                1.0,
+                spans_v as f64,
+                0.0,
+                sol2.degree_u as f64,
+                sol2.degree_v as f64,
+                2.0,
+            ];
+            return Ok((crate::recipe::serialize_top(&replay)?, report));
+        }
+    }
+    let conts: Vec<SquareCont> = sampled_sides
+        .iter()
+        .map(|(_, has)| if *has { continuity } else { SquareCont::G0 })
+        .collect();
+    let sides_in: Vec<patch_core::loopfill::Side> =
+        sampled_sides.into_iter().map(|(side, _)| side).collect();
+    let opts = patch_core::square::SquareOptions {
+        degree_u,
+        degree_v,
+        spans_u,
+        spans_v,
+        weights: Vec::new(),
+    };
+    let sol = patch_core::square::square_surface(&sides_in, &conts, &opts)
+        .map_err(|e| refuse(format!("the Square patch failed: {e}")))?;
+    for (i, c) in conts.iter().enumerate() {
+        if let Some(pos) = sol.order.iter().position(|&o| o == i) {
+            refuse_unmet_continuity(
+                "Square",
+                i,
+                matches!(c, SquareCont::G1 | SquareCont::G2),
+                matches!(c, SquareCont::G2),
+                sol.fits[pos].angle_deg,
+                sol.fits[pos].curv_rel,
+            )?;
+        }
+    }
+    let poles: Vec<f64> = sol
+        .cvs
+        .iter()
+        .flatten()
+        .flat_map(|p| [p.x, p.y, p.z])
+        .collect();
+    let status = unsafe {
+        narwhal_occt_adapter_replay_loopfill_build_untrimmed(
+            replay.context(),
+            curves.len(),
+            surfaces.len(),
+            sol.degree.0 as i32,
+            sol.degree.1 as i32,
+            sol.cvs.len() as i32,
+            sol.cvs[0].len() as i32,
+            poles.as_ptr(),
+            sol.knots_u.as_ptr(),
+            sol.knots_u.len(),
+            sol.knots_v.as_ptr(),
+            sol.knots_v.len(),
+            edge_indices.len(),
+            edge_indices.as_ptr(),
+        )
+    };
+    replay.check(status, "square patch")?;
+    let max_gap = sol.fits.iter().map(|f| f.gap).fold(0.0f64, f64::max);
+    let max_ang = sol.fits.iter().map(|f| f.angle_deg).fold(0.0f64, f64::max);
+    let max_curv = sol.fits.iter().map(|f| f.curv_rel).fold(0.0f64, f64::max);
+    let report = [
+        max_gap,
+        max_ang,
+        max_curv,
+        sol.spans.0 as f64,
+        sol.spans.1 as f64,
+        sol.folds as f64,
+        sol.degree.0 as f64,
+        sol.degree.1 as f64,
+        sides_in.len() as f64,
+    ];
+    Ok((crate::recipe::serialize_top(&replay)?, report))
+}
+
+/// FFI of [`patch_square`]: same contract as [`narwhal_geometry_core_patch_v1`].
+///
+/// # Safety
+///
+/// Same requirements as [`narwhal_geometry_core_patch_v1`].
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_patch_square_v1(
+    input: *const u8,
+    input_length: usize,
+    output: *mut u8,
+    capacity: usize,
+    report: *mut f64,
+    detail: *mut u8,
+    detail_capacity: usize,
+) -> i64 {
+    crate::recipe::write_detail(detail, detail_capacity, "");
+    if input_length == 0
+        || report.is_null()
+        || !crate::span_metadata_is_valid(input, input_length)
+        || !crate::output_metadata_is_valid(output, capacity)
+    {
+        return crate::ERROR_INVALID_ARGUMENT;
+    }
+    if input_length > crate::MAX_BUFFER_BYTES || capacity > crate::MAX_BUFFER_BYTES {
+        return crate::ERROR_LIMIT_EXCEEDED;
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let json = unsafe { std::slice::from_raw_parts(input, input_length) };
+        match patch_square(json) {
+            Ok((bytes, r)) => {
+                unsafe { std::ptr::copy_nonoverlapping(r.as_ptr(), report, REPORT_LEN) };
+                if bytes.len() <= capacity && !bytes.is_empty() {
+                    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len()) };
+                }
+                bytes.len() as i64
+            }
+            Err(refusal) => {
+                crate::recipe::write_detail(detail, detail_capacity, &refusal.detail);
+                refusal.code
+            }
+        }
+    }))
+    .unwrap_or(crate::ERROR_UNEXPECTED_FAILURE)
+}
+
 /// FFI of [`patch`]: writes the BinTools face to `output` and returns its length (a return
 /// larger than `capacity` means nothing was written; retry with that capacity), and the
 /// report to `report` (`REPORT_LEN` doubles). A refusal returns a negative code and a
@@ -252,6 +1180,141 @@ mod tests {
         let two = json!({"curves": [line([0., 0., 0.], [10., 0., 0.]), bow], "tol": 1e-2});
         let (_, r) = patch(two.to_string().as_bytes()).unwrap();
         assert_eq!(r[7], 2.0, "{r:?}");
+    }
+
+    fn loopfill_saddle() -> Value {
+        let z = |x: f64, y: f64| x * y / 10.0;
+        let p = |x: f64, y: f64| [x, y, z(x, y)];
+        json!({
+            "curves": [line(p(0.,0.), p(10.,0.)), line(p(10.,0.), p(10.,10.)),
+                       line(p(10.,10.), p(0.,10.)), line(p(0.,10.), p(0.,0.))],
+            "cvs_u": 12, "cvs_v": 12, "degree": 3, "tol": 1e-3
+        })
+    }
+
+    #[test]
+    fn loopfill_curves_only_makes_one_trimmed_face() {
+        let (bytes, r) = patch_loopfill(loopfill_saddle().to_string().as_bytes()).unwrap();
+        assert_eq!(faces(&bytes), 1);
+        assert_eq!(r[5], 1.0, "trimmed {r:?}");
+        assert_eq!((r[3], r[4]), (9.0, 9.0), "spans {r:?}");
+        assert!(r[0] < 2e-2, "loop deviation {}", r[0]);
+    }
+
+    #[test]
+    fn loopfill_guide_curve_is_passed_through() {
+        let mut v = loopfill_saddle();
+        let guide: Vec<Value> = (0..=20)
+            .map(|i| {
+                let t = i as f64 / 20.0;
+                json!([
+                    10.0 * t,
+                    10.0 * t,
+                    t * 10.0 * t / 10.0 + 1.5 * (std::f64::consts::PI * t).sin()
+                ])
+            })
+            .collect();
+        v["guides"] = json!([guide]);
+        let (bytes, r) = patch_loopfill(v.to_string().as_bytes()).unwrap();
+        assert_eq!(faces(&bytes), 1);
+        assert!(r[1] < 0.35, "guide deviation {}", r[1]);
+    }
+
+    #[test]
+    fn unmet_requested_continuity_is_refused_by_name() {
+        // G2 requested but curvature mismatch beyond tolerance.
+        let e = refuse_unmet_continuity("loop-fill", 2, true, true, 0.01, 0.5).unwrap_err();
+        assert!(e.detail.contains("G2"), "{}", e.detail);
+        assert!(e.detail.contains("nothing was created"), "{}", e.detail);
+        // G1 requested but tangency beyond tolerance.
+        let e = refuse_unmet_continuity("Square", 0, true, false, 2.0, 0.0).unwrap_err();
+        assert!(e.detail.contains("G1"), "{}", e.detail);
+        // Held requests pass, and sides without a continuity request
+        // are never refused for their measured numbers.
+        assert!(refuse_unmet_continuity("loop-fill", 1, true, true, 0.05, 0.05).is_ok());
+        assert!(refuse_unmet_continuity("loop-fill", 1, false, false, 90.0, 9.0).is_ok());
+    }
+
+    #[test]
+    fn loopfill_refuses_bad_continuity_and_empty_input() {
+        let mut v = loopfill_saddle();
+        v["continuity"] = json!("G9");
+        let e = patch_loopfill(v.to_string().as_bytes()).unwrap_err();
+        assert!(e.detail.contains("continuity"), "{}", e.detail);
+        let e = patch_loopfill(b"{}").unwrap_err();
+        assert!(e.detail.contains("loop"), "{}", e.detail);
+    }
+
+    #[test]
+    fn square_curves_only_makes_one_untrimmed_face() {
+        let mut v = loopfill_saddle();
+        v.as_object_mut().unwrap().remove("cvs_u");
+        v.as_object_mut().unwrap().remove("cvs_v");
+        v.as_object_mut().unwrap().remove("degree");
+        let (bytes, r) = patch_square(v.to_string().as_bytes()).unwrap();
+        assert_eq!(faces(&bytes), 1);
+        assert_eq!(r[5], 0.0, "untrimmed, clean net {r:?}");
+        assert!(r[0] < 1e-2, "boundary gap {}", r[0]);
+    }
+
+    #[test]
+    fn loopfill_picked_edges_of_one_face_fill_it() {
+        // All four edges of one planar face, picked by index: the loop fill
+        // is the plane itself, trimmed to those edges.
+        let surf = quad([[0., 0., 0.], [10., 0., 0.], [10., 10., 0.], [0., 10., 0.]]);
+        let edges: Vec<Value> = (0..4)
+            .map(|i| json!({"surface": surf, "edge": i}))
+            .collect();
+        let v = json!({"edges": edges, "cvs_u": 12, "cvs_v": 12, "degree": 3, "tol": 1e-3});
+        let (bytes, r) = patch_loopfill(v.to_string().as_bytes()).unwrap();
+        assert_eq!(faces(&bytes), 1);
+        assert_eq!(r[5], 1.0, "trimmed {r:?}");
+        assert!(r[0] < 1e-2, "loop deviation {}", r[0]);
+    }
+
+    #[test]
+    fn square_refuses_wrong_side_count() {
+        let v = json!({"curves": [line([0.,0.,0.], [10.,0.,0.])]});
+        let e = patch_square(v.to_string().as_bytes()).unwrap_err();
+        assert!(e.detail.contains("Square needs"), "{}", e.detail);
+    }
+
+    #[test]
+    fn loopfill_two_disjoint_edges_loft_between_them() {
+        // Two opposite edges of a square opening: a loft between them
+        // (Square with straight connectors), untrimmed.
+        let v = json!({"curves": [line([0.,0.,0.], [10.,0.,0.]), line([0.,10.,0.], [10.,10.,0.])],
+            "continuity": "G1", "tol": 1e-3});
+        let (bytes, r) = patch_loopfill(v.to_string().as_bytes()).unwrap();
+        assert_eq!(faces(&bytes), 1);
+        assert_eq!(r[5], 0.0, "untrimmed loft {r:?}");
+        assert!(r[0] < 1e-2, "boundary gap {}", r[0]);
+    }
+
+    #[test]
+    fn loopfill_three_edges_of_a_loop_close_with_one_connector() {
+        // Three edges of the square opening: the closing connector fills
+        // the fourth side; result is the trimmed plane.
+        let v = json!({"curves": [line([0.,0.,0.], [10.,0.,0.]), line([10.,0.,0.], [10.,10.,0.]),
+            line([10.,10.,0.], [0.,10.,0.])], "tol": 1e-3});
+        let (bytes, r) = patch_loopfill(v.to_string().as_bytes()).unwrap();
+        assert_eq!(faces(&bytes), 1);
+        assert_eq!(r[5], 1.0, "trimmed {r:?}");
+        assert!(r[0] < 1e-2, "loop deviation {}", r[0]);
+    }
+
+    #[test]
+    fn loopfill_three_disjoint_sections_loft_through_them() {
+        let arc = |x: f64| {
+            json!({"ctype": "arc", "center": [x, 0.0, 0.0], "normal": [1.0, 0.0, 0.0],
+                "xaxis": [0.0, 1.0, 0.0], "radius": 5.0, "start": 0.0,
+                "end": std::f64::consts::PI})
+        };
+        let v = json!({"curves": [arc(0.0), arc(5.0), arc(10.0)], "tol": 1e-3});
+        let (bytes, r) = patch_loopfill(v.to_string().as_bytes()).unwrap();
+        assert_eq!(faces(&bytes), 1);
+        assert_eq!(r[5], 0.0, "untrimmed loft {r:?}");
+        assert!(r[0] < 0.05, "section deviation {}", r[0]);
     }
 
     #[test]

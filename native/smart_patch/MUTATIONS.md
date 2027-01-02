@@ -51,3 +51,40 @@ The G0 position error stays at machine precision while the G1 assertion
 fails with a 90° tangent-plane mismatch, proving the `geometry` continuity
 tests are load-bearing for the G1 row and not passing off a position-only
 match as G1.  Restoring `1 => Ok(perp)` returns the suite to 21/21 green.
+
+## Mutation: break the two-edge blend curvature factor (loop-fill/Square PR)
+
+Baseline (`cargo test --locked -p patch_core`): 55 lib tests pass, including
+`square::tests::blend_loft_g0_g1_g2_between_cylinder_rails`.
+
+In `src/square.rs`, the defined two-edge blend curvature factor:
+
+```diff
+-const BLEND_G2_CURVATURE_FACTOR: f64 = 0.25;
++const BLEND_G2_CURVATURE_FACTOR: f64 = 1.0;
+```
+
+## Observed RED result
+
+`cargo test --locked -p patch_core blend_loft_g0_g1_g2_between_cylinder_rails`:
+
+```text
+test square::tests::blend_loft_g0_g1_g2_between_cylinder_rails ... FAILED
+thread '...' panicked at src/square.rs:2268:9:
+G2 curv_rel 0.0000000000006955547249276606 (0.25 blend factor)
+test result: FAILED. 0 passed; 1 failed
+```
+
+With the true-Hermite factor 1.0 the blend cross-curve curvature matches the
+neighbour (`curv_rel ~ 0`) instead of the blend's defined 0.25x
+(`curv_rel ~ 0.75`, asserted within 0.05). The test therefore pins the
+defined factor and cannot pass by accident. Restoring 0.25 returns the
+suite to green (55 lib tests).
+
+Two further mutations were tried and were **not** load-bearing for their
+tests, recorded here so they are not mistaken for coverage: zeroing the
+Square LSQ refinement weights `W_G1` (1e3 -> 0) left
+`square_g1_coplanar_neighbours` green, and zeroing `W_G2` (1e2 -> 0) left
+both paraboloid G2 tests green. In both cases the initial CV-row net
+already encodes the requested tangent/curvature rows, so the refinement
+weight is not what those tests prove.
