@@ -23,6 +23,8 @@
 #![deny(unsafe_code)]
 
 pub mod annotation;
+pub mod annotation_bundle;
+pub mod annotation_bundle_abi;
 pub mod audit;
 pub mod autosave;
 mod codec;
@@ -3952,6 +3954,40 @@ pub mod testing {
     /// patterns, groups and embedded files (cpp/purge_fixture.inc).
     pub fn write_purge_fixture(path: &Path) -> Result<()> {
         ffi::write_purge_fixture(path)
+    }
+    /// Models for annotation bundles; `which` is listed in cpp/annotation_bundle_fixture.inc.
+    pub fn write_bundle_fixture(path: &Path, which: i32) -> Result<()> {
+        ffi::write_bundle_fixture(path, which)
+    }
+    /// The annotations and dimension styles of a file, read through openNURBS' own model.
+    pub fn bundle_in_words(path: &Path) -> Result<String> {
+        Ok(String::from_utf8_lossy(&ffi::bundle_in_words(path)?).into_owned())
+    }
+    /// Runs `work` on another thread while openNURBS is kept busy, calls `meanwhile` once
+    /// `work` waits for it, and gives the result of `work`.
+    pub fn while_opennurbs_waits<T: Send>(
+        work: impl FnOnce() -> T + Send,
+        meanwhile: impl FnOnce(),
+    ) -> T {
+        std::thread::scope(|scope| {
+            let (worker, waiting) = ffi::locked(|| {
+                let before = ffi::waiting();
+                let worker = scope.spawn(work);
+                let start = std::time::Instant::now();
+                while ffi::waiting() == before && start.elapsed().as_secs() < 30 {
+                    std::thread::yield_now();
+                }
+                let waiting = ffi::waiting() != before;
+                meanwhile();
+                (worker, waiting)
+            });
+            assert!(waiting, "the work never came to openNURBS");
+            worker.join().expect("the work panicked")
+        })
+    }
+    /// One object archive with its checksums made right for the bytes as they are.
+    pub fn fix_checksums(archive: &[u8]) -> Result<Vec<u8>> {
+        ffi::fix_checksums(archive)
     }
     /// The bytes [`super::Document::save_3dm_copy`] would write to `path`, without writing
     /// them: the necessary work of a save, for timing (#1263).

@@ -561,6 +561,49 @@ mod sys {
         ) -> c_int;
         pub fn nhd_write_centermark_fixture(path: *const c_char, error: *mut *mut c_char) -> c_int;
         pub fn nhd_write_purge_fixture(path: *const c_char, error: *mut *mut c_char) -> c_int;
+        pub fn nhd_annotation_bundle_extract(
+            archive: *const u8,
+            size_in: usize,
+            ids: *const u8,
+            count: usize,
+            status: *mut c_int,
+            offender: *mut u8,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_annotation_bundle_check(
+            plan: *const u8,
+            size_in: usize,
+            status: *mut c_int,
+            offender: *mut u8,
+            error: *mut *mut c_char,
+        );
+        pub fn nhd_annotation_bundle_replace(
+            archive: *const u8,
+            size_in: usize,
+            plan: *const u8,
+            plan_size: usize,
+            status: *mut c_int,
+            offender: *mut u8,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_testing_write_bundle_fixture(
+            path: *const c_char,
+            which: c_int,
+            error: *mut *mut c_char,
+        ) -> c_int;
+        pub fn nhd_testing_bundle_in_words(
+            path: *const c_char,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_testing_fix_checksums(
+            archive: *const u8,
+            size_in: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_reference_resave(
             src: *const c_char,
             dst: *const c_char,
@@ -766,8 +809,15 @@ mod imp {
     /// own write.
     static OPENNURBS: std::sync::Mutex<()> = std::sync::Mutex::new(());
     pub fn locked<T>(f: impl FnOnce() -> T) -> T {
+        WAITING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let _g = OPENNURBS.lock().unwrap_or_else(|e| e.into_inner());
+        WAITING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         f()
+    }
+    /// How many calls wait for the lock of [`locked`] (tests).
+    static WAITING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    pub fn waiting() -> usize {
+        WAITING.load(std::sync::atomic::Ordering::SeqCst)
     }
     macro_rules! call {
         ($f:ident($($a:expr),*)) => {{
@@ -1509,6 +1559,91 @@ mod imp {
             _ => Err(unsafe { take_error(error) }),
         }
     }
+    /// A refusal of cpp/annotation_bundle.inc: its status, the annotation it names (nil when
+    /// it names none) and its words.
+    pub type BundleRefusal = (i32, [u8; 16], String);
+    type BundleOut<'a> = (
+        &'a mut i32,
+        &'a mut [u8; 16],
+        &'a mut usize,
+        &'a mut *mut c_char,
+    );
+    fn bundle_call(f: impl FnOnce(BundleOut) -> *mut u8) -> Result<Vec<u8>, BundleRefusal> {
+        let (mut status, mut offender, mut size) = (0, [0u8; 16], 0usize);
+        let mut error: *mut c_char = std::ptr::null_mut();
+        let buffer = locked(|| f((&mut status, &mut offender, &mut size, &mut error)));
+        if status != 0 {
+            return Err((status, offender, unsafe { take_error(error) }.to_string()));
+        }
+        if buffer.is_null() {
+            return Ok(Vec::new()); // a check gives nothing back
+        }
+        unsafe { take(buffer, size, error) }.map_err(|e| (7, offender, e.to_string()))
+    }
+    pub fn annotation_bundle_extract(
+        archive: &[u8],
+        ids: &[[u8; 16]],
+    ) -> Result<Vec<u8>, BundleRefusal> {
+        bundle_call(|(status, offender, size, error)| unsafe {
+            sys::nhd_annotation_bundle_extract(
+                archive.as_ptr(),
+                archive.len(),
+                ids.as_ptr().cast(),
+                ids.len(),
+                status,
+                offender.as_mut_ptr(),
+                size,
+                error,
+            )
+        })
+    }
+    pub fn annotation_bundle_check(plan: &[u8]) -> Result<(), BundleRefusal> {
+        bundle_call(|(status, offender, _, error)| unsafe {
+            sys::nhd_annotation_bundle_check(
+                plan.as_ptr(),
+                plan.len(),
+                status,
+                offender.as_mut_ptr(),
+                error,
+            );
+            std::ptr::null_mut()
+        })
+        .map(|_| ())
+    }
+    pub fn annotation_bundle_replace(
+        archive: &[u8],
+        plan: &[u8],
+    ) -> Result<Vec<u8>, BundleRefusal> {
+        bundle_call(|(status, offender, size, error)| unsafe {
+            sys::nhd_annotation_bundle_replace(
+                archive.as_ptr(),
+                archive.len(),
+                plan.as_ptr(),
+                plan.len(),
+                status,
+                offender.as_mut_ptr(),
+                size,
+                error,
+            )
+        })
+    }
+    pub fn write_bundle_fixture(path: &Path, which: i32) -> Result<(), Error> {
+        let p = cpath(path)?;
+        let mut error: *mut c_char = std::ptr::null_mut();
+        match locked(|| unsafe {
+            sys::nhd_testing_write_bundle_fixture(p.as_ptr(), which, &mut error)
+        }) {
+            0 => Ok(()),
+            _ => Err(unsafe { take_error(error) }),
+        }
+    }
+    pub fn bundle_in_words(path: &Path) -> Result<Vec<u8>, Error> {
+        let p = cpath(path)?;
+        call!(nhd_testing_bundle_in_words(p.as_ptr()))
+    }
+    pub fn fix_checksums(archive: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_testing_fix_checksums(archive.as_ptr(), archive.len()))
+    }
     pub fn write_purge_fixture(path: &Path) -> Result<(), Error> {
         let p = cpath(path)?;
         let mut error: *mut c_char = std::ptr::null_mut();
@@ -1571,6 +1706,9 @@ mod imp {
 mod imp {
     pub fn locked<T>(f: impl FnOnce() -> T) -> T {
         f()
+    }
+    pub fn waiting() -> usize {
+        0
     }
     use super::NOT_BUILT;
     use crate::Error;
@@ -1910,6 +2048,28 @@ mod imp {
         no()
     }
     pub fn dim_style_in_words(_: &Path, _: &str) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub type BundleRefusal = (i32, [u8; 16], String);
+    fn no_bundle<T>() -> Result<T, BundleRefusal> {
+        Err((15, [0; 16], NOT_BUILT.into()))
+    }
+    pub fn annotation_bundle_extract(_: &[u8], _: &[[u8; 16]]) -> Result<Vec<u8>, BundleRefusal> {
+        no_bundle()
+    }
+    pub fn annotation_bundle_check(_: &[u8]) -> Result<(), BundleRefusal> {
+        no_bundle()
+    }
+    pub fn annotation_bundle_replace(_: &[u8], _: &[u8]) -> Result<Vec<u8>, BundleRefusal> {
+        no_bundle()
+    }
+    pub fn write_bundle_fixture(_: &Path, _: i32) -> Result<(), Error> {
+        no()
+    }
+    pub fn bundle_in_words(_: &Path) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn fix_checksums(_: &[u8]) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn write_purge_fixture(_: &Path) -> Result<(), Error> {

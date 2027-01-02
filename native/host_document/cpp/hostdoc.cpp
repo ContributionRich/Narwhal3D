@@ -3151,3 +3151,5 @@ extern "C" double nhd_unit_scale(uint32_t from, uint32_t to) {
 }
 #include "purge_fixture.inc"
 #include "annotation.inc"
+#include "annotation_bundle.inc"
+#include "annotation_bundle_fixture.inc"
