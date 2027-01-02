@@ -590,6 +590,7 @@
       "native/geometry_core/cpp/surface_fillet.inc",
       "native/geometry_core/cpp/polyhedron_edit.inc",
       "native/geometry_core/cpp/connect_srf.inc",
+      "native/geometry_core/cpp/connect_srf_curved.inc",
       "native/geometry_core/cpp/solid_edit.inc",
       "native/geometry_core/cpp/inside_solid.inc",
       "native/geometry_core/cpp/push_pull.inc",

@@ -1,18 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // OURS: ConnectSrf on two exact single-face masters. Each face is extended past its picked
-// edge to the exact line where the two surfaces meet and trimmed there. Implemented for
-// PLANAR faces with a STRAIGHT picked edge: a plane's extension is the plane itself (Smooth
+// edge to the exact curve where the two surfaces meet and trimmed there. This file has the
+// pair of PLANAR faces with STRAIGHT picked edges (connect_srf_curved.inc has the pairs with
+// a curved surface): a plane's extension is the plane itself (Smooth
 // and Line agree), so the extended face is the source face fused with the exact quad swept
 // from the edge, square to it in the plane, to the intersection line, then cut by the
 // half-plane on the face's side of that line -- every output face lies on the source's own
 // plane with line edges. A face that already crosses the line is only cut. Refused by
 // reason, never approximated:
-//   1 a face is not planar (curved surface extension is not implemented yet)
+//   1 a surface of a kind that is not implemented yet
 //   2 the planes are parallel, or the line runs along the extension: they cannot meet
 //   3 the picked edge is not a straight line (not implemented yet)
 //   4 the line crosses the picked edge (one end would extend, the other shrink)
 //   5 an input is not one face
 //   6 the edge index is not an edge of that face
+//   7 the surfaces cross in no curve of a closed form (not implemented yet)
+//   8 a curved surface is closed, or has a side that is one point
+//   9 a curved surface is trimmed (not implemented yet)
+//  10 within reach they do not meet from side to side
+//  11 Extension=Line for a surface whose tangents form no such surface (not implemented yet)
+//  12 they meet at the picked edges already
 #include <IntAna_QuadQuadGeo.hxx>
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
@@ -109,12 +116,14 @@ TopoDS_Face connect_one(const TopoDS_Face& face, const gp_Pln& plane, const Topo
   return out;
 }
 
+}  // namespace
+#include "connect_srf_curved.inc"
+namespace {
 TopoDS_Face connect_candidate(const TopoDS_Shape& a, std::uint32_t edge_a, const TopoDS_Shape& b,
-                              std::uint32_t edge_b, std::uint32_t which) {
+                              std::uint32_t edge_b, bool line_style, std::uint32_t which) {
   exact_shape_budget(a);
   exact_shape_budget(b);
   const TopoDS_Face fa = connect_single_face(a), fb = connect_single_face(b);
-  const gp_Pln pa = connect_plane(fa), pb = connect_plane(fb);
   auto edge_of = [](const TopoDS_Shape& s, std::uint32_t i) {
     TopTools_IndexedMapOfShape edges;
     TopExp::MapShapes(s, TopAbs_EDGE, edges);
@@ -122,6 +131,11 @@ TopoDS_Face connect_candidate(const TopoDS_Shape& a, std::uint32_t edge_a, const
     return TopoDS::Edge(edges(static_cast<int>(i) + 1));
   };
   const TopoDS_Edge ea = edge_of(a, edge_a), eb = edge_of(b, edge_b);
+  auto planar = [](const TopoDS_Face& f) {
+    return BRepAdaptor_Surface(f, false).GetType() == GeomAbs_Plane;
+  };
+  if (!planar(fa) || !planar(fb)) return connect_curved(fa, ea, fb, eb, line_style, which);
+  const gp_Pln pa = connect_plane(fa), pb = connect_plane(fb);
   IntAna_QuadQuadGeo meet(pa, pb, 1e-12, Precision::Confusion());
   if (!meet.IsDone() || meet.TypeInter() != IntAna_Line || meet.NbSolutions() != 1)
     throw ConnectSrfRefusal{2};
@@ -132,17 +146,18 @@ TopoDS_Face connect_candidate(const TopoDS_Shape& a, std::uint32_t edge_a, const
 
 extern "C" std::int32_t narwhal_occt_adapter_connect_srf(
     const std::uint8_t* a, std::size_t a_length, std::uint32_t edge_a, const std::uint8_t* b,
-    std::size_t b_length, std::uint32_t edge_b, std::uint32_t which, std::uint32_t format,
+    std::size_t b_length, std::uint32_t edge_b, std::uint32_t line, std::uint32_t which,
+    std::uint32_t format,
     std::uint8_t* output, std::size_t capacity, std::size_t* required,
     std::int32_t* reason) noexcept {
   if (a == nullptr || b == nullptr || a_length == 0 || b_length == 0 || required == nullptr ||
-      reason == nullptr || which > 1 || (capacity != 0 && output == nullptr))
+      reason == nullptr || line > 1 || which > 1 || (capacity != 0 && output == nullptr))
     return kInvalidArgument;
   *required = 0;
   *reason = 0;
   try {
     const TopoDS_Face out = connect_candidate(deserialize_shape(a, a_length), edge_a,
-                                              deserialize_shape(b, b_length), edge_b, which);
+                                              deserialize_shape(b, b_length), edge_b, line != 0, which);
     std::ostringstream stream(std::ios::out | std::ios::binary);
     BinTools::Write(out, stream, false, false, static_cast<BinTools_FormatVersion>(format));
     if (!stream.good()) return kKernelFailure;
@@ -188,7 +203,7 @@ extern "C" std::int32_t narwhal_occt_adapter_connect_srf_fixture(std::uint32_t k
                                      {gp_Pnt(1.5, 0, -1), gp_Pnt(1.5, 2, -1), gp_Pnt(1.5, 2, 1),
                                       gp_Pnt(1.5, 0, 1)});
         break;
-      default: return kInvalidArgument;
+      default: shape = connect_curved_fixture(kind);
     }
     std::ostringstream stream(std::ios::out | std::ios::binary);
     BinTools::Write(shape, stream, false, false, BinTools_FormatVersion_VERSION_3);

@@ -2355,10 +2355,11 @@ impl Document {
         edge_a: u32,
         b: &[u8],
         edge_b: u32,
+        line: bool,
         which: u32,
         format: u32,
     ) -> Result<Vec<u8>> {
-        occt::connect_srf(a, edge_a, b, edge_b, which, format)
+        occt::connect_srf(a, edge_a, b, edge_b, line, which, format)
     }
 
     /// Inset, SolidRepair and ReplaceEdge's exact work (a WORKER runs it): see
