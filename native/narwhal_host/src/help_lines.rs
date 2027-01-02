@@ -561,7 +561,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Spotlight", "Add a spot light: the base of its cone, the radius, then the light location."),
     ("SetViewToSpotlight", "Look through a spot light: the active view goes to the light, aimed at its target."),
     ("SetSpotlightToView", "Aim a spot light from the active view's camera to its target (NewSpotlight adds one)."),
-    ("Silhouette", "Create exact outline curves of surfaces and polysurfaces for the active parallel view."),
+    ("Silhouette", "Create exact outline curves of surfaces and polysurfaces for the active view."),
     ("SimplifyCrv", "Replace curve pieces that are truly lines or arcs with exact lines and arcs."),
     ("Slab", "Make a solid slab of a typed width and height beside a line or polyline (mitred corners)."),
     ("Smash", "Lay a surface flat: planar faces exactly, a curved untrimmed surface approximately with its distortion reported."),

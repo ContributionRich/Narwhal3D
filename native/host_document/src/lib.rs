@@ -2431,6 +2431,12 @@ impl Document {
         occt::silhouette(bytes, direction, format)
     }
 
+    /// Silhouette (OURS): as [`Self::silhouette_of`] for a perspective view from `eye`
+    /// (geometry_core `silhouette_from_v1`; a WORKER runs it).
+    pub fn silhouette_from(bytes: &[u8], eye: [f64; 3], format: u32) -> Result<Vec<u8>> {
+        occt::silhouette_from(bytes, eye, format)
+    }
+
     /// SplitFace (OURS): face `face` (0-based OCCT order) of the master `bytes` split in place
     /// along its own surface's isocurve(s) through the point nearest `point` (`direction` 0
     /// U, 1 V, 2 both), each piece on the face's own surface (geometry_core `face_split_v1`;

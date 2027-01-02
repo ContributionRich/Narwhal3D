@@ -364,6 +364,9 @@ pub(super) struct Running {
     pub(super) direction: u32,
     /// PushPull: DeleteInput.
     pub(super) delete_input: bool,
+    /// PushPull: run as `-PushPull`, where a typed distance is along the outward normal
+    /// whatever side the cursor is on (reference help).
+    pub(super) dashed: bool,
     /// Contour: Range -- only the planes from the base point to the direction point.
     pub(super) range: bool,
     /// PointCloudContour: MaxDistanceToPlane and MinDistanceBetweenPoints.
@@ -497,6 +500,7 @@ fn plane_recipe(o: P3, n: P3, r: f64) -> Value {
 
 impl App {
     pub(super) fn exc_command(&mut self, word: &str) -> Option<Changed> {
+        let dashed = word.trim_start_matches('_').starts_with('-');
         let word = word.trim_start_matches(['_', '-']);
         let &(name, kind) = NAMES.iter().find(|(n, _)| n.eq_ignore_ascii_case(word))?;
         self.hud.cmd.set_last(name);
@@ -531,6 +535,7 @@ impl App {
             all_coplanar: false,
             direction: 0,
             delete_input: true,
+            dashed,
             range: false,
             // OURS defaults (the help gives none).
             slab: super::pc_contour::DEFAULT_SLAB,

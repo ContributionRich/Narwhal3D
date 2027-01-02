@@ -1,7 +1,9 @@
 //! SPDX-License-Identifier: GPL-3.0-or-later
 //! `InsertControlPoint` with `ChangeShape=Yes` (#1436): a control point of a curve, or a row
 //! of an untrimmed surface, at the picked location (`narwhal_pure_core::insert_moved`). The
-//! shape changes; `ChangeShape=No`, the default, is #1290 and keeps it.
+//! shape changes. `ChangeShape=Yes` is the default, as in the reference help, where
+//! inserting a control point changes the shape; `ChangeShape=No` is #1290 and keeps it
+//! (InsertKnot's behaviour).
 //!
 //! OURS: the option names, the defaults and the wording. `Direction=U` gives a row that runs
 //! along U, so its knot is a V knot. A click without an object snap is a point of the
@@ -28,7 +30,8 @@ pub(super) struct Session {
 impl Default for Session {
     fn default() -> Self {
         Self {
-            change: false,
+            // Reference help: the new point goes where it is picked and the shape changes.
+            change: true,
             direction: Direction::U,
         }
     }
@@ -237,7 +240,7 @@ mod tests {
         let before = curve(&a, c);
         let n = undos(&a);
         a.scene.selected = vec![0];
-        typed(&mut a, "InsertControlPoint\n");
+        typed(&mut a, "InsertControlPoint\nChangeShape=No\n");
         assert_eq!(
             a.prompt(),
             "Point on curve to add control point. Press Enter when done ( ChangeShape=No ):"
@@ -431,10 +434,47 @@ mod tests {
         }
         assert_eq!(undos(&a), n);
         assert_eq!(curve(&a, line).cvs.len(), 12);
-        // Without ChangeShape a surface is refused as before.
+        // With ChangeShape=No a surface is refused as before.
         let id = s.to_uuid_string();
-        typed(&mut a, &format!("InsertControlPoint\n{id}\n4,1,0\n"));
+        typed(
+            &mut a,
+            &format!("InsertControlPoint\nChangeShape=No\n{id}\n4,1,0\n"),
+        );
         assert!(said(&a).ends_with("is not a curve; nothing changed"));
+    }
+
+    /// Reference help default: with no option typed, the new control point goes where it
+    /// is picked (off the curve, between knots) and the shape changes; a surface takes a row.
+    #[test]
+    fn insert_control_point_defaults_to_changing_the_shape() {
+        assert!(hd::opennurbs_available(), "this test must not skip");
+        let mut a = app();
+        // Six control points, degree 3.
+        typed(
+            &mut a,
+            "Curve\n0,0,0\n2,4,0\n4,0,0\n6,4,0\n8,0,0\n10,4,0\n\n",
+        );
+        let c = hd::Id(a.scene.doc.objects[0].id);
+        let before = curve(&a, c);
+        assert_eq!((before.order, before.cvs.len() / 4), (4, 6));
+        let name = c.to_uuid_string();
+        typed(&mut a, &format!("InsertControlPoint\n{name}\n5,6,0\n\n"));
+        let after = curve(&a, c);
+        assert_eq!(after.cvs.len() / 4, 7, "{}", said(&a));
+        assert!(
+            (0..7).any(|i| dist(cv(&after.cvs, i), [5., 6., 0.]) < 1e-9),
+            "one control point at the pick: {}",
+            said(&a)
+        );
+        let s = put(&mut a, sheet());
+        let id = s.to_uuid_string();
+        typed(&mut a, &format!("InsertControlPoint\n{id}\n4,1,2\n\n"));
+        match a.geometry_of(s) {
+            Some(Geometry::Brep { faces, .. }) => {
+                assert_eq!(faces[0].surface.count, [2, 3], "{}", said(&a));
+            }
+            g => panic!("{g:?}"),
+        }
     }
 
     /// A click gives the point too, here an end that the object snap finds.

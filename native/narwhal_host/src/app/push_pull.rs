@@ -5,8 +5,11 @@
 //! and commits through the face edit path (`facecmds`): ONE Undo record per run.
 //!
 //! The faces are picked (preselected faces answer the pick), then the distance: a typed
-//! number, positive outward and negative inward, or a clicked point, which gives its signed
-//! distance from the plane of the first picked face. The volume before and after is reported.
+//! number or a clicked point, which gives its signed distance from the plane of the first
+//! picked face. As in the reference help, a typed number goes toward the side of the face
+//! the cursor is on (positive outward when the cursor is in front of the face, or when the
+//! cursor says nothing, e.g. looking straight along the normal); `-PushPull` takes a typed
+//! number along the outward normal always. The volume before and after is reported.
 //!
 //! OURS (reported): Enter at the distance takes 1. `DeleteInput=No` keeps the picked solids
 //! and adds the results on their layers. `BothSides=Yes`, curved faces and surrounding faces
@@ -27,7 +30,7 @@ const DEFAULT_DISTANCE: f64 = 1.0;
 
 pub(super) fn distance_prompt(r: &Running) -> String {
     format!(
-        "Distance to push, positive outward ( BothSides=No  DeleteInput={} ) <{DEFAULT_DISTANCE}>:",
+        "Distance to push, toward the cursor side ( BothSides=No  DeleteInput={} ) <{DEFAULT_DISTANCE}>:",
         if r.delete_input { "Yes" } else { "No" }
     )
 }
@@ -203,8 +206,34 @@ impl App {
             text
         };
         match number.parse::<f64>() {
-            Ok(v) => self.push_pull_run(v),
+            Ok(v) => {
+                let side = self.push_pull_cursor_side();
+                self.push_pull_run(v * side)
+            }
             Err(_) => self.exc_say(format!("PushPull: {text} is not a distance")),
+        }
+    }
+
+    /// -1 when the cursor is behind the first picked face (the point of its normal line
+    /// nearest the cursor's view ray is inside), else 1. `-PushPull`, no cursor, a curved
+    /// face or a view along the normal: 1.
+    fn push_pull_cursor_side(&self) -> f64 {
+        let Some(r) = self.exc.as_ref().filter(|r| !r.dashed) else {
+            return 1.0;
+        };
+        let (Some((x, y)), Some(&(id, face))) = (self.cursor, r.faces.first()) else {
+            return 1.0;
+        };
+        let Some(Geometry::Solid(s)) = self.geometry_of(id) else {
+            return 1.0;
+        };
+        let Ok(Some([o, _, _, n])) = crate::exact::face_plane(&s, face) else {
+            return 1.0;
+        };
+        let (ro, rd) = self.scene.camera().ray(x, y);
+        match crate::snap::ray_axis_point(ro, rd, o, n) {
+            Some(p) if (0..3).map(|i| (p[i] - o[i]) * n[i]).sum::<f64>() < 0.0 => -1.0,
+            _ => 1.0,
         }
     }
 
@@ -412,6 +441,37 @@ mod tests {
                 last(&a)
             );
             check_box(&s, v);
+        }
+    }
+
+    /// Reference help: a typed distance goes toward the cursor side of the face;
+    /// `-PushPull` takes it along the outward normal whatever the cursor.
+    #[test]
+    fn a_typed_distance_follows_the_cursor_side() {
+        for (cmd, cursor_z, volume) in [
+            ("PushPull", 5.0, 800.0),
+            ("PushPull", 15.0, 1200.0),
+            ("-PushPull", 5.0, 1200.0),
+        ] {
+            let (mut a, id) = cube();
+            a.scene.active = a
+                .scene
+                .views
+                .iter()
+                .position(|v| v.name == "Front")
+                .unwrap();
+            let face = top(&a, id);
+            preselect(&mut a, &[(id, face)]);
+            typed(&mut a, &format!("{cmd}\n"));
+            let (x, y) = crate::snap::project(a.scene.camera(), [5.0, 0.0, cursor_z]).unwrap();
+            a.cursor_moved(x, y);
+            typed(&mut a, "2\n");
+            check_box(&summary(&a, id), volume);
+            assert!(
+                last(&a).contains(&format!("volume 1000 to {volume}")),
+                "{cmd}: {}",
+                last(&a)
+            );
         }
     }
 
