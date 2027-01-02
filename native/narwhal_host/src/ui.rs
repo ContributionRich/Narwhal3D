@@ -603,6 +603,9 @@ pub struct Marks {
     /// Each visible viewport's projection is parallel (orthogonal), in the same
     /// order as [`Marks::views`]: the pane controls' `PERSP`/`ORTHO` chip (#1617).
     pub parallel: Vec<bool>,
+    /// Each visible viewport is the Perspective pane by role
+    /// ([`crate::View::is_perspective_pane`]): only those show the projection chip.
+    pub perspective_pane: Vec<bool>,
     /// Index into `views` of the active viewport.
     pub active_view: Option<usize>,
     /// One pane fills the viewport area (its corner button shows Restore).
@@ -1829,7 +1832,10 @@ impl HostUi {
     /// beside its title -- the same geometry the controls are drawn and hit with.
     pub fn pane_controls(&self, i: usize) -> Option<crate::viewchrome::PaneControls> {
         let pc = self.view_chrome(i)?;
-        crate::viewchrome::pane_controls(pc.corner, pc.arrow[2], self.chrome_state.scale)
+        let mut c =
+            crate::viewchrome::pane_controls(pc.corner, pc.arrow[2], self.chrome_state.scale)?;
+        c.chip_shown = self.marks.perspective_pane.get(i).copied().unwrap_or(false);
+        Some(c)
     }
 
     /// The visible viewport whose pane controls are at window pixel `x, y`, and
@@ -2665,59 +2671,36 @@ impl HostUi {
                     &tri_list(&crate::viewchrome::round_rect_tris(ctl.zoom, rad)),
                     token("TITLE_CHIP_BG"),
                 )?;
-                l.tris(
-                    &tri_list(&crate::viewchrome::round_rect_tris(ctl.chip, rad)),
-                    chip_fill,
-                )?;
-                // A filled, smooth magnifier (ring, handle and round cap) instead
-                // of 1 px strokes, centred in its square like the corner icon.
                 l.tris(&tri_list(&ctl.magnifier_tris()), token("CHIP_TEXT"))?;
-                let label = if self.marks.parallel.get(i).copied().unwrap_or(false) {
-                    "ORTHO"
-                } else {
-                    "PERSP"
-                };
-                let tw_key = format!("control:{label}");
-                let tw =
-                    *self.title_widths.entry(tw_key).or_insert_with(|| {
+                if ctl.chip_shown {
+                    l.tris(
+                        &tri_list(&crate::viewchrome::round_rect_tris(ctl.chip, rad)),
+                        chip_fill,
+                    )?;
+                    let label = if self.marks.parallel.get(i).copied().unwrap_or(false) {
+                        "ORTHO"
+                    } else {
+                        "PERSP"
+                    };
+                    let tw_key = format!("control:{label}");
+                    let tw = *self.title_widths.entry(tw_key).or_insert_with(|| {
                         measure(label, narwhal_host_chrome::metrics::TITLE_FONT)
                     }) * s;
-                let zone_w = ctl.menu[0] - ctl.chip[0];
-                let cy = (ctl.chip[1] + ctl.chip[3]) / 2.0;
-                l.text(
-                    ctl.chip[0] + (zone_w - tw) / 2.0,
-                    h - (cy + title_text_h(label, s) / 2.0),
-                    narwhal_host_chrome::metrics::TITLE_FONT * s,
-                    0,
-                    chip_text,
-                    label.as_bytes(),
-                )?;
-                // A hairline separates the projection toggle from its menu
-                // chevron, so the split between the chip's two zones is visible.
-                let hair = (1.0 * s).max(1.0);
-                let inset = 4.0 * s;
-                l.rect(
-                    flip([
-                        ctl.menu[0] - hair / 2.0,
-                        ctl.chip[1] + inset,
-                        ctl.menu[0] + hair / 2.0,
-                        ctl.chip[3] - inset,
-                    ]),
-                    [chip_text[0], chip_text[1], chip_text[2], 0.3],
-                )?;
-                l.tris(&tri_list(&ctl.chevron()), chip_text)?;
+                    let zone_w = ctl.chip[2] - ctl.chip[0];
+                    let cy = (ctl.chip[1] + ctl.chip[3]) / 2.0;
+                    l.text(
+                        ctl.chip[0] + (zone_w - tw) / 2.0,
+                        h - (cy + title_text_h(label, s) / 2.0),
+                        narwhal_host_chrome::metrics::TITLE_FONT * s,
+                        0,
+                        chip_text,
+                        label.as_bytes(),
+                    )?;
+                }
                 if let Some((_, hit)) = self.hover_pane_control.filter(|(hi, _)| *hi == i) {
-                    // Each half of the chip highlights in its own shape: left
-                    // corners rounded for the label, right for the chevron zone.
                     let (r, corners) = match hit {
                         crate::viewchrome::ControlHit::Zoom => (ctl.zoom, [true; 4]),
-                        crate::viewchrome::ControlHit::Projection => (
-                            [ctl.chip[0], ctl.chip[1], ctl.menu[0], ctl.chip[3]],
-                            [true, false, false, true],
-                        ),
-                        crate::viewchrome::ControlHit::Menu => {
-                            (ctl.menu, [false, true, true, false])
-                        }
+                        crate::viewchrome::ControlHit::Projection => (ctl.chip, [true; 4]),
                     };
                     l.tris(
                         &tri_list(&crate::viewchrome::round_rect_corners_tris(r, rad, corners)),

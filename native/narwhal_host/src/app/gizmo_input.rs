@@ -39,16 +39,23 @@ impl App {
             .scene
             .visible_views()
             .into_iter()
+            .enumerate()
             // Perspective panes by default; parallel panes only with the opt-in
             // `view_gizmo_all_panes` preference (#1617). A pane that changes
             // projection follows at the next sync either way.
-            .filter(|&k| !self.scene.views[k].camera.parallel || self.hud.view_gizmo_all_panes)
-            .filter_map(|k| {
-                let mut g = Gizmo::new(
-                    &self.scene.views[k].camera,
-                    [self.width, self.height],
-                    self.hud.chrome_state.scale,
-                )?;
+            // The Perspective pane keeps its gizmo in its parallel look too.
+            .filter(|&(_, k)| {
+                let v = &self.scene.views[k];
+                !v.camera.parallel || v.is_perspective_pane() || self.hud.view_gizmo_all_panes
+            })
+            .filter_map(|(i, k)| {
+                let cam = &self.scene.views[k].camera;
+                let mut g =
+                    Gizmo::new(cam, [self.width, self.height], self.hud.chrome_state.scale)?;
+                // As far below the button row as it is from the pane's right edge.
+                if let Some(pc) = self.hud.view_chrome(i) {
+                    g.below_row(cam, pc.corner[3]);
+                }
                 g.set_pointer(cursor);
                 Some((k, g))
             })
@@ -278,6 +285,28 @@ mod tests {
         assert!(b.hud.view_gizmo_enabled);
         assert_eq!(saved(&prefs), Some(true));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Owner review: the gizmo sits as far below its pane's button row as it is
+    /// from the pane's right edge (the right gap kept as placed).
+    #[test]
+    fn the_gizmo_is_as_far_below_the_buttons_as_from_the_right_edge() {
+        let mut a = four_views();
+        a.resize(1280, 800);
+        a.enable_chrome().unwrap();
+        typed(&mut a, "ViewGizmo\n");
+        a.sync();
+        let (i, g) = a.hud.view_gizmos[0].clone();
+        let k = a.scene.visible_views()[i];
+        let cam = a.scene.views[k].camera;
+        let row = a.hud.view_chrome(i).unwrap().corner[3];
+        let b = g.window_box();
+        let right = cam.x0 + cam.width - b[2];
+        let below = b[1] - row;
+        assert!(
+            right > 0.0 && (right - below).abs() < 1e-9,
+            "{right} vs {below}"
+        );
     }
 
     /// #1617 review policy: by default only perspective panes have a gizmo; the
