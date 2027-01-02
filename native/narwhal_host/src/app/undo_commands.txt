@@ -571,6 +571,8 @@ exact +Rectangle1;PlanarMesh
 view +Line1;ShowEnds;
 exact SrfControlPtGrid;2;2;0,0,0;0,1,0;1,0,0;1,1,1
 exact-view +Line1;IGESExport;$DIR/x.igs
+view +Line1;ExportWithOrigin;1,2,0;$DIR/o.3dm
+view +Line1;Export $DIR/a.3dm >> Audit3dmFile;$DIR/a.3dm
 edit DeleteFaces;@0,4,2;
 exact ^0.5,-3,1.5;DeleteFace
 edit 3DFace;0,0,0;2,0,0;2,2,0;0,2,0;

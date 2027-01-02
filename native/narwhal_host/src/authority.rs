@@ -1162,30 +1162,26 @@ impl Authority {
     /// are refused by name), or binary STL / OBJ meshed as the app meshes them (document
     /// tolerance, 15 degrees). Returns the app's message for the mesh formats.
     pub fn export(&self, ids: &[hd::Id], path: &Path) -> Result<Option<String>, String> {
-        if has_ext(path, &["3dm"]) {
-            self.doc.export_3dm(ids, path).map(Some).map_err(err)
-        } else if has_ext(path, &["step", "stp"]) {
-            self.doc.export_step(ids, path).map(|()| None).map_err(err)
-        } else if has_ext(path, &["stl", "obj"]) {
-            self.doc
-                .export_mesh_file(ids, path, None, None)
-                .map(Some)
-                .map_err(err)
-        } else if has_ext(path, &["cdr"]) {
-            self.doc.export_cdr_exact(ids, path).map(Some).map_err(err)
-        } else if has_ext(path, &["svg", "pdf", "ai"]) {
-            self.doc
-                .export_vector_exact(ids, path)
-                .map(Some)
-                .map_err(err)
-        } else if has_ext(path, &["dxf"]) {
-            self.doc.export_dxf_exact(ids, path).map(Some).map_err(err)
-        } else {
-            Err(format!(
-                "refused: exporting {} is not implemented yet (.3dm, STEP, IGES, STL, OBJ, DXF, SVG/PDF/AI polynomial curves and CDR v15 fixed-grid curves are)",
-                path.display()
-            ))
+        export_from(&self.doc, ids, path)
+    }
+
+    /// Runs `write` on the document with `ids` moved exactly by `m`, then takes the move
+    /// back: no Undo step, and the document is as unsaved as it was.
+    pub fn with_moved<T>(
+        &mut self,
+        ids: &[hd::Id],
+        m: &[f64; 16],
+        write: impl FnOnce(&hd::Document) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let still = (0..16).all(|i| m[i] == f64::from(u8::from(i % 5 == 0)));
+        let mut t = self.doc.begin("Export");
+        for id in ids.iter().filter(|_| !still) {
+            let moved = t.document().transformed_object(*id, m).map_err(err)?;
+            t.replace_object(moved).map_err(err)?;
         }
+        let written = write(t.document());
+        t.cancel();
+        written
     }
 
     /// Purge unused block definitions, layers, materials and linetypes as ONE Undo step.
@@ -1207,6 +1203,34 @@ impl Authority {
                 Err(e.message().to_string())
             }
         }
+    }
+}
+
+/// Writes `ids` of `doc` to `path` by its extension; the writer's own message, if it has one.
+pub fn export_from(
+    doc: &hd::Document,
+    ids: &[hd::Id],
+    path: &Path,
+) -> Result<Option<String>, String> {
+    if has_ext(path, &["3dm"]) {
+        doc.export_3dm(ids, path).map(Some).map_err(err)
+    } else if has_ext(path, &["step", "stp"]) {
+        doc.export_step(ids, path).map(|()| None).map_err(err)
+    } else if has_ext(path, &["stl", "obj"]) {
+        doc.export_mesh_file(ids, path, None, None)
+            .map(Some)
+            .map_err(err)
+    } else if has_ext(path, &["cdr"]) {
+        doc.export_cdr_exact(ids, path).map(Some).map_err(err)
+    } else if has_ext(path, &["svg", "pdf", "ai"]) {
+        doc.export_vector_exact(ids, path).map(Some).map_err(err)
+    } else if has_ext(path, &["dxf"]) {
+        doc.export_dxf_exact(ids, path).map(Some).map_err(err)
+    } else {
+        Err(format!(
+                "refused: exporting {} is not implemented yet (.3dm, STEP, IGES, STL, OBJ, DXF, SVG/PDF/AI polynomial curves and CDR v15 fixed-grid curves are)",
+                path.display()
+            ))
     }
 }
 

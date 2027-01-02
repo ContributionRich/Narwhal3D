@@ -235,6 +235,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("HideSwap", "Hide the visible objects and show the hidden ones."),
     ("Hydrostatics", "Report the displacement, centers of buoyancy and floatation, wetted and water plane areas of a hull below a waterline."),
     ("Hyperbola", "Draw a hyperbola from its center, focus and branch end."),
+    ("ExportWithOrigin", "Export the selected objects like Export, with a picked base point as the file's origin and the construction plane's axes as its X, Y and Z."),
+    ("Audit3dmFile", "Report the versions, units, tables, objects and read errors of a .3dm file without opening it."),
     ("IGESExport", "Export the selected objects to an IGES file as exact solids or surfaces, curves and points."),
     ("Import", "Import objects from a .narwhal, .3dm, .step, .dxf, .svg, .cdr, .pdf, .ai, .obj or .stl file into the current model."),
     ("IncrementalSave", "Save a sequentially-numbered copy without changing the current model."),

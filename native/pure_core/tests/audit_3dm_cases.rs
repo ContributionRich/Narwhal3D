@@ -18,7 +18,7 @@ use narwhal_pure_core::audit_3dm::{
     TCODE_OPENNURBS_CLASS_END, TCODE_OPENNURBS_CLASS_UUID, TCODE_PROPERTIES_APPLICATION,
     TCODE_PROPERTIES_OPENNURBS_VERSION, TCODE_PROPERTIES_TABLE, TCODE_SETTINGS_TABLE,
     TCODE_SETTINGS_UNITSANDTOLS, TCODE_TEXTURE_MAPPING_TABLE, TCODE_USER_RECORD, TCODE_USER_TABLE,
-    TCODE_USER_TABLE_UUID,
+    TCODE_USER_TABLE_RECORD_HEADER, TCODE_USER_TABLE_UUID,
 };
 
 const NURBS_CURVE_UUID: [u8; 16] = [
@@ -603,4 +603,53 @@ fn user_table_uuid_excluded_incomplete_units_rejected_and_missing_trailers_repor
         .errors
         .iter()
         .any(|e| e.message.contains("TCODE_OPENNURBS_CLASS_END")));
+}
+
+/// openNURBS writes a header chunk with its own checksum after the UUID: the record's
+/// checksum covers the UUID alone. Damage in either part is found, once.
+#[test]
+fn user_table_header_chunk_is_not_part_of_the_uuid_records_checksum() {
+    for wide in [false, true] {
+        let uuid = [0x55u8; 16];
+        let mut record = uuid.to_vec();
+        push_crc_chunk(
+            &mut record,
+            wide,
+            TCODE_USER_TABLE_RECORD_HEADER,
+            &[0, 80, 0, 0, 0, 4, 0x99, 0x8C, 0x90],
+        );
+        record.extend_from_slice(&crc32(&uuid).to_le_bytes());
+        let archive = |record: &[u8]| {
+            let version = if wide { 80 } else { 4 };
+            let mut archive = format!("3D Geometry File Format {version:>8}").into_bytes();
+            let mut table = Vec::new();
+            push_chunk(&mut table, wide, TCODE_USER_TABLE_UUID, record);
+            push_chunk(&mut table, wide, TCODE_USER_RECORD, b"plugin-data");
+            push_short(&mut table, wide, TCODE_ENDOFTABLE, 0);
+            push_chunk(&mut archive, wide, TCODE_USER_TABLE, &table);
+            finalize_eof(&mut archive, wide);
+            audit_3dm_bytes(&archive)
+        };
+        let good = archive(&record);
+        assert!(good.errors.is_empty(), "{:?}", good.errors);
+        let header = 16 + 4 + if wide { 8 } else { 4 } + 1;
+        for (at, typecode) in [
+            (3, TCODE_USER_TABLE_UUID),
+            (header, TCODE_USER_TABLE_RECORD_HEADER),
+        ] {
+            let mut bad = record.clone();
+            bad[at] ^= 1;
+            let found = archive(&bad).errors;
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert_eq!(found[0].typecode, Some(typecode));
+            assert_eq!(found[0].kind, AuditErrorKind::BadCrc);
+        }
+        // A header longer than its record is named too.
+        let mut long = record.clone();
+        long[20] = 200;
+        assert!(archive(&long).errors.iter().any(|e| {
+            e.typecode == Some(TCODE_USER_TABLE_RECORD_HEADER)
+                && e.kind == AuditErrorKind::ChunkOutOfBounds
+        }));
+    }
 }

@@ -229,6 +229,9 @@ mod display_toggles;
 #[cfg(test)]
 mod gpu_bounded_tests;
 mod iges_export;
+// ExportWithOrigin, Audit3dmFile (#100).
+mod audit_3dm;
+mod export_origin;
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
@@ -504,6 +507,8 @@ pub struct App {
     nzc: Option<nzcmds::Running>,
     /// The session's IGES export options (`iges_export`).
     iges: narwhal_host_document::IgesOptions,
+    /// Audit3dmFile's options (#100), kept for the session.
+    audit_3dm: narwhal_pure_core::audit_3dm::AuditOptions,
     /// ExtractSrf / Contour / MergeEdge (`exactcmds`).
     exc: Option<exactcmds::Running>,
     /// RebuildEdges' Tolerance, kept for the session.
@@ -1858,6 +1863,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "OptionsImport",
     "OptionsExport",
     "IGESExport",
+    "ExportWithOrigin",
+    "Audit3dmFile",
     "ShowSelected",
     "UnlockSelected",
     "SetLayerToObject",
@@ -2279,6 +2286,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "helix",
     "hideswap",
     "igesexport",
+    "exportwithorigin",
+    "audit3dmfile",
     "insertcontrolpoint",
     "dupmeshholeboundary",
     // InsertEditPoint (#1632): `insert_edit_point`.
@@ -3099,6 +3108,7 @@ impl App {
             layc: None,
             nzc: None,
             iges: Default::default(),
+            audit_3dm: Default::default(),
             exc: None,
             rebuild_tolerance: rebuild_edges::TOLERANCE,
             selecting: false,

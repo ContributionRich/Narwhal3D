@@ -19,7 +19,7 @@
 //!   toggles. SoftTransform (#1874, `soft_transform`) has three values; Enter sets them.
 //! * OptionsImport / OptionsExport: the Alias scope only (the command catalog's alias
 //!   table), the same `alias=macro` text and atomic import as `alias_table.py`.
-use super::{iges_export, soft_transform, App, Changed};
+use super::{audit_3dm, export_origin, iges_export, soft_transform, App, Changed};
 use narwhal_command_core::layer_commands as lc;
 use narwhal_command_core::other_commands::mode_plan as mp;
 use narwhal_command_core::protocol::{
@@ -44,6 +44,8 @@ pub(super) enum Kind {
     OptionsImport,
     OptionsExport,
     IgesExport,
+    ExportOrigin,
+    Audit3dm,
     ShowSelected,
     UnlockSelected,
     SetLayerToObject,
@@ -66,6 +68,8 @@ const KINDS: &[(&str, Kind)] = &[
     ("OptionsImport", Kind::OptionsImport),
     ("OptionsExport", Kind::OptionsExport),
     (iges_export::NAME, Kind::IgesExport),
+    (export_origin::NAME, Kind::ExportOrigin),
+    (audit_3dm::NAME, Kind::Audit3dm),
     ("ShowSelected", Kind::ShowSelected),
     ("UnlockSelected", Kind::UnlockSelected),
     ("SetLayerToObject", Kind::SetLayerToObject),
@@ -135,8 +139,8 @@ fn descriptor(
     }))
 }
 
-fn protocol(kind: Kind, name: &str, iges: &hd::IgesOptions) -> Protocol {
-    use StepKind::{Objects, ObjectsMulti, Text};
+fn protocol(kind: Kind, name: &str, app: &App) -> Protocol {
+    use StepKind::{Objects, ObjectsMulti, Point, Text};
     let toggles = |a: &str, b: &str| vec![mode(a), mode(b), mode("Toggle")];
     match kind {
         Kind::SetSnap | Kind::SetOrtho | Kind::SetPlanar => {
@@ -191,7 +195,30 @@ fn protocol(kind: Kind, name: &str, iges: &hd::IgesOptions) -> Protocol {
         Kind::IgesExport => descriptor(
             name,
             &[(iges_export::PROMPT, Text)],
-            iges_export::option_specs(iges),
+            iges_export::option_specs(&app.iges),
+            0,
+            false,
+            false,
+        ),
+        // The file's option is asked with the file, not with the point.
+        Kind::ExportOrigin => Protocol::new(Arc::new(Descriptor {
+            name: name.into(),
+            steps: vec![
+                (export_origin::POINT_PROMPT.into(), Point),
+                (export_origin::FILE_PROMPT.into(), Text),
+            ],
+            options: export_origin::option_specs(),
+            variable_points: false,
+            preselect_names: 0,
+            cancel_on_empty_set: false,
+            silent_empty_cancel: false,
+            mode_switches: Vec::new(),
+            step_options: vec![vec![], vec![0]],
+        })),
+        Kind::Audit3dm => descriptor(
+            name,
+            &[(audit_3dm::PROMPT, Text)],
+            audit_3dm::option_specs(&app.audit_3dm),
             0,
             false,
             false,
@@ -336,7 +363,7 @@ impl App {
             self.hud.cmd.message(format!("{name}: {e}"));
             return Some(quiet());
         }
-        let mut proto = protocol(kind, name, &self.iges);
+        let mut proto = protocol(kind, name, self);
         let selection = self.nzc_ctx_selection();
         let ctx = Context {
             selection: &selection,
@@ -510,9 +537,50 @@ impl App {
         }
     }
 
+    /// Enter at a file prompt: the chooser, then the file it names.
+    fn nzc_choose(&mut self, kind: Kind) -> Changed {
+        let name = self.nzc.as_ref().map(|r| r.name).unwrap_or_default();
+        let chosen = match kind {
+            Kind::IgesExport => self.iges_choose(),
+            Kind::ExportOrigin => self.export_origin_choose(),
+            _ => self.audit_3dm_choose(),
+        };
+        match chosen {
+            Ok(Some(path)) => {
+                let said = match kind {
+                    Kind::IgesExport => self.iges_write(&path),
+                    Kind::ExportOrigin => {
+                        let (base, cdr) = self.nzc_base();
+                        self.export_origin_write(base, &path, &cdr)
+                    }
+                    _ => self.audit_3dm_run(&path),
+                };
+                self.nzc_end(Some(said.unwrap_or_else(|e| format!("{name}: {e}"))), false)
+            }
+            Ok(None) => self.nzc_cancel(),
+            Err(e) => {
+                self.hud.cmd.message(format!("{name}: {e}"));
+                self.nzc_ask();
+                quiet()
+            }
+        }
+    }
+
+    /// ExportWithOrigin's base point and CorelDRAW version.
+    fn nzc_base(&self) -> ([f64; 3], String) {
+        let p = self.nzc.as_ref().map(|r| &r.proto);
+        let base = match p.and_then(|p| p.args.first()) {
+            Some(Arg::Point(b)) => *b,
+            _ => [0.0; 3],
+        };
+        let cdr = p.and_then(|p| p.option_value("CDRVersion"));
+        (base, export_origin::cdr_version(cdr))
+    }
+
     pub(super) fn nzc_input(&mut self, line: &str) -> Changed {
         let selection = self.nzc_ctx_selection();
         let ctx = Context {
+            cplane: self.objc_cplane(),
             selection: &selection,
             ..Default::default()
         };
@@ -565,20 +633,15 @@ impl App {
                 return quiet();
             }
         }
-        if r.kind == Kind::IgesExport && text.is_empty() && !r.proto.has_pending_option() {
-            return match self.iges_choose() {
-                Ok(Some(path)) => {
-                    let m = self.iges_write(&path);
-                    let m = m.unwrap_or_else(|e| format!("{}: {e}", iges_export::NAME));
-                    self.nzc_end(Some(m), false)
-                }
-                Ok(None) => self.nzc_cancel(),
-                Err(e) => {
-                    self.hud.cmd.message(format!("{}: {e}", iges_export::NAME));
-                    self.nzc_ask();
-                    quiet()
-                }
-            };
+        if matches!(
+            r.kind,
+            Kind::IgesExport | Kind::ExportOrigin | Kind::Audit3dm
+        ) && text.is_empty()
+            && !r.proto.has_pending_option()
+            && r.proto.current_kind() == Some(StepKind::Text)
+        {
+            let kind = r.kind;
+            return self.nzc_choose(kind);
         }
         let (mut step, event) = r.proto.feed_text_with_option_event(line, &ctx);
         match event {
@@ -588,6 +651,10 @@ impl App {
                     step.message = Some(refused);
                 }
                 self.nzc = Some(r);
+                self.nzc_step(step)
+            }
+            Some(OptionEvent::Set(o, v)) if r.kind == Kind::Audit3dm => {
+                self.audit_3dm_option_set(&o, &v);
                 self.nzc_step(step)
             }
             Some(OptionEvent::Set(o, Value::Text(v)))
@@ -613,6 +680,16 @@ impl App {
 
     pub(super) fn nzc_click(&mut self, x: f64, y: f64) -> Changed {
         match self.nzc_step_kind() {
+            Some(StepKind::Point) => {
+                let Some(at) = self.snapped(x, y) else {
+                    return Changed::default();
+                };
+                let r = self.nzc.as_mut().expect("running");
+                match r.proto.feed_point(at.point) {
+                    Some(step) => self.nzc_step(step),
+                    None => Changed::default(),
+                }
+            }
             Some(StepKind::Objects | StepKind::ObjectsMulti) => {
                 let Some(k) = self.pick_object(x, y) else {
                     return Changed::default();
@@ -721,6 +798,16 @@ impl App {
             Kind::OptionsExport => Ok((self.nzc_options_export(&text_arg(&p, 0)), false)),
             Kind::IgesExport => self
                 .iges_write_typed(&text_arg(&p, 0))
+                .map(|m| (m, false))
+                .map_err(|e| format!("{name}: {e}")),
+            Kind::ExportOrigin => {
+                let (base, cdr) = self.nzc_base();
+                self.export_origin_typed(base, &text_arg(&p, 1), &cdr)
+                    .map(|m| (m, false))
+                    .map_err(|e| format!("{name}: {e}"))
+            }
+            Kind::Audit3dm => self
+                .audit_3dm_typed(&text_arg(&p, 0))
                 .map(|m| (m, false))
                 .map_err(|e| format!("{name}: {e}")),
             Kind::ShowSelected | Kind::UnlockSelected => {

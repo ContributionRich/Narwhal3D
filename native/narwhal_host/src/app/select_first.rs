@@ -30,6 +30,8 @@ pub(super) const SELECT_FIRST: &[(&str, &str)] = &[
     ("Export", "Select objects to export:"),
     // OURS prompt (#969).
     ("IGESExport", "Select objects to export to IGES:"),
+    // OURS prompt (#100).
+    ("ExportWithOrigin", "Select objects to export:"),
     ("Flip", "Select objects:"),
     // OURS prompts (#1660-#1664).
     ("BringToFront", "Select objects to bring to the front:"),
