@@ -35,10 +35,6 @@ exact Cylinder;DirectionConstraint=None;0,0,0;2;3,0,4
 exact Cone;DirectionConstraint=None;0,0,0;2;3,0,4
 exact Torus;0,0,0;3;1
 exact Ellipsoid;0,0,0;3,0,0;0,2,0;0,0,1
-exact Ellipsoid;Corner;0,0,0;6,4,0;1
-exact Ellipsoid;Diameter;0,0,0;6,0,0;2;1
-exact Ellipsoid;Vertical;0,0,0;3,0,0;2;1
-exact Ellipsoid;FromFoci;MarkFoci=Yes;-4,0,0;4,0,0;0,3,0
 exact TruncatedCone;0,0,0;2;3;1
 exact TruncatedCone;2Point;-2,0,0;2,0,0;3;1
 exact Torus;0,0,0;Diameter;6;2

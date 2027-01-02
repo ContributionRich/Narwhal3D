@@ -28,7 +28,6 @@ pub mod curve_output;
 pub mod curve_through_points_v1;
 pub mod divide;
 pub mod ellipse;
-mod ellipsoid_modes;
 pub mod engine;
 pub mod evaluate_uv_pt;
 pub mod extend;

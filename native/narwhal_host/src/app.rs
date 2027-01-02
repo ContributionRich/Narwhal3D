@@ -6270,17 +6270,7 @@ impl App {
                     "pyramid" => "Pyramid",
                     _ => "TruncatedPyramid",
                 };
-                let Some(foci) = r.foci else {
-                    return label(made, h, doc, shown);
-                };
-                // MarkFoci: the ellipsoid and its two points, one Undo step.
-                let mut attrs = h.named(shown, [None]);
-                let name = attrs[0].name.clone().unwrap_or_default();
-                attrs.extend(h.named("Point", [None, None]));
-                h.set_new_attrs(attrs, Vec::new());
-                let all = std::iter::once(made).chain(foci.map(Geometry::Point));
-                h.add_all(doc, all.collect(), crate::edit::DEFAULT_COLOR)?;
-                Ok((name, true))
+                label(made, h, doc, shown)
             }
             Effect::Cylinder(c, r, height, [x, y]) => {
                 if !cfg!(feature = "exact") {
@@ -15450,50 +15440,6 @@ mod command_breadth {
         assert_eq!(two, ci::CURVE_NOT_A_CURVE | ci::CURVE_HOST_SPLITS_EXACT);
     }
 
-    /// Ellipsoid FromFoci with MarkFoci (#59): the solid and two points, one Undo step.
-    #[cfg(feature = "exact")]
-    #[test]
-    fn ellipsoid_marks_its_foci_in_the_same_step() {
-        let mut a = app();
-        typed(
-            &mut a,
-            "Ellipsoid\nFromFoci\nMarkFoci=Yes\n-4,0,0\n4,0,0\n0,3,0\n",
-        );
-        assert_eq!(last(&a), "Created Ellipsoid1");
-        let points: Vec<_> = a
-            .scene
-            .doc
-            .objects
-            .iter()
-            .filter_map(|o| match o.geometry {
-                Geometry::Point(p) => Some(p),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(points, [[-4.0, 0.0, 0.0], [4.0, 0.0, 0.0]]);
-        assert_eq!(a.scene.doc.objects.len(), 3);
-        let d = a.history.authority.as_ref().unwrap();
-        let names: Vec<_> = a
-            .scene
-            .doc
-            .objects
-            .iter()
-            .map(|o| {
-                d.doc
-                    .object(narwhal_host_document::Id(o.id))
-                    .unwrap()
-                    .attributes
-                    .name
-                    .clone()
-            })
-            .collect();
-        assert_eq!(names, ["Ellipsoid1", "Point1", "Point2"]);
-        typed(&mut a, "Undo\n");
-        assert_eq!(a.scene.doc.objects.len(), 0, "one Undo");
-        typed(&mut a, "Redo\n");
-        assert_eq!(a.scene.doc.objects.len(), 3, "one Redo");
-    }
-
     /// AroundCurve and FitPoints (MEASURED `_PrimitiveModesMixin`): the host answers the
     /// session's document queries; Cylinder's modes now run natively too.
     #[cfg(feature = "exact")]
@@ -15604,36 +15550,6 @@ mod command_breadth {
                 15.0 * PI,
                 [0.0, -2.0, 0.0],
                 "Created Tube1",
-            ),
-            (
-                "Ellipsoid\nAroundCurve\n{L}\n3,1,0\n3,2,0\n1\n4\n",
-                32.0 * PI / 3.0,
-                [-1.0, -2.0, -1.0],
-                "Created Ellipsoid1",
-            ),
-            (
-                "Ellipsoid\nCorner\n0,0,0\n6,4,0\n1\n",
-                8.0 * PI,
-                [0.0, 0.0, -1.0],
-                "Created Ellipsoid1",
-            ),
-            (
-                "Ellipsoid\nDiameter\n0,0,0\n6,0,0\n2\n1\n",
-                8.0 * PI,
-                [0.0, -2.0, -1.0],
-                "Created Ellipsoid1",
-            ),
-            (
-                "Ellipsoid\nVertical\n0,0,0\n3,0,0\n2\n1\n",
-                8.0 * PI,
-                [-3.0, -1.0, -2.0],
-                "Created Ellipsoid1",
-            ),
-            (
-                "Ellipsoid\nFromFoci\n-4,0,0\n4,0,0\n0,3,0\n",
-                60.0 * PI,
-                [-5.0, -3.0, -3.0],
-                "Created Ellipsoid1",
             ),
             (
                 "TruncatedCone\nVertical\n0,0,0\n2\n5,0,0\n3\n1\n",
