@@ -867,6 +867,8 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Tools", "Lights", "spotlight", "Spotlight"),
     ("Tools", "Lights", "setviewtospotlight", "Set View to Spotlight"),
     ("Tools", "Lights", "setspotlighttoview", "Set Spotlight to View"),
+    ("Tools", "Lights", "editlightbylooking", "Edit Light by Looking"),
+    ("Tools", "Lights", "editlightbyhighlight", "Edit Light by Highlight"),
     ("Solid", "Create and Edit", "copyhole", "Copy Hole"),
     ("Solid", "Create and Edit", "mirrorhole", "Mirror Hole"),
     ("Solid", "Create and Edit", "mergeedge", "Merge Edge"),

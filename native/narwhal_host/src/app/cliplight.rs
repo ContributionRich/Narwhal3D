@@ -77,6 +77,8 @@ pub(super) const STEPPED: &[&str] = &[
     "Spotlight",
     "SetViewToSpotlight",
     "SetSpotlightToView",
+    super::edit_light::LOOKING,
+    super::edit_light::HIGHLIGHT,
 ];
 
 /// A running drag of a clipping plane's depth point ([`App::clip_depth_press`]).
@@ -108,6 +110,8 @@ pub(super) const NAMES: &[&str] = &[
     "Spotlight",
     "SetViewToSpotlight",
     "SetSpotlightToView",
+    super::edit_light::LOOKING,
+    super::edit_light::HIGHLIGHT,
 ];
 
 /// The step that asks RectangularLight's target (its picks are the steps 0 to 2).
@@ -133,14 +137,28 @@ impl Views {
     }
 }
 
+/// The commands of `edit_light`.
+fn edits_light(name: &str) -> bool {
+    matches!(
+        name,
+        super::edit_light::LOOKING | super::edit_light::HIGHLIGHT
+    )
+}
+
 pub(super) fn first_ask(name: &str) -> Ask {
     match name {
-        "SetViewToSpotlight" | "SetSpotlightToView" => Ask::Light,
+        "SetViewToSpotlight"
+        | "SetSpotlightToView"
+        | super::edit_light::LOOKING
+        | super::edit_light::HIGHLIGHT => Ask::Light,
         _ => Ask::Special(0),
     }
 }
 
 pub(super) fn prompt(name: &str, st: &State, s: &Sticky) -> String {
+    if edits_light(name) {
+        return super::edit_light::prompt(name, &st.ask);
+    }
     let k = match st.ask {
         Ask::Special(k) => k,
         Ask::ClipCurve => return "Select a curve".into(),
@@ -204,6 +222,9 @@ pub(super) fn objects_prompt() -> String {
 
 /// A typed option: `Ok(true)` taken.
 pub(super) fn option(name: &str, ask: &Ask, word: &str, s: &mut Sticky) -> Result<bool, String> {
+    if edits_light(name) {
+        return super::edit_light::option(name, word);
+    }
     let (key, value) = match word.split_once('=') {
         Some((k, v)) => (k.trim(), Some(v.trim())),
         None => (word.trim(), None),
@@ -495,6 +516,36 @@ pub(super) fn mode_rectangle(
     }
 }
 
+/// Puts `cam` at the spotlight, looking along it with the cone filling the shorter side;
+/// false (and unchanged) when the light has no direction.
+pub(super) fn look_through(cam: &mut crate::camera::Camera, l: &Light) -> bool {
+    let far = len(l.direction);
+    if !(far.is_finite() && far > 1e-12) {
+        return false;
+    }
+    let f = unit(l.direction);
+    let up0 = if f[2].abs() < 0.99 {
+        [0.0, 0.0, 1.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let right = unit(cross(f, up0));
+    let up = cross(right, f);
+    let back = [-f[0], -f[1], -f[2]];
+    let Some(q) = narwhal_ui_core::view_gizmo::quat_from_columns(right, up, back) else {
+        return false;
+    };
+    cam.parallel = false;
+    cam.rotation = q;
+    cam.distance = far;
+    cam.target = [0, 1, 2].map(|i| l.location[i] + l.direction[i]);
+    let half = l.spot_angle.to_degrees();
+    if half > 0.0 && half < 89.0 {
+        cam.set_half_angle_deg(half);
+    }
+    true
+}
+
 impl App {
     fn special_state(&mut self) -> Option<(&'static str, &mut State)> {
         let r = self.shapec.as_mut()?;
@@ -511,12 +562,8 @@ impl App {
                 Some(self.disable_clipping_planes(picked.to_vec()))
             }
             // One preselected object: taken as the spotlight.
-            "SetViewToSpotlight" | "SetSpotlightToView" if picked.len() == 1 => {
-                let name: &'static str = if name == "SetViewToSpotlight" {
-                    "SetViewToSpotlight"
-                } else {
-                    "SetSpotlightToView"
-                };
+            _ if first_ask(name) == Ask::Light && picked.len() == 1 => {
+                let name = *STEPPED.iter().find(|n| **n == name)?;
                 self.step_begin_for(name);
                 Some(self.cliplight_light(picked[0].clone()))
             }
@@ -566,7 +613,7 @@ impl App {
     }
 
     /// Commits one Undo record replacing or adding objects; refreshes the display.
-    fn special_commit(
+    pub(super) fn special_commit(
         &mut self,
         undo: &str,
         f: impl FnOnce(&mut hd::Transaction, hd::Id) -> Result<usize, String>,
@@ -593,7 +640,12 @@ impl App {
         }
     }
 
-    fn special_done(&mut self, name: &str, made: Result<usize, String>, what: &str) -> Changed {
+    pub(super) fn special_done(
+        &mut self,
+        name: &str,
+        made: Result<usize, String>,
+        what: &str,
+    ) -> Changed {
         match made {
             Ok(0) => self.shapec_end(format!("{name}: nothing changed"), false),
             Ok(_) => {
@@ -1264,6 +1316,9 @@ impl App {
             return Changed::default();
         };
         let hid = hd::Id(o.id);
+        if edits_light(name) {
+            return self.edit_light_picked(name, hid);
+        }
         let label = self.label_of(hid);
         let light = self
             .history
@@ -1281,33 +1336,11 @@ impl App {
 
     fn view_to_spotlight(&mut self, l: &Light) -> Changed {
         let k = self.scene.active;
-        let cam = &mut self.scene.views[k].camera;
-        let f = unit(l.direction);
-        let up0 = if f[2].abs() < 0.99 {
-            [0.0, 0.0, 1.0]
-        } else {
-            [0.0, 1.0, 0.0]
-        };
-        let right = unit(cross(f, up0));
-        let up = cross(right, f);
-        let back = [-f[0], -f[1], -f[2]];
-        let Some(q) = narwhal_ui_core::view_gizmo::quat_from_columns(right, up, back) else {
+        if !look_through(&mut self.scene.views[k].camera, l) {
             return self.shapec_end(
                 "SetViewToSpotlight: the light has no direction".into(),
                 false,
             );
-        };
-        cam.parallel = false;
-        cam.rotation = q;
-        cam.distance = len(l.direction);
-        cam.target = [
-            l.location[0] + l.direction[0],
-            l.location[1] + l.direction[1],
-            l.location[2] + l.direction[2],
-        ];
-        let half = l.spot_angle.to_degrees();
-        if half > 0.0 && half < 89.0 {
-            cam.set_half_angle_deg(half);
         }
         self.vpc = None;
         let c = self.shapec_end(
