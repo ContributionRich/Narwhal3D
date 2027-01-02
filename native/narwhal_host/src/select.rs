@@ -370,6 +370,7 @@ pub fn facts_with_closed(
                     (sel::OBJECT_BREP, s.faces.unwrap_or(0))
                 }
                 Geometry::Mesh { .. } => (sel::OBJECT_MESH, 0),
+                Geometry::SubD(_) => (sel::OBJECT_SUBD, 0),
                 // A block instance: no type filter selects it yet (SelBlockInstance is
                 // not in the policy).
                 Geometry::Instance(_) | Geometry::Annotation { .. } => (sel::OBJECT_OTHER, 0),

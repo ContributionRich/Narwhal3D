@@ -106,6 +106,7 @@ fn label(g: &Geometry) -> &'static str {
         Geometry::Points(_) => "PointCloud",
         Geometry::Curve(_) => "NurbsCurve",
         Geometry::Mesh { .. } => "Mesh",
+        Geometry::SubD(_) => "SubD",
     }
 }
 

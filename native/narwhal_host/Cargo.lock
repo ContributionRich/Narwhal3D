@@ -1879,6 +1879,7 @@ dependencies = [
  "narwhal-pure-core",
  "narwhal-selection-core",
  "narwhal-startup",
+ "narwhal-subd-core",
  "narwhal-ui-paint-wgpu",
  "narwhal_command_core",
  "narwhal_host_doc_guard",
@@ -1927,6 +1928,7 @@ dependencies = [
  "narwhal-cdr-core",
  "narwhal-document-core",
  "narwhal-pure-core",
+ "narwhal-subd-core",
  "serde_json",
 ]
 
@@ -1999,6 +2001,14 @@ version = "0.1.0"
 [[package]]
 name = "narwhal-startup"
 version = "0.1.0"
+
+[[package]]
+name = "narwhal-subd-core"
+version = "0.1.0"
+dependencies = [
+ "narwhal-detmath",
+ "sha2",
+]
 
 [[package]]
 name = "narwhal-ui-paint-wgpu"

@@ -43,6 +43,7 @@ impl App {
                 }
             }
             Some(Geometry::Mesh { .. }) => "a mesh (meshes are not implemented yet)",
+            Some(Geometry::SubD(_)) => "a SubD (SubDs are not implemented yet)",
             Some(Geometry::Point(_)) => "a point",
             Some(Geometry::Points(_)) => "a point cloud",
             Some(Geometry::Annotation { .. }) => "an annotation",

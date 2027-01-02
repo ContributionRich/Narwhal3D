@@ -288,6 +288,7 @@ pub fn translate(g: &mut Geometry, v: P3) -> Result<(), String> {
                 *p = add(*p, v);
             }
         }
+        Geometry::SubD(d) => transform_subd(std::sync::Arc::make_mut(d), &translation(v)),
     }
     Ok(())
 }
@@ -324,6 +325,46 @@ pub fn from_rows(r: [[f64; 4]; 3]) -> [f64; 16] {
 pub fn apply(m: &[f64; 16], p: P3) -> P3 {
     let r = |i: usize| m[4 * i] * p[0] + m[4 * i + 1] * p[1] + m[4 * i + 2] * p[2] + m[4 * i + 3];
     [r(0), r(1), r(2)]
+}
+
+/// A drawn SubD under an affine map: the limit surface of the moved cage is the moved
+/// limit surface. Normals go by the inverse transpose (the cofactor matrix with the
+/// determinant's sign); a mirror also turns the triangles' winding.
+fn transform_subd(d: &mut narwhal_subd_core::DisplayMesh, m: &[f64; 16]) {
+    let row = |i: usize| [m[4 * i], m[4 * i + 1], m[4 * i + 2]];
+    let cross = |a: P3, b: P3| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let cofactor = [
+        cross(row(1), row(2)),
+        cross(row(2), row(0)),
+        cross(row(0), row(1)),
+    ];
+    let det: f64 = (0..3).map(|k| row(0)[k] * cofactor[0][k]).sum();
+    for p in &mut d.positions {
+        *p = apply(m, *p);
+    }
+    for p in d.edges.iter_mut().flat_map(|e| &mut e.points) {
+        *p = apply(m, *p);
+    }
+    for n in &mut d.normals {
+        let q = [0, 1, 2].map(|i| (0..3).map(|k| cofactor[i][k] * n[k]).sum::<f64>());
+        let len = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt();
+        *n = if len > 0.0 {
+            q.map(|c| c / len.copysign(det))
+        } else {
+            q
+        };
+    }
+    if det < 0.0 {
+        for t in &mut d.triangles {
+            t.swap(1, 2);
+        }
+    }
 }
 
 /// Homogeneous control points under an AFFINE map: exact for rational NURBS (the
@@ -394,6 +435,7 @@ pub fn transform(g: &mut Geometry, m: &[f64; 16]) -> Result<(), String> {
                 *p = apply(m, *p);
             }
         }
+        Geometry::SubD(d) => transform_subd(std::sync::Arc::make_mut(d), m),
     }
     Ok(())
 }
@@ -466,6 +508,7 @@ pub fn bounds(g: &Geometry) -> Option<(P3, P3)> {
             }
         }
         Geometry::Mesh { vertices, .. } => pts.extend(vertices.iter().copied()),
+        Geometry::SubD(d) => pts.extend(d.positions.iter().copied()),
         // Exact solids: the OCCT shape's exact bounds (instance members included).
         Geometry::Solid(src) => return crate::exact::tight_bounds(src).ok(),
         Geometry::Annotation {

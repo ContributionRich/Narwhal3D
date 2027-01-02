@@ -339,6 +339,7 @@ fn samples(
         Geometry::Point(_) => Err("is a Point -- Dir does not show its direction yet".into()),
         Geometry::Points(_) => Err("is a PointCloud -- Dir does not show its direction yet".into()),
         Geometry::Mesh { .. } => Err("is a Mesh -- Dir does not show its direction yet".into()),
+        Geometry::SubD(_) => Err("is a SubD -- Dir does not show its direction yet".into()),
         Geometry::Instance(_) => {
             Err("is a InstanceReference -- Dir does not show its direction yet".into())
         }

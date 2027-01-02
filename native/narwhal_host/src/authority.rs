@@ -138,6 +138,7 @@ pub fn encode(g: &Geometry) -> Result<std::sync::Arc<[u8]>, String> {
                 Geometry::Point(_) | Geometry::Points(_) => unreachable!(),
                 Geometry::Brep { .. } => "a brep",
                 Geometry::Mesh { .. } => "a mesh",
+                Geometry::SubD(_) => "a SubD",
                 Geometry::Solid(_) => "an exact OCCT solid",
                 Geometry::Instance(_) => "a block instance (Insert is not wired yet)",
                 Geometry::Annotation { .. } => "an annotation (not created by the host yet)",
@@ -245,6 +246,16 @@ impl Authority {
             doc.rehome_untitled();
         }
         let shown = display_cache(&doc)?;
+        for &id in doc.object_ids() {
+            let subd = doc
+                .object(id)
+                .is_some_and(|o| o.geometry.class == "ON_SubD");
+            if subd && !shown.objects.iter().any(|o| o.id == id.0) {
+                if let Err(why) = subd_display(&doc, id) {
+                    lost.push(format!("SubD object {id:?} is not drawn: {why}"));
+                }
+            }
+        }
         Ok((
             Self {
                 doc,
@@ -1581,6 +1592,14 @@ pub fn display_of(doc: &hd::Document, id: hd::Id) -> Result<Option<Geometry>, St
         }
         return Ok(Some(Geometry::Instance(parts)));
     }
+    if doc
+        .object(id)
+        .is_some_and(|o| o.geometry.class == "ON_SubD")
+    {
+        // openNURBS gives a SubD no brep form: it is drawn from its control cage. One the
+        // cage cannot hold is not drawn; `Authority::open_reported` says why.
+        return Ok(subd_display(doc, id).ok());
+    }
     let d = doc.display(id).map_err(err)?;
     if let hd::display::DisplayGeometry::Hatch { plane, loops } = &d {
         if let Some(g) = hatch_pattern_display(doc, id, *plane, loops) {
@@ -1596,6 +1615,13 @@ pub fn display_of(doc: &hd::Document, id: hd::Id) -> Result<Option<Geometry>, St
         )));
     }
     Ok(from_display(d))
+}
+
+/// SubD object `id` as drawn: its cage's limit surface.
+fn subd_display(doc: &hd::Document, id: hd::Id) -> Result<Geometry, String> {
+    let read = doc.subd_cage(id).map_err(err)?;
+    let mesh = narwhal_subd_core::display_mesh(&read.cage).map_err(|e| e.to_string())?;
+    Ok(Geometry::SubD(std::sync::Arc::new(mesh)))
 }
 
 /// A hatch whose pattern is a lines pattern, as drawn (display only): its boundary loops
