@@ -74,8 +74,14 @@ impl Default for SquareOptions {
 #[derive(Clone, Copy, Debug)]
 pub struct SquareFit {
     pub gap: f64,
+    /// Unfaded maximum tangency angle across the side (degrees).
     pub angle_deg: f64,
+    /// Unfaded maximum relative curvature mismatch across the side.
     pub curv_rel: f64,
+    /// Corner-faded tangency angle, used only to rank auto-span candidates.
+    pub angle_eased_deg: f64,
+    /// Corner-faded curvature mismatch, used only to rank auto-span candidates.
+    pub curv_eased_rel: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -1122,6 +1128,8 @@ fn measure(
         gap: 0.0,
         angle_deg: 0.0,
         curv_rel: 0.0,
+        angle_eased_deg: 0.0,
+        curv_eased_rel: 0.0,
     }; 4];
     let mut score = 0.0f64;
     for si in 0..4 {
@@ -1144,6 +1152,8 @@ fn measure(
         let mut gap = 0.0f64;
         let mut ang = 0.0f64;
         let mut curv = 0.0f64;
+        let mut ang_eased = 0.0f64;
+        let mut curv_eased = 0.0f64;
         for &i in &idxs {
             let t = sd.param[i];
             let (u, v) = match si {
@@ -1161,15 +1171,14 @@ fn measure(
                 continue;
             };
             let normals = sd.normals.as_ref().unwrap();
-            ang = ang.max(
-                fade1[si][i]
-                    * nrm
-                        .dot(normals[i])
-                        .abs()
-                        .clamp(0.0, 1.0)
-                        .acos()
-                        .to_degrees(),
-            );
+            let raw_ang = nrm
+                .dot(normals[i])
+                .abs()
+                .clamp(0.0, 1.0)
+                .acos()
+                .to_degrees();
+            ang = ang.max(raw_ang);
+            ang_eased = ang_eased.max(fade1[si][i] * raw_ang);
             if k >= 2 {
                 let braw = sd.cross.as_ref().unwrap()[i];
                 let Some(b) = braw.normalized() else { continue };
@@ -1180,13 +1189,17 @@ fn measure(
                     + c_ * c_ * svv.dot(nrm))
                     * nrm.dot(normals[i]).signum();
                 let kt = sd.curvature.as_ref().unwrap()[i];
-                curv = curv.max(fade2[si][i] * (kp - kt).abs() / kref);
+                let raw_curv = (kp - kt).abs() / kref;
+                curv = curv.max(raw_curv);
+                curv_eased = curv_eased.max(fade2[si][i] * raw_curv);
             }
         }
         fits[si] = SquareFit {
             gap,
             angle_deg: ang,
             curv_rel: curv,
+            angle_eased_deg: ang_eased,
+            curv_eased_rel: curv_eased,
         };
     }
     let trim_side = sides
@@ -1197,8 +1210,8 @@ fn measure(
     for f in &fits {
         score = score
             .max(f.gap / (gap_rel * size))
-            .max(f.angle_deg / 0.1)
-            .max(f.curv_rel / 0.10);
+            .max(f.angle_eased_deg / 0.1)
+            .max(f.curv_eased_rel / 0.10);
     }
     (fits, score)
 }

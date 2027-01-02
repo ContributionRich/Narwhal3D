@@ -115,18 +115,23 @@ impl Side {
     }
 }
 
-/// Per-input fit report, outside eased corner zones.
+/// Per-input fit report.
 #[derive(Clone, Debug)]
 pub struct SideFit {
     /// Largest gap to the side, relative to the side's length.
     pub gap_rel: f64,
     /// Largest gap to the side, in model units.
     pub gap: f64,
-    /// Largest angle (degrees) between the patch normal and the neighbour's.
+    /// Unfaded maximum angle (degrees) between the patch normal and the
+    /// neighbour's, over all samples except the two end points.
     pub angle_deg: f64,
-    /// Largest normal-curvature mismatch across the edge, relative to the
-    /// neighbour's largest curvature (G2 sides; 0 otherwise).
+    /// Unfaded maximum normal-curvature mismatch across the edge, relative
+    /// to the neighbour's largest curvature (G2 sides; 0 otherwise).
     pub curv_rel: f64,
+    /// Eased-sample tangency angle, used only to rank auto-CV candidates.
+    pub angle_eased_deg: f64,
+    /// Eased-sample curvature mismatch, used only to rank auto-CV candidates.
+    pub curv_eased_rel: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -1116,7 +1121,8 @@ fn net_fairness(nu: usize, nv: usize, p: usize, uu: &[f64], uv: &[f64]) -> Mat {
                     let b = if axis == 0 {
                         ((i as isize + d_) as usize) * other + j
                     } else {
-                        j * other + (i as isize + d_) as usize
+                        // V axis: index = u * nv + v with u = j, v = i + d.
+                        j * cnt + (i as isize + d_) as usize
                     };
                     entries.push((b, cf));
                 }
@@ -2481,6 +2487,7 @@ pub fn solve_quad(
         let mut gap = 0.0f64;
         let mut gap_world = 0.0f64;
         let mut ang = 0.0f64;
+        let mut ang_eased = 0.0f64;
         for k in 0..sd.points.len() {
             let uv = final_uv[start + k];
             let rows = surf_rows(uv[0], uv[1], nu, nv, p, &knots_u, &knots_v);
@@ -2492,7 +2499,6 @@ pub fn solve_quad(
                 && sd.has_surface()
                 && k > 0
                 && k + 1 < sd.points.len()
-                && w1[si][k] >= 0.999
             {
                 let su = eval_sparse(&rows[1], &x);
                 let sv = eval_sparse(&rows[2], &x);
@@ -2500,18 +2506,20 @@ pub fn solve_quad(
                     let nnrm = sd.normals.as_ref().unwrap()[k];
                     let a = nrm.dot(nnrm).abs().clamp(0.0, 1.0).acos().to_degrees();
                     ang = ang.max(a);
+                    if w1[si][k] >= 0.999 {
+                        ang_eased = ang_eased.max(a);
+                    }
                 }
             }
         }
         let mut curv_rel = 0.0f64;
+        let mut curv_eased_rel = 0.0f64;
         if sc[si] >= 2 && sd.has_surface() {
             let bb = cross_dirs(sd);
             let curv = sd.curvature.as_ref().unwrap();
             let kap_max = curv.iter().fold(0.0f64, |a, c| a.max(c.abs())) * size;
             let refer = kap_max.max(0.05 * size / len_side);
-            let ks: Vec<usize> = (1..sd.points.len() - 1)
-                .filter(|&k| g2ease[si][k] >= 0.999)
-                .collect();
+            let ks: Vec<usize> = (1..sd.points.len() - 1).collect();
             if !ks.is_empty() {
                 let sus: Vec<Vec3> = ks
                     .iter()
@@ -2532,6 +2540,7 @@ pub fn solve_quad(
                 let bbs: Vec<Vec3> = ks.iter().map(|&k| bb[k]).collect();
                 let ac = lstsq2(&sus, &svs, &bbs);
                 let mut err_max = 0.0f64;
+                let mut err_eased_max = 0.0f64;
                 for (idx, &k) in ks.iter().enumerate() {
                     let uv = final_uv[start + k];
                     let rows = surf_rows6(uv[0], uv[1], nu, nv, p, &knots_u, &knots_v);
@@ -2545,8 +2554,12 @@ pub fn solve_quad(
                     let nnrm = sd.normals.as_ref().unwrap()[k];
                     let err = (nnrm.dot(sww) / q2 - curv[k] * size).abs();
                     err_max = err_max.max(err);
+                    if g2ease[si][k] >= 0.999 {
+                        err_eased_max = err_eased_max.max(err);
+                    }
                 }
                 curv_rel = err_max / refer;
+                curv_eased_rel = err_eased_max / refer;
             }
         }
         side_fits_loop.push(SideFit {
@@ -2554,6 +2567,8 @@ pub fn solve_quad(
             gap: gap_world,
             angle_deg: ang,
             curv_rel,
+            angle_eased_deg: ang_eased,
+            curv_eased_rel,
         });
     }
 
@@ -2637,7 +2652,9 @@ pub fn solve_quad(
             gap_rel: 0.0,
             gap: 0.0,
             angle_deg: 0.0,
-            curv_rel: 0.0
+            curv_rel: 0.0,
+            angle_eased_deg: 0.0,
+            curv_eased_rel: 0.0,
         };
         sides_in.len()
     ];
@@ -2724,6 +2741,19 @@ mod tests {
         let flat: Vec<Vec3> = sol.cvs.iter().flatten().copied().collect();
         let rows = surf_rows(u, v, nu, nv, sol.degree, &sol.knots_u, &sol.knots_v);
         eval_sparse(&rows[0], &flat)
+    }
+
+    #[test]
+    fn rectangular_net_solves_without_fairness_panic() {
+        // Regression: net_fairness used the U stride on the V axis, so
+        // any nv < nu net panicked out of bounds in the fairness gram.
+        let sides = square_sides(false);
+        let mut opts = small_opts();
+        opts.nu = 17;
+        opts.nv = 15;
+        let sol = solve_quad(&sides, &[Continuity::G0; 4], &opts).unwrap();
+        assert_eq!(sol.cvs.len(), 17);
+        assert_eq!(sol.cvs[0].len(), 15);
     }
 
     #[test]

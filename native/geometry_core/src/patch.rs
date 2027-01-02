@@ -524,6 +524,93 @@ fn preview_report(
     ]
 }
 
+/// Merge one chain of sides (in chain order, with flips) into a single
+/// side: joint points shared within tolerance are kept once, per-point
+/// normals/cross/curvature follow their segment (missing entries filled
+/// from the nearest present one; all-missing stays None), and the
+/// parameter is rebuilt as cumulative chord fraction. This is how a
+/// blend end made of several picked edges becomes one boundary side.
+fn merge_chain(
+    sides: &[patch_core::loopfill::Side],
+    chain: &[(usize, bool)],
+) -> patch_core::loopfill::Side {
+    use patch_core::math::Vec3 as Xyz;
+    let mut points: Vec<Xyz> = Vec::new();
+    let mut normals: Vec<Option<Xyz>> = Vec::new();
+    let mut cross: Vec<Option<Xyz>> = Vec::new();
+    let mut curv: Vec<Option<f64>> = Vec::new();
+    for &(i, rev) in chain {
+        let sd = if rev {
+            sides[i].reversed()
+        } else {
+            sides[i].clone()
+        };
+        let skip = usize::from(
+            points
+                .last()
+                .is_some_and(|p| p.distance(sd.points[0]) < 1e-9),
+        );
+        for k in skip..sd.points.len() {
+            points.push(sd.points[k]);
+            normals.push(sd.normals.as_ref().map(|v| v[k]));
+            cross.push(sd.cross.as_ref().map(|v| v[k]));
+            curv.push(sd.curvature.as_ref().map(|v| v[k]));
+        }
+    }
+    fn fill<T: Copy>(vals: &[Option<T>]) -> Option<Vec<T>> {
+        let first = vals.iter().position(|v| v.is_some())?;
+        let mut out: Vec<T> = vals.iter().map(|v| v.unwrap_or(vals[first].unwrap())).collect();
+        let mut last = out[first];
+        for (k, v) in vals.iter().enumerate().skip(first) {
+            if let Some(x) = v {
+                last = *x;
+            }
+            out[k] = last;
+        }
+        Some(out)
+    }
+    let mut param: Vec<f64> = vec![0.0; points.len()];
+    let mut acc = 0.0f64;
+    for k in 1..points.len() {
+        acc += points[k - 1].distance(points[k]);
+        param[k] = acc;
+    }
+    if acc > 0.0 {
+        for v in &mut param {
+            *v /= acc;
+        }
+    }
+    patch_core::loopfill::Side {
+        points,
+        normals: fill(&normals),
+        cross: fill(&cross),
+        curvature: fill(&curv).map(|v| {
+            v.into_iter()
+                .zip(normals.iter())
+                .map(|(c, n)| if n.is_none() { 0.0 } else { c })
+                .collect()
+        }),
+        outward: None,
+        param,
+    }
+}
+
+/// Split the greedy side chain into runs joined within `tol_loop`.
+fn chain_runs(
+    order: &[(usize, bool)],
+    internal: &[f64],
+    tol_loop: f64,
+) -> Vec<Vec<(usize, bool)>> {
+    let mut chains: Vec<Vec<(usize, bool)>> = vec![Vec::new()];
+    for (k, &(i, rev)) in order.iter().enumerate() {
+        if k > 0 && internal[k - 1] > tol_loop {
+            chains.push(Vec::new());
+        }
+        chains.last_mut().unwrap().push((i, rev));
+    }
+    chains
+}
+
 pub fn patch_loopfill(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
     match patch_loopfill_inner(json, false)? {
         (PatchSolveOut::Face(bytes), report) => Ok((bytes, report)),
@@ -620,6 +707,10 @@ fn patch_loopfill_inner(json: &[u8], preview: bool) -> Result<(PatchSolveOut, [f
     let continuity_b = cont_override("continuity_b")?;
     let bulge_a = parse_bulge(input, "bulge_a")?.unwrap_or(1.0);
     let bulge_b = parse_bulge(input, "bulge_b")?.unwrap_or(1.0);
+    let reverse_pairing = input
+        .get("reverse_pairing")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let mut guides: Vec<Vec<Xyz>> = Vec::new();
     for g in list("guides")? {
         let arr = g
@@ -665,10 +756,23 @@ fn patch_loopfill_inner(json: &[u8], preview: bool) -> Result<(PatchSolveOut, [f
             sampled_sides.iter().map(|(side, _)| side.clone()).collect();
         let tol_loop = 1e-3 * loop_size(&only);
         let (order, internal, closing) = chain_gaps(&only);
-        if only.len() == 2 && closing > tol_loop {
-            // Two disjoint edges: loft between them (upstream Loft's
-            // two-edge blend), per-edge continuity from the option.
-            let (has_a, has_b) = (sampled_sides[0].1, sampled_sides[1].1);
+        let chains = chain_runs(&order, &internal, tol_loop);
+        if chains.len() == 2 {
+            // Two disjoint chains (each may be several picked edges):
+            // loft between them, per-edge continuity from the option.
+            // Pairing meets the nearer corners unless reverse_pairing
+            // asks for the other corners.
+            let merged_a = merge_chain(&only, &chains[0]);
+            let mut merged_b = merge_chain(&only, &chains[1]);
+            let (a0, a1) = (merged_a.points[0], *merged_a.points.last().unwrap());
+            let (b0, b1) = (merged_b.points[0], *merged_b.points.last().unwrap());
+            let direct = a0.distance(b0) + a1.distance(b1);
+            let crossed = a0.distance(b1) + a1.distance(b0);
+            if (crossed < direct) != reverse_pairing {
+                merged_b = merged_b.reversed();
+            }
+            let has_a = chains[0].iter().any(|(i, _)| sampled_sides[*i].1);
+            let has_b = chains[1].iter().any(|(i, _)| sampled_sides[*i].1);
             let ord = |has: bool, ov: Option<Continuity>| {
                 if !has {
                     0
@@ -681,8 +785,8 @@ fn patch_loopfill_inner(json: &[u8], preview: bool) -> Result<(PatchSolveOut, [f
                 }
             };
             let sol2 = patch_core::square::blend_loft_bulge(
-                &only[0],
-                &only[1],
+                &merged_a,
+                &merged_b,
                 ord(has_a, continuity_a),
                 ord(has_b, continuity_b),
                 bulge_a,
@@ -815,10 +919,10 @@ fn patch_loopfill_inner(json: &[u8], preview: bool) -> Result<(PatchSolveOut, [f
                 let f = &cand.side_fits[i];
                 worst = worst.max(f.gap / (gap_rel * size));
                 if matches!(c, Continuity::G1 | Continuity::G2) {
-                    worst = worst.max(f.angle_deg / G1_TOL_DEG);
+                    worst = worst.max(f.angle_eased_deg / G1_TOL_DEG);
                 }
                 if matches!(c, Continuity::G2) {
-                    worst = worst.max(f.curv_rel / G2_TOL_REL);
+                    worst = worst.max(f.curv_eased_rel / G2_TOL_REL);
                 }
             }
             if best.as_ref().is_none_or(|(_, bw, _, _)| worst < *bw) {
@@ -1061,6 +1165,10 @@ fn patch_square_inner(json: &[u8], preview: bool) -> Result<(PatchSolveOut, [f64
     let continuity_b = cont_override_sq("continuity_b")?;
     let bulge_a = parse_bulge(input, "bulge_a")?.unwrap_or(1.0);
     let bulge_b = parse_bulge(input, "bulge_b")?.unwrap_or(1.0);
+    let reverse_pairing = input
+        .get("reverse_pairing")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let degree_u = opt_int("degree_u", 1, 7)?;
     let degree_v = opt_int("degree_v", 1, 7)?;
     let spans_u = opt_int("spans_u", 0, 20)?.unwrap_or(0);
@@ -1079,13 +1187,26 @@ fn patch_square_inner(json: &[u8], preview: bool) -> Result<(PatchSolveOut, [f64
     let edge_indices: Vec<i32> = edge_specs.iter().map(|(_, i)| *i).collect();
     let sampled_sides = sample_loop_sides(&replay, curves.len(), surfaces.len(), &edge_indices)?;
     let mut sampled_sides = sampled_sides;
-    // Two disjoint edges: loft between them (blend_loft, as in Patch).
-    if sampled_sides.len() == 2 {
+    // Two disjoint chains of edges: loft between them (blend_loft, as
+    // in Patch), meeting the nearer corners unless reverse_pairing.
+    if sampled_sides.len() >= 2 {
         let only: Vec<patch_core::loopfill::Side> =
             sampled_sides.iter().map(|(side, _)| side.clone()).collect();
         let tol_loop = 1e-3 * loop_size(&only);
-        let (_, _, closing) = chain_gaps(&only);
-        if closing > tol_loop {
+        let (order, internal, _closing) = chain_gaps(&only);
+        let chains = chain_runs(&order, &internal, tol_loop);
+        if chains.len() == 2 {
+            let merged_a = merge_chain(&only, &chains[0]);
+            let mut merged_b = merge_chain(&only, &chains[1]);
+            let (a0, a1) = (merged_a.points[0], *merged_a.points.last().unwrap());
+            let (b0, b1) = (merged_b.points[0], *merged_b.points.last().unwrap());
+            let direct = a0.distance(b0) + a1.distance(b1);
+            let crossed = a0.distance(b1) + a1.distance(b0);
+            if (crossed < direct) != reverse_pairing {
+                merged_b = merged_b.reversed();
+            }
+            let has_a = chains[0].iter().any(|(i, _)| sampled_sides[*i].1);
+            let has_b = chains[1].iter().any(|(i, _)| sampled_sides[*i].1);
             let ord = |has: bool, ov: Option<SquareCont>| {
                 if !has {
                     0
@@ -1098,10 +1219,10 @@ fn patch_square_inner(json: &[u8], preview: bool) -> Result<(PatchSolveOut, [f64
                 }
             };
             let sol2 = patch_core::square::blend_loft_bulge(
-                &only[0],
-                &only[1],
-                ord(sampled_sides[0].1, continuity_a),
-                ord(sampled_sides[1].1, continuity_b),
+                &merged_a,
+                &merged_b,
+                ord(has_a, continuity_a),
+                ord(has_b, continuity_b),
                 bulge_a,
                 bulge_b,
             )
@@ -1589,6 +1710,27 @@ mod tests {
         let (bytes, r) = patch_loopfill(v.to_string().as_bytes()).unwrap();
         assert_eq!(faces(&bytes), 1);
         assert!(r[3] >= 1.0 && r[4] >= 1.0, "auto spans chosen: {r:?}");
+    }
+
+    fn two_chains() -> Vec<Value> {
+        vec![
+            line([0., 0., 0.], [5., 0., 0.]),
+            line([5., 0., 0.], [10., 0., 0.]),
+            line([0., 10., 2.], [5., 10., 2.]),
+            line([5., 10., 2.], [10., 10., 2.]),
+        ]
+    }
+
+    #[test]
+    fn blend_two_chains_builds_in_loopfill_and_square() {
+        for reverse in [false, true] {
+            let v = json!({"curves": two_chains(), "tol": 1e-3,
+                           "reverse_pairing": reverse});
+            let (bytes, _r) = patch_loopfill(v.to_string().as_bytes()).unwrap();
+            assert_eq!(faces(&bytes), 1, "loopfill reverse={reverse}");
+            let (bytes, _r) = patch_square(v.to_string().as_bytes()).unwrap();
+            assert_eq!(faces(&bytes), 1, "square reverse={reverse}");
+        }
     }
 
     #[test]
