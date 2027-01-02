@@ -6,14 +6,14 @@ use narwhal_host_document as hd;
 
 /// Everything Undo has to bring back: the whole authoritative document.
 #[derive(Clone, Debug, PartialEq)]
-struct State {
+pub(super) struct State {
     objects: Vec<hd::Object>,
     layers: Vec<hd::Layer>,
     groups: Vec<hd::Group>,
     tables: Vec<(&'static str, String)>,
 }
 
-fn state(a: &App) -> State {
+pub(super) fn state(a: &App) -> State {
     let d = &a.history.authority.as_ref().unwrap().doc;
     let t = |name, v: &dyn std::fmt::Debug| (name, format!("{v:?}"));
     let of_layer = |f: &dyn Fn(hd::Id) -> String| -> Vec<String> {
@@ -61,7 +61,7 @@ fn state(a: &App) -> State {
 }
 
 /// What differs, in words.
-fn difference(a: &State, b: &State) -> Option<String> {
+pub(super) fn difference(a: &State, b: &State) -> Option<String> {
     let mut out = Vec::new();
     let ids = |s: &State| s.objects.iter().map(|o| o.id).collect::<Vec<_>>();
     let (x, y) = (ids(a), ids(b));
@@ -188,6 +188,8 @@ fn files(wanted: bool) -> Files {
     }
     let styles = dir.join("styles.3dm");
     narwhal_host_document::testing::write_styles_fixture(&styles, false).ok();
+    let views = dir.join("views.3dm");
+    narwhal_host_document::testing::write_viewports_fixture(&views, 0).ok();
     let png = crate::document::encode_png(40, 20, &rgba).unwrap();
     std::fs::write(dir.join("block.png"), png).unwrap();
     Files(dir.to_string_lossy().replace('\\', "/"))

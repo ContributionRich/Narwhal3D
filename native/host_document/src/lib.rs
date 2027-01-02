@@ -686,6 +686,19 @@ pub struct NamedCPlane {
     pub depth_buffered: bool,
 }
 
+/// Where a viewport of the opened file is and what it shows besides its camera.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pane {
+    pub active: bool,
+    pub maximized: bool,
+    /// A window of its own: `rect` is its place on the whole desktop.
+    pub floating: bool,
+    /// Left, top, right, bottom as fractions of the view area (v down).
+    pub rect: [f64; 4],
+    /// The construction plane: origin, x, y and z axis, as the file has them.
+    pub cplane: [[f64; 3]; 4],
+}
+
 /// A named view: its camera and frustum. One read from the file keeps every other view
 /// setting (display mode, page settings ...) on save; a new one starts from openNURBS'
 /// defaults.
@@ -702,6 +715,8 @@ pub struct NamedView {
     pub target: [f64; 3],
     /// The display mode the view was saved with (read-only; Id::NIL for a new view).
     pub display_mode: Id,
+    /// Its place on the screen (read-only; of use for the file's viewports).
+    pub pane: Pane,
     /// The opened file's view this one was read as (index in its table).
     pub(crate) source: Option<usize>,
 }
@@ -727,6 +742,7 @@ impl NamedView {
             frustum,
             target,
             display_mode: Id::NIL,
+            pane: Pane::default(),
             source: None,
         }
     }
@@ -3912,6 +3928,12 @@ pub mod testing {
     /// arrow) and a child of Mech, in inches or millimetres.
     pub fn write_styles_fixture(path: &Path, inches: bool) -> Result<()> {
         ffi::write_styles_fixture(path, inches)
+    }
+    /// ReadViewportsFromFile's fixture: a layout page and the viewports Plan, Iso and Section
+    /// of another application. `kind` bits: 1 inches, 2 overlapping, 4 the page alone,
+    /// 8 Section maximized, 16 the page active.
+    pub fn write_viewports_fixture(path: &Path, kind: i32) -> Result<()> {
+        ffi::write_viewports_fixture(path, kind)
     }
     /// Dimension style `name` of a `.3dm` in words, with settings the document does not model.
     pub fn dim_style_in_words(path: &Path, name: &str) -> Result<String> {

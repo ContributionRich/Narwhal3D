@@ -687,6 +687,14 @@ impl Scene {
 
     /// Restores a [`Scene::layout_json`] layout. A malformed one changes nothing.
     pub fn restore_layout(&mut self, json: &str) -> Result<(), String> {
+        self.take_layout(json)?;
+        self.refresh_wires();
+        Ok(())
+    }
+
+    /// [`Scene::restore_layout`] of the viewports alone: the objects' display is not
+    /// built again for them yet ([`Scene::refresh_wires`]).
+    pub(crate) fn take_layout(&mut self, json: &str) -> Result<(), String> {
         use serde_json::Value;
         let bad = || "viewport layout: unsupported or malformed".to_string();
         let l: Value = serde_json::from_str(json).map_err(|e| format!("viewport layout: {e}"))?;
@@ -781,7 +789,6 @@ impl Scene {
         self.active = active;
         self.maximized = l_maximized;
         self.layout_views();
-        self.refresh_wires();
         Ok(())
     }
 

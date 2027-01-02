@@ -41,6 +41,13 @@ impl Document {
         write_planes(&mut self.document_text, planes);
         Ok(())
     }
+    /// The planes of viewports that take the place of all earlier ones. None of them
+    /// follows an object (`viewport_mplanes`): the links were those of the earlier ones.
+    pub fn replace_viewport_cplanes(&mut self, planes: &[ViewportCPlane]) -> Result<()> {
+        self.bind_viewport_cplanes(planes)?;
+        crate::viewport_mplanes::unlink_all(&mut self.document_text);
+        Ok(())
+    }
 }
 impl Transaction<'_> {
     /// One active CPlane edit shares the exact same history as solids and properties.
