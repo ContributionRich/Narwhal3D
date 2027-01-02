@@ -638,6 +638,7 @@ edit Line;-9,-9,0;-5,-6,0 >> +Line1 Line2 Line3;MeshFromLines
 exact +Box1;RoundHole;Through=Yes;Radius=0.4;0,-2,3; >> +*;MirrorHole;0,-2,3;;0.5,0,3;0.5,1,3
 view PerspectiveAngle 20
 view CameraLens 50
+view -ViewportProperties CameraLocation=1,2,3;
 edit RevCloud;0,0,0;4,0,0;4,4,0;0,4,0;
 view Revert
 edit Line;-9,-8,1;-5,-8,1 >> DevLoft;#Line1;#*;

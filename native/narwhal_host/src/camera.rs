@@ -675,6 +675,43 @@ impl Camera {
         self.target = p;
     }
 
+    /// The eye at `eye` looking at `target` (ViewportProperties, #99); false, and nothing
+    /// changes, when those are one place or not finite. OURS: in the same direction as now
+    /// the view keeps its turn; otherwise it stands upright (world Z up), and straight up or
+    /// down it turns there the shortest way.
+    pub fn look_from(&mut self, eye: P3, target: P3) -> bool {
+        let back = [0, 1, 2].map(|k| eye[k] - target[k]);
+        let len = (back[0] * back[0] + back[1] * back[1] + back[2] * back[2]).sqrt();
+        if !(len.is_finite() && len > 1e-9) {
+            return false;
+        }
+        let back = back.map(|c| c / len);
+        let now = self.view_axes()[2];
+        let turned = [0, 1, 2].map(|k| back[k] - now[k]);
+        let flat = (back[0] * back[0] + back[1] * back[1]).sqrt();
+        if turned.iter().any(|d| d.abs() > 1e-12) {
+            if flat > 1e-9 {
+                let right = [-back[1] / flat, back[0] / flat, 0.0];
+                let up = [
+                    -back[2] * right[1],
+                    back[2] * right[0],
+                    back[0] * right[1] - back[1] * right[0],
+                ];
+                let q = narwhal_ui_core::view_gizmo::quat_from_columns(right, up, back);
+                self.rotation = q.unwrap_or(self.rotation);
+            } else {
+                // From the present eye, so that the target moves straight above or below it.
+                self.target = [0, 1, 2].map(|k| target[k] + (back[k] - now[k]) * len);
+                self.distance = len;
+                let parallel = std::mem::replace(&mut self.parallel, false);
+                self.move_target_to(target);
+                self.parallel = parallel;
+            }
+        }
+        (self.target, self.distance) = (target, len);
+        true
+    }
+
     pub fn pan(&mut self, dx: f64, dy: f64) {
         let s = 1.0 / self.pixels_per_unit();
         let x = rotate(self.rotation, [1.0, 0.0, 0.0]);
