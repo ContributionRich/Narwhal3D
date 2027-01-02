@@ -233,6 +233,7 @@ int64_t narwhal_geometry_core_shape_identity_v1(const uint8_t*, size_t, uint8_t*
 int64_t narwhal_geometry_core_tight_bbox_v1(const uint8_t*, size_t, uint32_t, double*);
 int64_t narwhal_geometry_core_edge_curves_v1(const uint8_t*, size_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_extrusion_creases_v1(const uint8_t*, size_t, uint8_t*, size_t);
+int64_t narwhal_geometry_core_wireframe_isocurves_v1(const uint8_t*, size_t, uint32_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_visible_outlines_v1(const uint8_t*, size_t, const double*, uint32_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_brep_description_v1(const uint8_t*, size_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_distances_v1(const uint8_t*, size_t, const double*, size_t, double*);
@@ -296,6 +297,13 @@ int64_t narwhal_geometry_core_solid_edit_v1(const uint8_t*, size_t, uint32_t, ui
 /* SelVolumeObject (OURS): out[i] = 1 when part i lies completely inside the closed solid, 0 not, 2 undecided. Part i: kinds[i]
  * (0 BinTools, 1 points, 2 polyline, 3 triangles; f64 xyz) and lengths[i] bytes of data; -7 with *reason 1: not a closed solid. */
 int32_t narwhal_geometry_core_inside_solid_v1(const uint8_t*, size_t, const uint8_t*, const size_t*, size_t, const uint8_t*, size_t, double, uint8_t*, int32_t*);
+/* ThicknessAnalysis (OURS): out[i] = the distance from points[i] along directions[i] to the next boundary of one
+ * closed solid (+inf: none); -7 with *reason 1: not a closed solid. */
+int32_t narwhal_geometry_core_wall_thickness_v1(const uint8_t*, size_t, const double*, const double*, size_t, double*, int32_t*);
+/* SphereTangentToThreeSurfaces (OURS): three BinTools shapes (lengths[3], one after the other), a pick point on
+ * each (9 f64s) and a radius; out[12] = centre, then the three tangent points. -7 with *reason 2 no meeting
+ * point, 3 no convergence, 4 a tangent point off its face, 5 no face near a pick. */
+int32_t narwhal_geometry_core_sphere_tangent_v1(const uint8_t*, size_t, const size_t*, const double*, double, double*, int32_t*);
 /* PushPull (OURS): the planar faces[0..count) (0-based) of one closed solid offset by distance (> 0 outward), the
  * surrounding faces extended or trimmed on their own surfaces; BinTools at format 1..4; refusals -7 with *reason
  * 1 not a closed solid, 2 bad face, 3 not planar, 4 surrounding surface, 5 an edge vanishes, 6 runs into the solid, 7 invalid. */

@@ -47,6 +47,10 @@ pub(super) const NAMES: &[&str] = &[
     "FilletSrfToRail",
     "FilletSrfCrv",
     "ExtrudeSrfToBoundary",
+    "SphereTangentToThreeSurfaces",
+    "SplitRefitSurface",
+    "FixedLengthCrvEdit",
+    "Splop",
     "ArraySrf",
     "Bounce",
     "ContinueCurve",
@@ -87,6 +91,8 @@ pub(super) const NAMES: &[&str] = &[
     "DraftAngleAnalysisOff",
     "EMap",
     "EMapOff",
+    "ThicknessAnalysis",
+    "ThicknessAnalysisOff",
     "FitCrv",
     "RebuildCrvNonUniform",
     "Convert",
@@ -130,6 +136,7 @@ fn picks_then_runs(name: &str) -> bool {
             | "ZoomNonManifold"
             | "DraftAngleAnalysis"
             | "EMap"
+            | "ThicknessAnalysis"
     )
 }
 
@@ -771,6 +778,9 @@ impl App {
         if name == "ShowEdgesOff" {
             return Some(self.show_edges_off());
         }
+        if name == "ThicknessAnalysisOff" {
+            return Some(self.thickness_off());
+        }
         if name == "DraftAngleAnalysisOff" {
             return Some(self.draft_angle_off());
         }
@@ -911,6 +921,7 @@ impl App {
             }
             ("DraftAngleAnalysis", Stage::Objects) => self.draft_angle_prompt(),
             ("EMap", Stage::Objects) => super::emap::PROMPT.to_string(),
+            ("ThicknessAnalysis", Stage::Objects) => self.thickness_prompt(),
             ("NetworkSrf", Stage::Objects) if r.picked.is_empty() => {
                 super::netsrf::PROMPT_PICK.to_string()
             }
@@ -1233,6 +1244,12 @@ impl App {
 
     /// ExtractCurvatureGraph / CreateUVCrv on the picked objects, ending the command.
     fn shapec_run_picked(&mut self, name: &str, picked: &[String]) -> Changed {
+        if name == "ThicknessAnalysis" {
+            let msg = self.thickness_add(picked);
+            let mut changed = self.shapec_end(msg, false);
+            changed.upload = true;
+            return changed;
+        }
         if name == "DraftAngleAnalysis" {
             let msg = self.draft_angle_add(picked);
             // Display only: the faces are uploaded again, no geometry changes.
@@ -1376,6 +1393,18 @@ impl App {
                     self.shapec_ask();
                     return quiet();
                 }
+                if !word.is_empty() && name == "ThicknessAnalysis" {
+                    match self.thickness_option(word) {
+                        Ok(true) => {
+                            self.shapec_end(String::new(), false);
+                            return self.thickness_off();
+                        }
+                        Ok(false) => {}
+                        Err(e) => self.hud.cmd.message(e),
+                    }
+                    self.shapec_ask();
+                    return quiet();
+                }
                 if !word.is_empty() && name == "DraftAngleAnalysis" {
                     if let Err(e) = self.draft_angle_option(word) {
                         self.hud.cmd.message(e);
@@ -1456,7 +1485,10 @@ impl App {
                     return quiet();
                 }
                 // With the analysis already shown, Enter alone applies new options to it.
-                let reapply = name == "DraftAngleAnalysis" && self.draft_angle.on();
+                let reapply = (name == "DraftAngleAnalysis" && self.draft_angle.on())
+                    || (name == "ThicknessAnalysis"
+                        && self.draft_angle.thickness
+                        && !self.draft_angle.ids.is_empty());
                 if r.picked.is_empty() && !reapply {
                     return self.shapec_end(format!("{name}: nothing selected"), false);
                 }

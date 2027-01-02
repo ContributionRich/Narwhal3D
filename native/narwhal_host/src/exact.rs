@@ -321,6 +321,50 @@ pub fn edge_curves_of(bytes: &[u8]) -> Result<Vec<crate::document::NurbsCurve>, 
         .collect())
 }
 
+/// ExtractWireframe's isocurves of a solid: on every non-planar face, the
+/// [`ISOS_PER_DIRECTION`] isocurves per direction the display draws, as the surface's own
+/// EXACT isocurves clipped to the face (geometry_core `wireframe_isocurves_v1`).
+#[cfg(feature = "exact")]
+pub fn wireframe_isocurves(source: &Source) -> Result<Vec<crate::document::NurbsCurve>, String> {
+    let bytes = brep_bytes(source)?;
+    count_tessellation();
+    extern "C" {
+        fn narwhal_geometry_core_wireframe_isocurves_v1(
+            data: *const u8,
+            length: usize,
+            count: u32,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+    }
+    let call = |out: *mut u8, cap: usize| unsafe {
+        narwhal_geometry_core_wireframe_isocurves_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            ISOS_PER_DIRECTION,
+            out,
+            cap,
+        )
+    };
+    let n = call(std::ptr::null_mut(), 0);
+    if n <= 0 {
+        return Err(format!("the solid's isocurves cannot be read ({n})"));
+    }
+    let mut out = vec![0u8; n as usize];
+    if call(out.as_mut_ptr(), out.len()) != n {
+        return Err("the isocurve query changed size".into());
+    }
+    Ok(edge_curves_indexed_of(&out)?
+        .into_iter()
+        .map(|(_, c)| c)
+        .collect())
+}
+
+#[cfg(not(feature = "exact"))]
+pub fn wireframe_isocurves(_source: &Source) -> Result<Vec<crate::document::NurbsCurve>, String> {
+    Err("exact OCCT solids need a native host built with the `exact` feature".into())
+}
+
 /// Every unique edge of a solid as `(edge id, exact curve)`: the id is the edge's 1-based
 /// unique-map position, the same id [`face_edges`] reports (DupBorder's naked edges).
 #[cfg(feature = "exact")]
@@ -663,6 +707,98 @@ pub fn draft_angle_point(
 
 #[cfg(not(feature = "exact"))]
 pub fn draft_angle_point(_: &[u8], _: P3, _: P3, _: f64) -> Result<(P3, usize), String> {
+    Err("exact solids need the exact build".into())
+}
+
+/// ThicknessAnalysis: the distance from each point on the boundary of the closed solid
+/// `bytes` along its direction to where the ray next meets the boundary (geometry_core
+/// `wall_thickness_v1`, exact faces); +inf where it meets nothing. Err: "not a closed solid"
+/// or the kernel's refusal.
+#[cfg(feature = "exact")]
+pub fn wall_thickness(bytes: &[u8], rays: &[(P3, P3)]) -> Result<Vec<f64>, String> {
+    extern "C" {
+        fn narwhal_geometry_core_wall_thickness_v1(
+            data: *const u8,
+            length: usize,
+            points: *const f64,
+            directions: *const f64,
+            count: usize,
+            out: *mut f64,
+            reason: *mut i32,
+        ) -> i32;
+    }
+    count_measure();
+    let points: Vec<P3> = rays.iter().map(|r| r.0).collect();
+    let directions: Vec<P3> = rays.iter().map(|r| r.1).collect();
+    let (mut out, mut reason) = (vec![f64::INFINITY; rays.len()], 0);
+    let status = unsafe {
+        narwhal_geometry_core_wall_thickness_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            points.as_ptr().cast(),
+            directions.as_ptr().cast(),
+            rays.len(),
+            out.as_mut_ptr(),
+            &mut reason,
+        )
+    };
+    match (status, reason) {
+        (0, _) => Ok(out),
+        (_, 1) => Err("not a closed solid".into()),
+        _ => Err(format!("native wall thickness refused ({status})")),
+    }
+}
+
+#[cfg(not(feature = "exact"))]
+pub fn wall_thickness(_: &[u8], _: &[(P3, P3)]) -> Result<Vec<f64>, String> {
+    Err("exact solids need the exact build".into())
+}
+
+/// SphereTangentToThreeSurfaces: the centre of the sphere of `radius` tangent to the face
+/// of each shape nearest its pick, and the three tangent points (geometry_core
+/// `sphere_tangent_v1`). Err: why there is none.
+#[cfg(feature = "exact")]
+pub fn sphere_tangent(shapes: [&[u8]; 3], picks: [P3; 3], radius: f64) -> Result<[P3; 4], String> {
+    extern "C" {
+        fn narwhal_geometry_core_sphere_tangent_v1(
+            shapes: *const u8,
+            shapes_length: usize,
+            lengths: *const usize,
+            picks: *const f64,
+            radius: f64,
+            out: *mut f64,
+            reason: *mut i32,
+        ) -> i32;
+    }
+    count_measure();
+    let lengths = shapes.map(<[u8]>::len);
+    let data = shapes.concat();
+    let (mut out, mut reason) = ([0.0f64; 12], 0);
+    let status = unsafe {
+        narwhal_geometry_core_sphere_tangent_v1(
+            data.as_ptr(),
+            data.len(),
+            lengths.as_ptr(),
+            picks.as_ptr().cast(),
+            radius,
+            out.as_mut_ptr(),
+            &mut reason,
+        )
+    };
+    if status == 0 {
+        return Ok([0, 1, 2, 3].map(|k| [out[3 * k], out[3 * k + 1], out[3 * k + 2]]));
+    }
+    Err(match reason {
+        2 => "the surfaces do not meet around such a sphere (parallel?)".into(),
+        3 => "no sphere of that radius was found near the picks".into(),
+        4 => "a tangent point lies off its surface's trimmed face".into(),
+        5 => "no face near a pick".into(),
+        _ => format!("the kernel refused ({status})"),
+    })
+}
+
+#[cfg(not(feature = "exact"))]
+pub fn sphere_tangent(_: [&[u8]; 3], _: [P3; 3], _: f64) -> Result<[P3; 4], String> {
     Err("exact solids need the exact build".into())
 }
 

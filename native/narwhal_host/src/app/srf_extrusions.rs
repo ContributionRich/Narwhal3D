@@ -9,7 +9,8 @@
 //!   boundary is several curves, is refused by name (each hole would also taper to the
 //!   apex and make an invalid solid).
 //! * ExtrudeSrfAlongCrv: a planar surface TRANSLATED along a path curve (OURS: the profile
-//!   never rotates; the path runs from its own start). Each boundary edge `C(u)` sweeps
+//!   never rotates; the path runs from the end nearer where it was clicked -- reference
+//!   help: "Select the path curve near the start" -- or from its own start when typed). Each boundary edge `C(u)` sweeps
 //!   the exact tensor-product NURBS `C(u) + P(v) - P(0)` -- poles `C_i + Q_j - P(0)`,
 //!   weights `w_i * v_j`, which IS that sum for rational curves too -- and the surface and
 //!   its translated copy close it. The faces travel as a `brep_data` recipe that OCCT sews
@@ -338,6 +339,46 @@ pub(super) fn slab_loops(
     Ok(vec![close(l)])
 }
 
+impl super::App {
+    /// ExtrudeSrfAlongCrv: marks the path reversed when it was clicked nearer its end
+    /// than its start (on screen), so the extrusion starts from the picked end.
+    pub(super) fn path_from_picked_end(&mut self, effect: super::Effect) -> super::Effect {
+        let pick = self.path_pick.take();
+        let super::Effect::Surface(mut r) = effect else {
+            return effect;
+        };
+        if r.command != CommandId::ExtrudeSrfAlongCrv {
+            return super::Effect::Surface(r);
+        }
+        let curve = r.names.get(1).and_then(|n| {
+            self.scene
+                .doc
+                .objects
+                .iter()
+                .find(|o| o.id_string() == *n)
+                .and_then(|o| match &o.geometry {
+                    Geometry::Curve(c) => Some(c.clone()),
+                    _ => None,
+                })
+        });
+        if let (Some((name, at)), Some(c)) = (pick, curve) {
+            let (p0, p1) = ends(&c);
+            let cam = self.scene.camera();
+            if let (true, Some(s), Some(e)) = (
+                r.names.get(1) == Some(&name),
+                crate::snap::project(cam, p0),
+                crate::snap::project(cam, p1),
+            ) {
+                let d = |q: (f64, f64)| (q.0 - at.0).hypot(q.1 - at.1);
+                if d(e) < d(s) {
+                    r.flags |= sc::SURFACE_PATH_REVERSED;
+                }
+            }
+        }
+        super::Effect::Surface(r)
+    }
+}
+
 /// The three commands' exact results (see the module doc).
 pub(super) fn built(doc: &Document, r: &SurfaceRequest) -> Result<Vec<Geometry>, String> {
     let solid = r.flag(sc::SURFACE_SOLID);
@@ -369,7 +410,12 @@ pub(super) fn built(doc: &Document, r: &SurfaceRequest) -> Result<Vec<Geometry>,
                 format!("{what}: only a planar surface can be extruded in the native host yet")
             })?;
             let edges = crate::exact::edge_curves(src)?;
-            let recipe = along_curve_recipe(&edges, o, n, path, solid)?;
+            let path = if r.flag(sc::SURFACE_PATH_REVERSED) {
+                super::crv_along::reversed(path)
+            } else {
+                path.clone()
+            };
+            let recipe = along_curve_recipe(&edges, o, n, &path, solid)?;
             let g = super::exact_solid(what, recipe)?;
             Ok(vec![super::effects_surfaces::closed_if_solid(
                 what, g, solid,
@@ -661,6 +707,48 @@ mod tests {
         assert_eq!((i.airtight, i.face_count, i.kinds[0]), (1, 3, 2), "{i:?}");
         let cyl = PI * 5.0;
         assert!((i.volume - cyl).abs() < 1e-6 * cyl, "{}", i.volume);
+    }
+
+    /// The z range of every 3-number array in the recipe (the poles).
+    fn z_range(v: &serde_json::Value) -> (f64, f64) {
+        fn walk(v: &serde_json::Value, r: &mut (f64, f64)) {
+            if let Some(xs) = v.as_array() {
+                if xs.len() == 3 && xs.iter().all(|x| x.is_f64() || x.is_i64()) {
+                    let z = xs[2].as_f64().unwrap();
+                    *r = (r.0.min(z), r.1.max(z));
+                }
+                xs.iter().for_each(|x| walk(x, r));
+            } else if let Some(m) = v.as_object() {
+                m.values().for_each(|x| walk(x, r));
+            }
+        }
+        let mut r = (f64::INFINITY, f64::NEG_INFINITY);
+        walk(v, &mut r);
+        r
+    }
+
+    /// Reference help: "Select the path curve near the start" -- clicked near its far
+    /// end, the path runs from there, so the solid goes the other way.
+    #[test]
+    fn extrudesrfalongcrv_starts_from_the_picked_end_of_the_path() {
+        for (at, want) in [(0.2, (0.0, 5.0)), (4.8, (-5.0, 0.0))] {
+            let mut a = app();
+            typed(&mut a, "Circle\n0,0,0\n1\n");
+            let c = name(&a, 0);
+            let s = planar_srf(&mut a, &c);
+            typed(&mut a, "Line\n4,0,0\n4,0,5\n");
+            a.scene.selected.clear();
+            typed(&mut a, &format!("ExtrudeSrfAlongCrv\n{s}\n"));
+            let (x, y) = crate::snap::project(a.scene.camera(), [4.0, 0.0, at]).unwrap();
+            a.click(x, y);
+            let (v, i) = last_solid(&a);
+            assert_eq!((i.airtight, i.face_count), (1, 3), "{i:?} {}", last(&a));
+            let (lo, hi) = z_range(&v);
+            assert!(
+                (lo - want.0).abs() < 1e-9 && (hi - want.1).abs() < 1e-9,
+                "picked at z={at}: {lo}..{hi}"
+            );
+        }
     }
 
     #[test]

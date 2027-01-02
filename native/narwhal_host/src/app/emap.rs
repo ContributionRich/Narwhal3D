@@ -59,6 +59,7 @@ impl App {
         // OURS: one analysis at a time; EMap replaces the draft angle colours.
         if !self.draft_angle.emap {
             self.draft_angle.ids.clear();
+            self.draft_angle.thickness = false;
             self.draft_angle.emap = true;
         }
         for id in added {

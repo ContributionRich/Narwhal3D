@@ -51,7 +51,7 @@ fn every_malformed_record_is_refused_by_name() {
     };
     assert_eq!(bad("", 0, 2, 1, &knots, &cvs), CurveRefusal::EmptyName);
     assert_eq!(
-        bad("a", 1024, 2, 1, &knots, &cvs),
+        bad("a", 2048, 2, 1, &knots, &cvs),
         CurveRefusal::UnknownFlags
     );
     assert_eq!(

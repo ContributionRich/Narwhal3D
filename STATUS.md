@@ -29,7 +29,7 @@ Unsupported behavior must be reported explicitly. Narwhal never silently runs a 
 
 ## Viewport display modes
 
-Wireframe, Shaded, Rendered, Ghosted, X-Ray, Technical, Artistic and Pen are available from the viewport-title menu, the Display tab and `SetDisplayMode`; `Ctrl+Alt+W`, `S`, `R`, `G` and `X` switch the most used ones. Arctic and Raytraced are refused as not implemented. Rendered mode is not a photorealistic renderer.
+Wireframe, Shaded, Rendered, Ghosted, X-Ray, Technical, Artistic, Pen and Monochrome are available from the viewport-title menu, the Display tab and `SetDisplayMode`; `Ctrl+Alt+W`, `S`, `R`, `G` and `X` switch the most used ones. Arctic and Raytraced are refused as not implemented. Rendered mode is not a photorealistic renderer.
 
 ## Geometry and interchange limits
 

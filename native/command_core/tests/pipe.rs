@@ -553,3 +553,45 @@ fn c_abi_pipe_state_record() {
     assert_eq!(std::mem::size_of::<PipeStateRecord>(), 88);
     assert_eq!(nc_session_destroy(created.session), OK);
 }
+
+/// Reference help (Pipe): "If the curve is closed, pick the radius for the pipe". The host
+/// reports a closed rail: one radius is asked (relabelled), the end radius equals it, and
+/// the next prompt is the station loop; Thick=Yes asks both walls once.
+#[test]
+fn a_closed_rail_asks_one_radius() {
+    let (mut d, _) = Drive::new(&["C1"]);
+    d.session.set_pipe_closed_rail(true);
+    let p = d.session.current_prompt();
+    assert!(p.starts_with("Radius <1.000>"), "{p}");
+    let r = d.line("2.5");
+    assert!(
+        r.prompt
+            .starts_with("Point for next radius. Press Enter for none"),
+        "{}",
+        r.prompt
+    );
+    let req = request(&d.line(""));
+    close(req.plan.outer_start, 2.5);
+    close(req.plan.outer_end, 2.5);
+    assert!(!req.plan.tapered);
+
+    let (mut d, _) = Drive::new(&["C1"]);
+    d.line("Thick=Yes");
+    d.session.set_pipe_closed_rail(true);
+    let r = d.line("2");
+    assert!(r.prompt.starts_with("Second start radius"), "{}", r.prompt);
+    let r = d.line("1");
+    assert!(
+        r.prompt.starts_with("Point for next radius"),
+        "{}",
+        r.prompt
+    );
+    let req = request(&d.line(""));
+    close(req.plan.outer_start, 2.0);
+    close(req.plan.outer_end, 2.0);
+
+    // Without the report (an open rail) the end radius is still asked.
+    let (mut d, _) = Drive::new(&["C1"]);
+    let r = d.line("2");
+    assert!(r.prompt.starts_with("End radius"), "{}", r.prompt);
+}

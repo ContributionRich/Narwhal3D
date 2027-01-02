@@ -14,12 +14,12 @@ pub const READS: [(&str, &str, &str); 20] = [
     (
         "narwhal.document_summary",
         "narwhal_document_summary",
-        "Read units, absolute/angle/relative tolerances and bounded document metadata; authoritative revision is unavailable.",
+        "Read units, absolute/angle/relative tolerances and bounded document metadata. `revision` is an opaque token that changes with every committed change, undo and redo, and stays the same while nothing changes.",
     ),
     (
         "narwhal.selection_summary",
         "narwhal_selection_summary",
-        "Read up to 64 selected whole-object IDs; component selection is separate.",
+        "Read up to 64 selected whole-object IDs; selected faces, edges and vertices are in narwhal_components.",
     ),
     (
         "narwhal.object_summary",
@@ -49,7 +49,7 @@ pub const READS: [(&str, &str, &str); 20] = [
     (
         "narwhal.components",
         "narwhal_components",
-        "Read bounded canonical component selections only if Main attached the snapshot API; otherwise unavailable.",
+        "Read up to 64 selected faces, edges and vertices as object UUID, kind and part index, with the source_revision that narwhal_sub_objects gives for that object; any change of the object's shape makes the index stale. Unavailable when the host reports no part selection; a part without an exact numbered shape is returned with a code and no index.",
     ),
     (
         "narwhal.context_pack",

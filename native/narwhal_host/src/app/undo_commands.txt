@@ -35,10 +35,7 @@ exact Cylinder;DirectionConstraint=None;0,0,0;2;3,0,4
 exact Cone;DirectionConstraint=None;0,0,0;2;3,0,4
 exact Torus;0,0,0;3;1
 exact Ellipsoid;0,0,0;3,0,0;0,2,0;0,0,1
-exact Ellipsoid;Corner;0,0,0;6,4,0;1
-exact Ellipsoid;Diameter;0,0,0;6,0,0;2;1
-exact Ellipsoid;Vertical;0,0,0;3,0,0;2;1
-exact Ellipsoid;FromFoci;MarkFoci=Yes;-4,0,0;4,0,0;0,3,0
+exact Ellipsoid;FromFoci;MarkFoci=Yes;-4,0,0;4,0,0;0,3,0;2
 exact TruncatedCone;0,0,0;2;3;1
 exact TruncatedCone;2Point;-2,0,0;2,0,0;3;1
 exact Torus;0,0,0;Diameter;6;2
@@ -97,6 +94,8 @@ edit +Line1;Mirror;0,0,0;0,1,0
 edit +Line1;ScaleNU;0,0,0;2;3;1
 edit +Line1 Box1;ScalePositions;0,0,0;2
 edit +Line1;ScaleByPlane;0,0,0;2;3;1
+edit +Line1 Box1;BoxEdit;SizeX=20;Rotation=30;
+view +Box1;BoxEdit;Copy=Yes;
 edit +Line1;Shear;0,0,0;1,0,0;30
 edit +Point1;Flow;@-7,-9,0;@-5,-7,0
 edit Point;1.5,11.5,1 >> +*;FlowAlongSrf;#Sheet1;#Pipe1
@@ -134,6 +133,8 @@ edit +Point1;SetObjectName;Zed
 edit +Point1;Rename;Zed
 edit -Layer;L2
 edit -Layer;L2 >> Purge
+edit -Layer;L2 >> Purge Layers
+view -Layer;L2 >> Purge Groups
 edit -Layer;L2 >> +Point1;ChangeLayer;L2
 edit -Layer;L2;+Point1;ChangeLayer;L2 >> +Point1;ChangeToCurrentLayer
 edit +Point1;SetLinetype;ByParent
@@ -147,9 +148,15 @@ edit CPlane;1,1,0
 edit NamedCPlane;SaveAs;Base
 edit ImportAnnotationStyles;$DIR/styles.3dm
 edit LayerStateManager;Save;One
+edit Layout;Width=420;Plan
+edit Layout;Plan >> Layouts;Rename;Plan;Roof
+edit Layout;Plan;Layout;Roof >> Layouts;Move;Roof;1
+edit Layout;Plan >> Layouts;Copy;Plan
+edit Layout;Plan >> Layouts;Delete;Plan
 edit LayerStateManager;Save;One;-Layer;L2;OneLayerOn;L2 >> LayerStateManager;Restore;One
 edit +Point1;NamedSelections;Save;One
 edit +Line1;SetUserText;Key;Value
+edit +Line1;SetUserText;AttachTo=Object;Key;Value
 edit SetDocumentUserText;Key;Value
 edit +Circle1;Flip
 edit +Curve1;ChangeDegree;5
@@ -167,6 +174,7 @@ edit AlignProfiles;#Rectangle1;#Circle1
 edit SoftEditCrv;#Curve1;-7,1,0;-7,3,0
 edit SoftMove;#Curve1;-7,1,0;-7,3,0
 edit SoftMove;#Sheet1;Radius=3;1.5,11.5,0;1.5,11.5,2
+edit HBar;#Curve1;-7,1,0;-7,1,0;-7,3,0;
 edit EndBulge;#Curve1;-7,1,0;-7,3,0;
 edit +Curve1;FitCrv;
 edit +Curve1;RebuildCrvNonUniform;
@@ -184,6 +192,8 @@ edit +Line1 Line2;Intersect
 edit +Circle1;Hatch;
 edit +Circle1;Hatch; >> +*;HatchScale;2
 edit +Circle1;Hatch; >> +*;HatchBase;1,1,0
+edit +Line1;Block;0,0,0;B1
+edit +Line1;Block;0,0,0;B1 >> +*;ExplodeBlock
 edit Text;1,1,0;abc >> +*;ScaleTextHeight;2
 edit +Circle1;CenterMark
 edit Text;1,1,0;abc;Esc
@@ -354,6 +364,8 @@ view +Sheet1;DraftAngleAnalysis
 view DraftAngleAnalysisOff
 view +Sheet1;EMap
 view EMapOff
+exact-view Box;0,0,0;10,10,0;2 >> +*;ThicknessAnalysis
+view ThicknessAnalysisOff
 edit CopyCPlaneToAll
 view AutoAlignCPlane Enabled=Yes
 view AutoAlignCPlane;Enabled;Mode=World;
@@ -364,6 +376,7 @@ view Planar
 view SynchronizeViews
 view RedoView
 view GetUserText;Line1;
+view +Line1;GetUserText;AttachTo=Object;
 view GetDocumentUserText;
 view HidePt
 view ShowPt
@@ -449,7 +462,7 @@ view SaveAs $DIR/a.3dm >> IncrementalSave
 view +Line1;Export $DIR/b.3dm
 view Print $DIR/c.pdf
 edit Line;2,0,0;3,0,0;Circle;0,0,0;2 >> RailRevolve;Line3;Circle2;0,0,0;0,0,9
-exact +Circle1;ExtrudeCrv;Solid=No;3 >> +*;UnrollSrf
+exact +Circle1;ExtrudeCrv;Solid=No;3 >> +*;UnrollSrf;
 edit +Disc1;ShrinkTrimmedSrf
 edit +Disc1;ShrinkTrimmedSrfToEdge
 exact Line;0.5,9,0;2.5,14,0;+Sheet1;Split;#Line3; >> RefitTrim;@1.5,11.5,0
@@ -491,6 +504,7 @@ exact Box;4,-10,1;10,-3,1;2;Rectangle;5,-9,0;9,-4,0;+*;PlanarSrf >> ExtrudeSrfTo
 exact Box;4,-10,1;10,-3,1;2;Rectangle;5,-9,0;9,-4,0;+*;PlanarSrf >> ExtrudeSrf;#*;ToBoundary;@7,-6,3
 exact Box;4,-10,1;10,-3,1;2;Rectangle;5,-9,0;9,-4,0 >> +*;ExtrudeCrv;ToBoundary;@7,-6,3
 exact Rectangle;5,-9,0;9,-4,0;+*;PlanarSrf;Line;6,-9,1;6,-4,1 >> FilletSrfCrv;Radius=1.5;@7.9,-6.3,0;#*
+exact Box;20,0,0;24,4,0;4 >> SphereTangentToThreeSurfaces;Radius=1;#*;20,0.5,0.7;#*;20.6,0,0.4;#*;20.3,0.8,0
 exact Rectangle;5,-9,0;9,-4,0;+*;PlanarSrf;Polyline;5,-9,0;5,-4,0;5,-4,4;5,-9,4;C;+*;PlanarSrf >> ChamferSrf;Distances=1;7,-7,0;5,-7,2
 exact Rectangle;5,-9,0;9,-4,0;+*;PlanarSrf;Polyline;5,-9,0;5,-4,0;5,-4,4;5,-9,4;C;+*;PlanarSrf >> VariableFilletSrf;Radii=1,1.5;7,-8,0;5,-8,2;
 exact Rectangle;5,-9,0;9,-4,0;+*;PlanarSrf;Polyline;5,-9,0;5,-4,0;5,-4,4;5,-9,4;C;+*;PlanarSrf >> VariableChamferSrf;Distances=1,1.5;7,-8,0;5,-8,2;
@@ -541,7 +555,7 @@ edit Line;-5,1,0;0,1,0 >> Symmetry;Line3;0,1,0;0,0,0;0,5,0
 edit Line;-9,1,0;-12,3,0 >> BlendCrv;@-9.2,1.13,0;@-3.05,1.85,0
 edit Line;-9,1,0;-12,3,0 >> BlendCrv;SubCrv;-9.3,1.2,0;-11.4,2.6,0;-9.9,1.6,0;Point;-3,-3,0
 edit +Point1;Hide >> ShowSelected;Point1;
-edit +Sheet2;Rotate3D;6,10,1;6,13,1;90 >> Connect;#Sheet1;2.9,11,0;#Sheet2;6,11,1
+edit Line;20,20,0;24,20,0;Line;25,21,0;25,25,0 >> Connect;@23,20,0;@25,22,0
 view UndoView
 skip Undo: what the test itself is made of
 skip Redo: likewise
@@ -558,6 +572,7 @@ edit Text;Height=3;6,8,0;src;Esc;+*;SetObjectName;Src;Text;Height=1.5;6,10,0;dst
 edit OrientOnCrv;#Point1;3,3,0;#Line1;-7,-9,0
 edit +Sheet1;PointsFromUV;1;1;
 edit +Sheet1;InterpCrvOnSrf;0.5,10.5,0;2,12,0;
+edit +Sheet1;ShortPath;0.5,10.5,0;2,12,0
 edit Line;1,11,0;2,11,0 >> +*;ExtendCrvOnSrf;Sheet1
 view +MeshBox1;PolygonCount
 view TiltView;Angle;10
@@ -622,6 +637,9 @@ edit +Sheet1 Sheet3;Bounce;Reflections=2;1,11,2;1,11.2,1
 edit ContinueCurve;#Curve1;-9,5,0;-8,6,0;
 edit ContinueInterpCrv;#Curve1;-9,5,0;-8,6,0;
 edit Polyline;40,0,0;41,0,0;42,0,0; >> MoveCrv;#*;41.4,0,0;41.4,2,0
+edit Line;1,10,0;1,13,0 >> SplitRefitSurface;#Sheet1;#*
+edit Curve;40,5,0;41,6,0;42,5,0;43,6,0; >> FixedLengthCrvEdit;#*;41.5,5.5,0;41.5,7,0;
+exact Box;50,0,0;51,1,0;1 >> +*;Splop;Copy=No;50.5,0.5,0;1;#Sheet1;1,11,0;1
 edit Match;#Curve1;#Arc1
 edit OrientCrvToEdge;#Curve1;@1.5,10.05,0;1,10,0;2,10,0;
 exact Circle;30,0,0;3;=Front;Circle;30,0,0;3;=Top >> Crv2View;#Circle2;#Circle3

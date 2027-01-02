@@ -700,7 +700,7 @@ fn tube_sizes_are_settled_at_the_height() {
     r.text("Diameter");
     assert!(r.last.effect.is_none());
     assert!(
-        r.last.message.contains("before the tube walls"),
+        r.last.message.contains("before the second radius"),
         "{}",
         r.last.message
     );
@@ -740,9 +740,13 @@ fn torus_and_tube_bases_refuse_by_name() {
 
 #[test]
 fn what_is_still_missing_says_so() {
-    let r = run(CommandId::Torus, &["FixInnerDimension"]);
-    let want = "the FixInnerDimension option is not implemented yet";
-    assert!(r.last.message.contains(want), "{}", r.last.message);
+    // Tube WallThickness is built (tests/tube_options.rs).
+    {
+        let option = "FixInnerDimension";
+        let r = run(CommandId::Torus, &[option]);
+        let want = format!("the {option} option is not implemented yet");
+        assert!(r.last.message.contains(&want), "{}", r.last.message);
+    }
 }
 
 #[test]

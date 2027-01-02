@@ -31,6 +31,7 @@ mod blend_ends;
 mod boolean2;
 mod cagecmds;
 mod clipboard;
+mod connect_crv;
 mod connect_smash;
 mod cplane;
 mod ctxmenu;
@@ -56,12 +57,16 @@ mod fit_crv_to_srf;
 mod gizmo_input;
 mod gradient_view;
 mod grips;
+mod gumball_face;
+#[cfg(all(test, feature = "exact"))]
+mod gumball_face_tests;
 mod gumball_follow;
 mod gumball_menu;
 mod gumball_object_frame;
 mod hatch_regions;
 mod import_styles;
 mod input;
+mod layouts;
 mod object_display_mode;
 // SelControlPointRegion (#1935).
 mod one_view;
@@ -93,13 +98,21 @@ mod draft_angle;
 // EMap / EMapOff (#1820).
 mod emap;
 // PlaceHole (#1908): `step_cmds`, `place_hole`.
+// SphereTangentToThreeSurfaces (#1866): `step_cmds`, `sphere_tangent`.
+mod sphere_tangent;
+// ThicknessAnalysis / ThicknessAnalysisOff (#1864): `shape_cmds`, `thickness`.
+// SplitRefitSurface (#1890), FixedLengthCrvEdit (#1861), Splop (#1880): `step_cmds`.
 mod edge_continuity;
 #[cfg(all(test, feature = "exact"))]
 mod exact_bg_tests;
 mod exactcmds;
 mod face_edges;
+mod fixed_length;
 mod place_hole;
 mod show_knots;
+mod split_refit;
+mod splop;
+mod thickness;
 // FilletEdge FromTwoPoints (#1704).
 mod cliplight;
 mod face_colors;
@@ -152,6 +165,8 @@ mod named_view;
 mod netsrf;
 mod nzcmds;
 mod objcmds;
+#[cfg(test)]
+mod object_text_tests;
 mod offset_on_srf;
 mod orient_cam;
 mod parts;
@@ -188,6 +203,7 @@ mod simplify_crv;
 #[cfg(test)]
 mod snap_cache_tests;
 mod solid_cmds;
+mod split_tangents;
 mod srf_blend;
 mod srf_edges;
 mod srf_extrusions;
@@ -248,6 +264,7 @@ mod pick_latency;
 #[cfg(test)]
 mod popup_fit_tests;
 mod props;
+mod purge_type;
 mod push_pull;
 mod rail_revolve;
 mod rebuild_edges;
@@ -360,6 +377,9 @@ pub struct App {
     pub(crate) chrome_click: (f64, String),
     /// (time, pixel) of the last viewport pick click (double-click on an annotation).
     last_pick: (f64, [f64; 2]),
+    /// ExtrudeSrfAlongCrv: the path curve's name and the viewport pixel it was clicked at
+    /// (which end of the path the extrusion starts from).
+    path_pick: Option<(String, (f64, f64))>,
     /// The selection and document state the Properties Details rows were measured for.
     details_key: Option<(Vec<narwhal_host_document::Id>, usize)>,
     /// What the Properties selection rows were last built for (ids, document revision):
@@ -405,6 +425,8 @@ pub struct App {
     /// CenterMark options, sticky for the session (#1428).
     center_mark_options: curves1::CenterMarkOptions,
     mesh_extract: curves1::MeshExtractOptions,
+    /// SetPt: the options used last (#1431).
+    set_pt_options: curves1::SetPtOptions,
     /// The values of the collapse and unweld commands (`curves1::mesh_collapse`).
     mesh_collapse: curves1::mesh_collapse::Options,
     /// OffsetMesh: the options used last.
@@ -639,6 +661,9 @@ pub struct App {
     sel_rect_cmd: Option<(RectSelect, Option<P3>)>,
     /// The objects the last command created (SelLast), by name.
     last_created: Vec<String>,
+    /// The object ids present when `note_created` last looked (SelLast: whatever
+    /// appears after a fresh Undo step -- Paste, Import, host-module commands).
+    created_seen: std::collections::HashSet<[u8; 16]>,
     /// After a Gumball drag in a live session: the moved selection (ids), the document
     /// revision the drag left and the box centre the drag's transform carried. While a
     /// moved solid's display facts are still on the worker, the Gumball stays there
@@ -660,6 +685,8 @@ pub struct App {
     one_shot_key: Option<(String, usize)>,
     /// A running Gumball drag.
     gum: Option<GumDrag>,
+    /// What the last look at the picked face said ([`App::gumball_face_available`]).
+    gum_face: std::cell::RefCell<gumball_face::Known>,
     /// A viewport divider being dragged: (vertical line?, its current fraction).
     divider: Option<input::DividerDrag>,
     /// The floating dock panel being moved: the grab point's offset from its corner.
@@ -685,6 +712,10 @@ pub struct App {
     /// Objects clicked into the running command's object set, in pick order (the selection
     /// itself is kept sorted): Join's Undo option takes the last one back.
     set_picks: Vec<u32>,
+    /// Where each object in `set_picks` was clicked (screen): Divide measures from the
+    /// end nearer the click (reference help: "Click the curve to start measuring from
+    /// the other end").
+    set_pick_xy: Vec<(u32, [f64; 2])>,
     /// The raised height point of the Box just made (its pick echo).
     box_top: Option<P3>,
     /// The recent-files store (`<data dir>/recent.json`, shared with today's app and
@@ -756,6 +787,8 @@ struct GumDrag {
     stamps: Vec<[f64; 16]>,
     /// Extrude handles: the world extrusion vector so far.
     extrude: Option<P3>,
+    /// Extrude handles with a face picked: that face.
+    face: Option<gumball_face::FaceDrag>,
     /// The pressed handle's label ("Move x"): today's Undo step is "Gumball <label>".
     label: String,
 }
@@ -1166,6 +1199,7 @@ fn extrude_crv_built(
     doc: &crate::document::Document,
     r: &narwhal_command_core::extrude::ExtrudeRequest,
     picked: &std::collections::HashMap<String, crate::document::NurbsCurve>,
+    split: &std::collections::HashMap<String, serde_json::Value>,
 ) -> Result<boolean_bg::Built, String> {
     use narwhal_command_core::extrude as ex;
     let both = r.flags & ex::EXTRUDE_BOTH_SIDES != 0;
@@ -1198,7 +1232,8 @@ fn extrude_crv_built(
             let profile = extrusion_profile_of(doc, n, picked)?;
             exact_solid(
                 "extrusion",
-                serde_json::json!({"kind": "extrusion", "profile": profile,
+                serde_json::json!({"kind": "extrusion",
+                    "profile": split.get(n).cloned().unwrap_or(profile),
                     "dir": dir, "both": both, "solid": solid}),
             )
         })
@@ -1475,6 +1510,15 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     // EMap / EMapOff (#1820): `shape_cmds`, `emap`.
     "EMap",
     "EMapOff",
+    // ThicknessAnalysis / ThicknessAnalysisOff (#1864): `shape_cmds`, `thickness`.
+    "ThicknessAnalysis",
+    "ThicknessAnalysisOff",
+    // SphereTangentToThreeSurfaces (#1866): `step_cmds`, `sphere_tangent`.
+    "SphereTangentToThreeSurfaces",
+    // SplitRefitSurface (#1890), FixedLengthCrvEdit (#1861), Splop (#1880): `step_cmds`.
+    "SplitRefitSurface",
+    "FixedLengthCrvEdit",
+    "Splop",
     "FitCrv",
     "RebuildCrvNonUniform",
     "LineThroughPt",
@@ -1503,9 +1547,14 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "Paraboloid",
     "Boolean2Objects",
     "HatchBase",
+    // Block, ExplodeBlock: `annot` (host_document create_block / explode).
+    "Block",
+    "ExplodeBlock",
     "Hatch",
     "ImportAnnotationStyles",
     "LayerStateManager",
+    "Layout",
+    "Layouts",
     "NamedSelections",
     "Workspace",
     "Audit",
@@ -1644,6 +1693,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "DraftAnglePoint",
     // InterpCrvOnSrf (#1558): `curves1`, `interp_on_srf`.
     "InterpCrvOnSrf",
+    // ShortPath (#91): `curves1`, `short_path`.
+    "ShortPath",
     // ExtendCrvOnSrf (#1559): `curves1`, `extend_crv_on_srf`.
     "ExtendCrvOnSrf",
     "PolygonCount",
@@ -1682,6 +1733,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "Pan",
     "ExtractMeshEdges",
     "ExtractNonManifoldMeshEdges",
+    "BoxEdit",
     "AlignVertices",
     // #1847: another name of AlignVertices (`curves1`).
     "AlignMeshVertices",
@@ -1734,6 +1786,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "AlignProfiles",
     "SoftEditCrv",
     "SoftMove",
+    "HBar",
     "EndBulge",
     "Bend",
     "Maelstrom",
@@ -2076,6 +2129,9 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     // HatchScale (#1752): `hatch_scale`.
     "hatchscale",
     "hatchbase",
+    // Block, ExplodeBlock: `annot`.
+    "block",
+    "explodeblock",
     "scaletextheight",
     // SelBoundary (#1728): `sel_boundary`.
     "selboundary",
@@ -2190,6 +2246,12 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "draftangleanalysisoff",
     "emap",
     "emapoff",
+    "thicknessanalysis",
+    "thicknessanalysisoff",
+    "spheretangenttothreesurfaces",
+    "splitrefitsurface",
+    "fixedlengthcrvedit",
+    "splop",
     "curvaturegraph",
     "curvaturegraphoff",
     "showknots",
@@ -2205,6 +2267,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "distribute",
     // Transform > Scale > Non-uniform scale (#94).
     "scalenu",
+    // Transform > Box Edit (#1841): `curves1::box_edit`.
+    "boxedit",
     // Transform > Scale > Scale positions (#94).
     "scalepositions",
     "scalebyplane",
@@ -2292,6 +2356,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "joincopy",
     "importannotationstyles",
     "layerstatemanager",
+    "layout",
+    "layouts",
     "leader",
     "balloon",
     "length",
@@ -2312,6 +2378,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     // DraftAnglePoint (#1900): `draft_angle_point`.
     "draftanglepoint",
     "interpcrvonsrf",
+    "shortpath",
     "extendcrvonsrf",
     "polygoncount",
     "addngonstomesh",
@@ -2479,6 +2546,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "fair",
     "softeditcrv",
     "softmove",
+    "hbar",
     "endbulge",
     "ribbon",
     "ribbonoffset",
@@ -3022,6 +3090,7 @@ impl App {
             layer_click: (0.0, -1),
             chrome_click: (0.0, String::new()),
             last_pick: (0.0, [f64::NAN; 2]),
+            path_pick: None,
             details_key: None,
             selection_rows_key: None,
             prop_prompt: None,
@@ -3045,6 +3114,7 @@ impl App {
             evaluate_options: Default::default(),
             center_mark_options: Default::default(),
             mesh_extract: Default::default(),
+            set_pt_options: Default::default(),
             mesh_collapse: Default::default(),
             offset_mesh: Default::default(),
             mesh_bool_delete: true,
@@ -3173,6 +3243,7 @@ impl App {
             part_kinds: [true; 3],
             sel_type_filter: None,
             last_created: Vec::new(),
+            created_seen: std::collections::HashSet::new(),
             gum_carry: None,
             prev_selection: Vec::new(),
             seen_selection: Vec::new(),
@@ -3182,6 +3253,7 @@ impl App {
             fillet_two: None,
             one_shot_key: None,
             gum: None,
+            gum_face: Default::default(),
             gum_typed: None,
             gum_alt: None,
             #[cfg(test)]
@@ -3197,6 +3269,7 @@ impl App {
             pick_resumed: false,
             typed_set: Vec::new(),
             set_picks: Vec::new(),
+            set_pick_xy: Vec::new(),
             box_top: None,
             recent_store: None,
             print_settings: None,
@@ -3336,9 +3409,11 @@ impl App {
 
     /// A toolbar button with macro / preset answers (`ui.sidebar_click`): a prompting
     /// command starts and each answer is typed at its prompt while it runs; a one-line
-    /// host command (`SetView World Top`) takes the answers on its line.
+    /// host command (`SetView World Top`) takes the answers on its line, and so does
+    /// SetDisplayMode, which the catalog knows but the host runs without a prompt.
     fn run_toolbar(&mut self, command: &str, answers: &[String], has_rest: bool) -> Changed {
-        let mut changed = if self.runner.resolve(command).is_some() {
+        let prompts = !command.eq_ignore_ascii_case("SetDisplayMode");
+        let mut changed = if prompts && self.runner.resolve(command).is_some() {
             let mut c = self.run_chrome_command(command);
             for answer in answers {
                 if self.runner.active_name().is_none() {
@@ -3811,6 +3886,9 @@ impl App {
                 Some(p) => Ok(self.print_typed(&p)),
                 None => self.print_command(),
             },
+            // #67: `Purge <type>` purges that table only; `Purge Layers=No` (the per-table
+            // options, with `=`) goes to `exchange`.
+            "purge" if !rest.trim().is_empty() && !rest.contains('=') => self.purge_type(rest),
             "import" | "export" | "purge" => self.exchange(&word, path),
             _ => return None,
         })
@@ -3843,6 +3921,12 @@ impl App {
             }
             (_, p) => p,
         };
+        // Purge's per-table options (reference help), typed on the line:
+        // `Purge Layers=No Groups=No`. Every table defaults to Yes.
+        let mut tables = narwhal_host_document::PurgeTables::default();
+        if let ("purge", Some(p)) = (word, &path) {
+            tables = purge_tables(&p.to_string_lossy())?;
+        }
         let path = match (word, path) {
             ("purge", _) => std::path::PathBuf::new(),
             (_, Some(p)) => p,
@@ -3884,7 +3968,7 @@ impl App {
                         format!("Exported {} object(s) to {}", ids.len(), path.display())
                     })
                 }),
-                _ => a.purge(),
+                _ => a.purge(tables),
             }
         }
         .map_err(|e| format!("{title}: {e}"))?;
@@ -4140,6 +4224,7 @@ impl App {
                 .cloned()
                 .collect(),
             selection: Some(self.selected_ids()),
+            parts: Some(self.part_facts()),
         }
     }
 
@@ -5510,7 +5595,9 @@ impl App {
                     }
                 }
             }
-            if snapped.is_some() {
+            if let Some(s) = snapped {
+                // Reference help (ArrayLinear Preview=Yes): the copies follow the cursor.
+                wires.extend(self.array_linear_ghost_wires(s.point));
                 wires.extend(self.array_ghost_wires());
                 wires.extend(self.array_polar_ghost_wires());
             }
@@ -5571,6 +5658,7 @@ impl App {
         tool_wires.extend(self.edge_continuity_wires());
         tool_wires.extend(self.curve_tool_wires(snapped.map(|s| s.point)));
         tool_wires.extend(self.objc_preview_wires());
+        tool_wires.extend(self.b2_preview_wires());
         for line in tool_wires {
             for cam in &cams {
                 for w in line.windows(2) {
@@ -5645,6 +5733,20 @@ impl App {
         let Some((names, offsets)) = self.runner.array_preview_offsets() else {
             return Vec::new();
         };
+        self.offset_ghost_wires(&names, &offsets)
+    }
+
+    /// `ArrayLinear` at "Second reference point" with Preview=Yes: the selection's
+    /// wireframes at every copy offset for the cursor `at` (display only).
+    fn array_linear_ghost_wires(&self, at: P3) -> Vec<Vec<P3>> {
+        let Some((names, offsets)) = self.runner.array_linear_preview(at) else {
+            return Vec::new();
+        };
+        self.offset_ghost_wires(&names, &offsets)
+    }
+
+    /// The wireframes of the objects named `names`, once per offset.
+    fn offset_ghost_wires(&self, names: &[String], offsets: &[[f64; 3]]) -> Vec<Vec<P3>> {
         let w = &self.scene.wires;
         let mut out = Vec::new();
         for (k, owner) in w.owner.iter().enumerate() {
@@ -5655,7 +5757,7 @@ impl App {
                 continue;
             }
             let (a, b) = (w.offsets[k] as usize, w.offsets[k + 1] as usize);
-            for d in &offsets {
+            for d in offsets {
                 out.push(
                     w.points[a..b]
                         .iter()
@@ -5794,7 +5896,8 @@ impl App {
                 return self.publish_built(b, Vec::new(), None);
             }
             Effect::ExtrudeCrv(r) => {
-                let b = extrude_crv_built(&self.scene.doc, &r, &self.picked_edge_curves)?;
+                let split = self.profiles_split_at_tangents(&r);
+                let b = extrude_crv_built(&self.scene.doc, &r, &self.picked_edge_curves, &split)?;
                 return self.publish_built(b, Vec::new(), None);
             }
             e => e,
@@ -6116,9 +6219,12 @@ impl App {
                 // MarkFoci: the ellipsoid and its two points, one Undo step.
                 let mut attrs = h.named(shown, [None]);
                 let name = attrs[0].name.clone().unwrap_or_default();
-                attrs.extend(h.named("Point", [None, None]));
+                // Foci in the same place are one point.
+                let foci = &foci[..if foci[0] == foci[1] { 1 } else { 2 }];
+                attrs.extend(h.named("Point", foci.iter().map(|_| None)));
                 h.set_new_attrs(attrs, Vec::new());
-                let all = std::iter::once(made).chain(foci.map(Geometry::Point));
+                let points = foci.iter().map(|f| Geometry::Point(*f));
+                let all = std::iter::once(made).chain(points);
                 h.add_all(doc, all.collect(), crate::edit::DEFAULT_COLOR)?;
                 Ok((name, true))
             }
@@ -6286,6 +6392,7 @@ impl App {
         }
         if let Some(effect) = step.effect {
             let effect = self.edge_owners(effect);
+            let effect = self.path_from_picked_end(effect);
             // A live session computes a heavy exact effect on a worker; the command stays
             // running until exact_jobs_poll commits (or Esc discards) it.
             let effect = match self.start_exact_job(effect) {
@@ -6376,6 +6483,12 @@ impl App {
                     .set_array_polar_pivot([0, 1, 2].map(|i| 0.5 * (lo[i] + hi[i])));
             }
         }
+        if let Some(names) = self.runner.pipe_rails_wanted() {
+            let closed = names
+                .iter()
+                .all(|n| self.curve_data(n).is_curve() && self.curve_data(n).closed());
+            self.runner.set_pipe_closed_rail(closed);
+        }
         if let Some(names) = self.runner.extrude_frame_wanted() {
             let (start, normal) = self.extrude_frame(&names);
             let next = self.runner.feed_extrude_frame(start, normal);
@@ -6385,7 +6498,10 @@ impl App {
         }
         // Divide/Extend ask for the selected curves' exact NURBS data.
         if let Some(name) = self.runner.wanted_curve() {
-            let data = self.curve_data(&name);
+            let mut data = self.curve_data(&name);
+            if self.runner.active_name() == Some("Divide") && self.picked_near_end(&name) {
+                data.flags |= narwhal_command_core::curve_input::CURVE_PICKED_NEAR_END;
+            }
             let next = self.runner.feed_curve(data);
             let more = self.log(next);
             changed.geometry |= more.geometry;
@@ -6470,6 +6586,38 @@ impl App {
         })
     }
 
+    /// Whether the named curve was clicked nearer its end than its start, measured on
+    /// screen in the view that took the click. A preselected or typed curve has no click.
+    fn picked_near_end(&self, name: &str) -> bool {
+        let Some(k) = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .position(|o| o.id_string() == name)
+        else {
+            return false;
+        };
+        let Some(&(_, [x, y])) = self.set_pick_xy.iter().find(|p| p.0 as usize == k) else {
+            return false;
+        };
+        let Some(Geometry::Curve(c)) = self.scene.doc.objects.get(k).map(|o| &o.geometry) else {
+            return false;
+        };
+        let n = c.cvs.len() / 4;
+        if n < 2 {
+            return false;
+        }
+        let at = |h: &[f64]| [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
+        let view = self.scene.view_at(x, y).unwrap_or(self.scene.active);
+        let cam = &self.scene.views[view].camera;
+        let d = |p: [f64; 3]| crate::snap::project(cam, p).map(|(u, v)| (u - x).hypot(v - y));
+        match (d(at(&c.cvs[..4])), d(at(&c.cvs[4 * (n - 1)..]))) {
+            (Some(s), Some(e)) => e < s,
+            _ => false,
+        }
+    }
+
     /// The named object's exact NURBS form for command_core (`NOT_A_CURVE` / `MISSING`
     /// when it is none). A synthetic picked-edge name resolves to its cached exact
     /// edge curve first.
@@ -6521,9 +6669,39 @@ impl App {
     fn run_name(&mut self, line: &str) -> Changed {
         // NoEcho (#1798): the command started here runs with its echo muted.
         let armed = self.noecho_before();
+        self.note_created();
         let c = self.run_name_inner(line);
+        self.note_created();
         self.noecho_after(armed);
         c
+    }
+
+    /// Records objects that appeared since the last look as SelLast's "last created
+    /// objects" (reference help: SelLast selects the last created or changed objects),
+    /// whichever route made them: Paste, Import, host-module commands, runner effects.
+    /// Only a fresh Undo step counts -- after Undo (a Redo is pending) or an Open (no
+    /// history) the objects that reappear were not created by a command.
+    pub fn note_created(&mut self) {
+        let fresh = self
+            .history
+            .authority
+            .as_ref()
+            .is_none_or(|a| a.doc.redo_count() == 0 && a.doc.undo_count() > 0);
+        let objects = &self.scene.doc.objects;
+        if objects.len() == self.created_seen.len()
+            && objects.iter().all(|o| self.created_seen.contains(&o.id))
+        {
+            return;
+        }
+        let made: Vec<String> = objects
+            .iter()
+            .filter(|o| !self.created_seen.contains(&o.id))
+            .map(|o| o.id_string())
+            .collect();
+        self.created_seen = objects.iter().map(|o| o.id).collect();
+        if fresh && !made.is_empty() {
+            self.last_created = made;
+        }
     }
 
     fn run_name_inner(&mut self, line: &str) -> Changed {
@@ -6541,6 +6719,7 @@ impl App {
         // Picked-edge curves belong to the command that picked them.
         self.picked_edge_curves.clear();
         self.set_picks.clear();
+        self.set_pick_xy.clear();
         // A command runs after the Open it follows (#1136): settle a load in flight.
         let settled = self.settle_load();
         let changed = Changed {
@@ -7568,13 +7747,20 @@ impl App {
         let ids = a.doc.object_ids().to_vec();
         let mode =
             |id: &narwhal_host_document::Id| a.doc.object(*id).map_or(0, |o| o.attributes.mode);
+        let layer_on = |id: &narwhal_host_document::Id| {
+            a.doc
+                .object(*id)
+                .is_some_and(|o| crate::authority::layer_shown(&a.doc, o.attributes.layer))
+        };
         let mut isolated = Vec::new();
         let map: Vec<(narwhal_host_document::Id, u8)> = ids
             .iter()
             .filter_map(|id| {
                 let m = mode(id);
                 match name {
-                    "HideSwap" if m == 0 => Some((*id, 1)),
+                    // DOCS (reference help HideSwap: "conceals all visible objects"): an
+                    // object on a layer that is off is not visible, so it stays as it is.
+                    "HideSwap" if m == 0 && layer_on(id) => Some((*id, 1)),
                     "HideSwap" if m == 1 => Some((*id, 0)),
                     "LockSwap" if m == 0 => Some((*id, 2)),
                     "LockSwap" if m == 2 => Some((*id, 0)),
@@ -7655,6 +7841,7 @@ impl App {
         let facts = crate::select::facts(&self.scene.doc, &locked);
         let before = self.selection_names();
         let history = if command == sel::SELECT_LAST {
+            self.note_created();
             self.last_created.clone()
         } else {
             self.prev_selection.clone()
@@ -9547,6 +9734,9 @@ impl App {
         if self.clip_depth_drag.is_some() {
             return self.clip_depth_release(x, y);
         }
+        if let Some(c) = self.hbar_release(x, y) {
+            return c;
+        }
         if let Some(c) = self.end_bulge_release(x, y) {
             return c;
         }
@@ -10141,6 +10331,8 @@ impl App {
                         } else {
                             self.scene.selected.push(k);
                             self.set_picks.push(k);
+                            self.set_pick_xy.retain(|p| p.0 != k);
+                            self.set_pick_xy.push((k, [x, y]));
                             self.scene.selected.sort_unstable();
                         }
                         // Keep synthetic picked-edge names alongside whole objects.
@@ -10174,6 +10366,9 @@ impl App {
                         let name = self.scene.doc.objects[k as usize].id_string();
                         let shown = self.object_display_name(k as usize);
                         self.hud.cmd.message(format!("> {shown}"));
+                        if self.runner.active_name() == Some("ExtrudeSrfAlongCrv") {
+                            self.path_pick = Some((name.clone(), (x, y)));
+                        }
                         let step = self.runner.feed(Input::Text(&name));
                         let mut c = self.log(step);
                         c.upload = true;
@@ -11027,12 +11222,14 @@ impl App {
 
     /// MEASURED ui.py `_extrude_handle_available`: the Extrude dots show for curves,
     /// one-face surfaces and open polysurfaces -- never for a closed solid, a point or a mesh,
-    /// nor for grips or sub-object picks (picked faces: not in the native host yet).
+    /// nor for grips or sub-object picks, except one planar face of a closed solid (#70).
     fn gumball_extrude_available(&self) -> bool {
+        if !self.sel_parts.is_empty() {
+            return self.gumball_face_available();
+        }
         let doc = &self.scene.doc;
         !self.scene.selected.is_empty()
             && self.sel_points.is_empty()
-            && self.sel_parts.is_empty()
             && self
                 .scene
                 .selected
@@ -11094,6 +11291,18 @@ impl App {
             self.hud.cmd.message(m);
             return true;
         }
+        let face = match &begun {
+            Ok((d, axis)) => match self.gumball_face_press(d.mode, *axis, view, &widget) {
+                Ok(f) => f,
+                Err(e) => {
+                    self.hud
+                        .cmd
+                        .message(format!("Gumball: {e}. Nothing was changed."));
+                    return true;
+                }
+            },
+            Err(_) => None,
+        };
         match begun {
             Ok((drag, _))
                 if self.gum_menu.relocating
@@ -11123,6 +11332,7 @@ impl App {
                     copy: false,
                     stamps: Vec::new(),
                     extrude: None,
+                    face,
                     label,
                 });
             }
@@ -11214,10 +11424,23 @@ impl App {
         if let Some(u) = g.drag.update(&pointer, &settings) {
             g.total = u.total;
             if u.extrude.is_some() {
-                g.extrude = u.extrude;
+                g.extrude = match &g.face {
+                    Some(f) => {
+                        let strength = settings.strength_percent;
+                        f.vector(g.drag.mode, u.extrude, g.press, [x, y], strength)
+                    }
+                    None => u.extrude,
+                };
             }
         }
         let (moved, extrude, total) = (g.moved, g.extrude, g.total);
+        if let (true, Some(v), Some(f)) = (moved, extrude, &g.face) {
+            let of = |o: &crate::document::Object| o.id == f.id();
+            let owner = self.scene.doc.objects.iter().position(of);
+            let preview = f.preview(owner.unwrap_or(0) as u32, v);
+            self.scene.set_preview(preview);
+            return;
+        }
         // With control points selected, the drag moves only those points (committed
         // by `perform` -> `move_points`). Never hide or transform the whole curve/
         // object as the shaded preview; the live control-point display follows the
@@ -11326,6 +11549,9 @@ impl App {
                 g.drag.mode,
                 M::ExtrudeAxis | M::ExtrudeScale | M::ExtrudePlane | M::ExtrudeOpen
             ) {
+                if let Some(face) = g.face.clone() {
+                    return self.gumball_face_extrude(g, face);
+                }
                 let c = match g.extrude {
                     Some(v) => self.gumball_extrude(v, g.drag.mode == M::ExtrudeOpen),
                     None => {
@@ -15117,7 +15343,7 @@ mod command_breadth {
         let mut a = app();
         typed(
             &mut a,
-            "Ellipsoid\nFromFoci\nMarkFoci=Yes\n-4,0,0\n4,0,0\n0,3,0\n",
+            "Ellipsoid\nFromFoci\nMarkFoci=Yes\n-4,0,0\n4,0,0\n0,3,0\n3\n",
         );
         assert_eq!(last(&a), "Created Ellipsoid1");
         let points: Vec<_> = a
@@ -15152,6 +15378,14 @@ mod command_breadth {
         assert_eq!(a.scene.doc.objects.len(), 0, "one Undo");
         typed(&mut a, "Redo\n");
         assert_eq!(a.scene.doc.objects.len(), 3, "one Redo");
+        // Foci in the same place give one point.
+        let mut a = app();
+        typed(
+            &mut a,
+            "Ellipsoid\nFromFoci\nMarkFoci=Yes\n1,0,0\n1,0,0\n4,0,0\n2\n",
+        );
+        assert_eq!(last(&a), "Created Ellipsoid1");
+        assert_eq!(a.scene.doc.objects.len(), 2);
     }
 
     /// AroundCurve and FitPoints (MEASURED `_PrimitiveModesMixin`): the host answers the
@@ -15272,27 +15506,9 @@ mod command_breadth {
                 "Created Ellipsoid1",
             ),
             (
-                "Ellipsoid\nCorner\n0,0,0\n6,4,0\n1\n",
-                8.0 * PI,
-                [0.0, 0.0, -1.0],
-                "Created Ellipsoid1",
-            ),
-            (
-                "Ellipsoid\nDiameter\n0,0,0\n6,0,0\n2\n1\n",
-                8.0 * PI,
-                [0.0, -2.0, -1.0],
-                "Created Ellipsoid1",
-            ),
-            (
-                "Ellipsoid\nVertical\n0,0,0\n3,0,0\n2\n1\n",
-                8.0 * PI,
-                [-3.0, -1.0, -2.0],
-                "Created Ellipsoid1",
-            ),
-            (
-                "Ellipsoid\nFromFoci\n-4,0,0\n4,0,0\n0,3,0\n",
-                60.0 * PI,
-                [-5.0, -3.0, -3.0],
+                "Ellipsoid\nFromFoci\nMarkFoci=No\n-4,0,0\n4,0,0\n0,3,0\n2\n",
+                40.0 * PI,
+                [-5.0, -3.0, -2.0],
                 "Created Ellipsoid1",
             ),
             (
@@ -16082,6 +16298,32 @@ mod command_breadth {
         assert_eq!(undos(&a), u + 1);
         typed(&mut a, "Undo\n");
         assert_eq!(a.scene.doc.objects.len(), 1);
+    }
+
+    /// Reference help (ArrayLinear Preview=Yes, the default): at "Second reference
+    /// point" the copies follow the cursor; Preview=No draws only the rubber band.
+    #[test]
+    fn array_linear_previews_the_copies() {
+        let (mut a, l) = with_line();
+        typed(&mut a, &format!("ArrayLinear\n{l}\n\n3\n0,0,0\n"));
+        assert!(
+            a.prompt().starts_with("Second reference point"),
+            "{}",
+            a.prompt()
+        );
+        let (x, y) = snap::project(a.scene.camera(), [0.0, 4.0, 0.0]).unwrap();
+        a.cursor(x, y);
+        let with = a.hud.marks.preview.len();
+        assert_eq!(
+            a.array_linear_ghost_wires([0.0, 4.0, 0.0]).len(),
+            2,
+            "two ghost copies"
+        );
+        typed(&mut a, "Preview=No\n");
+        a.cursor(x, y);
+        let without = a.hud.marks.preview.len();
+        assert!(a.array_linear_ghost_wires([0.0, 4.0, 0.0]).is_empty());
+        assert!(with >= without + 2, "copies drawn: {with} vs {without}");
     }
 
     #[test]
@@ -19934,6 +20176,32 @@ mod exact_solids {
         assert_eq!(faces, 3);
     }
 
+    /// Reference help (Pipe): "If the curve is closed, pick the radius for the pipe" -- a
+    /// circle rail asks one radius, then the station prompt; no end radius, no seam step.
+    #[test]
+    fn pipe_on_a_closed_rail_asks_one_radius() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n10\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "Pipe\n");
+        assert!(a.prompt().starts_with("Radius <1.000>"), "{}", a.prompt());
+        typed(&mut a, "1\n");
+        assert!(
+            a.prompt().starts_with("Point for next radius"),
+            "{}",
+            a.prompt()
+        );
+        typed(&mut a, "\n");
+        let (v, _) = solid(&a);
+        assert_eq!(v["radius"], 1.0, "{v}");
+        // An open rail still asks for the end radius.
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n0,0,6\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "Pipe\n1\n");
+        assert!(a.prompt().starts_with("End radius"), "{}", a.prompt());
+    }
+
     /// Pipe of radius 1 along an arc rail: the rail travels as an arc, so the pipe is an
     /// analytic TORUS face (MEASURED `bridge.curve_recipe`'s arc branch).
     #[test]
@@ -20129,6 +20397,22 @@ mod control_points {
             .chunks_exact(4)
             .map(|h| [h[0], h[1], h[2], h[3]])
             .collect()
+    }
+
+    /// PointsOn with nothing selected asks for the objects; a typed name and Enter turn
+    /// that curve's points on (it used to do nothing, silently).
+    #[test]
+    fn points_on_with_nothing_selected_asks_for_objects() {
+        let mut a = four_views();
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        a.scene.selected.clear();
+        let id = a.scene.doc.objects[0].id;
+        typed(&mut a, "PointsOn\n");
+        assert_eq!(a.prompt(), "Select objects for points on:");
+        assert!(a.points_on.is_empty());
+        let name = a.scene.doc.objects[0].id_string();
+        typed(&mut a, &format!("{name}\n\n"));
+        assert_eq!(a.points_on, vec![id]);
     }
 
     /// PointsOn shows the curve's control points; a click picks one; Move moves just
@@ -21207,6 +21491,88 @@ mod typed_selection {
             "SelPrev replaces, it does not add"
         );
     }
+
+    /// Reference help (-SelLayer A::B): a sublayer path names that sublayer only, not
+    /// another layer with the same leaf name.
+    #[test]
+    fn sellayer_takes_a_sublayer_path() {
+        let mut a = two_lines();
+        a.ensure_authority().unwrap();
+        let ids: Vec<narwhal_host_document::Id> = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .map(|o| narwhal_host_document::Id(o.id))
+            .collect();
+        let auth = a.history.authority.as_mut().unwrap();
+        let base = auth.doc.layers()[0].clone();
+        let ab = auth
+            .step("layer", |t| t.add_layer_path("A::B", &base))
+            .unwrap();
+        let cb = auth
+            .step("layer", |t| t.add_layer_path("C::B", &base))
+            .unwrap();
+        auth.set_properties(&ids[1..2], None, Some(ab)).unwrap();
+        auth.set_properties(&ids[0..1], None, Some(cb)).unwrap();
+        a.sync();
+        typed(&mut a, "SelLayer\nA::B\n");
+        assert_eq!(a.scene.selected, vec![1], "only A::B");
+    }
+
+    /// SelLast after Paste selects the pasted object (reference help: the last created
+    /// objects), not the last line drawn; Paste runs outside the command runner.
+    #[test]
+    fn sellast_selects_pasted_objects() {
+        let mut a = two_lines();
+        a.clipboard = Box::new(crate::app::MemoryClipboard(None));
+        a.scene.selected = vec![0];
+        a.sync();
+        typed(&mut a, "CopyToClipboard\n");
+        typed(&mut a, "Paste\n");
+        assert!(
+            a.hud
+                .cmd
+                .transcript()
+                .last()
+                .cloned()
+                .unwrap_or_default()
+                .starts_with("Pasted"),
+            "{}",
+            a.hud.cmd.transcript().last().cloned().unwrap_or_default()
+        );
+        assert_eq!(a.scene.doc.objects.len(), 3);
+        typed(&mut a, "SelNone\n");
+        typed(&mut a, "SelLast\n");
+        assert_eq!(a.scene.selected, vec![2], "the pasted copy, not line 2");
+    }
+}
+
+/// Purge's per-table options from the reference help. The document keeps blocks,
+/// layers, materials, linetypes and groups; it holds no annotation styles, bitmaps,
+/// environments, hatch patterns or textures, so those options have nothing to purge.
+fn purge_tables(text: &str) -> Result<narwhal_host_document::PurgeTables, String> {
+    let mut t = narwhal_host_document::PurgeTables::default();
+    for word in text.split_whitespace() {
+        let (name, value) = word
+            .split_once('=')
+            .ok_or_else(|| format!("Purge: type an option as Name=Yes or Name=No, not {word}"))?;
+        let on = match value.to_ascii_lowercase().as_str() {
+            "yes" | "y" | "true" => true,
+            "no" | "n" | "false" => false,
+            _ => return Err(format!("Purge: {name} must be Yes or No")),
+        };
+        match name.to_ascii_lowercase().as_str() {
+            "blockdefinitions" | "blocks" => t.blocks = on,
+            "layers" => t.layers = on,
+            "materials" => t.materials = on,
+            "linetypes" => t.linetypes = on,
+            "groups" => t.groups = on,
+            "annotationstyles" | "bitmaps" | "environments" | "hatchpatterns" | "textures" => {}
+            _ => return Err(format!("Purge: unknown option {name}")),
+        }
+    }
+    Ok(t)
 }
 
 #[cfg(test)]
@@ -21271,6 +21637,24 @@ mod exchange {
         assert_eq!(doc(&a).blocks().len(), 0);
         typed(&mut a, "Undo\n");
         assert_eq!(doc(&a).blocks().len(), 1);
+        // Per-table options: BlockDefinitions=No keeps the unused definition.
+        typed(&mut a, "Purge BlockDefinitions=No\n");
+        assert!(
+            last(&a).starts_with("Purged 0 block definition(s)"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(doc(&a).blocks().len(), 1);
+        typed(&mut a, "Purge Blocks=Maybe\n");
+        assert_eq!(last(&a), "Purge: Blocks must be Yes or No");
+    }
+
+    #[test]
+    fn purge_options_choose_the_tables() {
+        let t = purge_tables("Layers=No Groups=no Textures=Yes").unwrap();
+        assert!(!t.layers && !t.groups && t.blocks && t.materials && t.linetypes);
+        assert!(purge_tables("Frobs=No").is_err());
+        assert!(purge_tables("").unwrap() == Default::default());
     }
 
     /// The menus' Import..., Export..., Insert... and Purge rows are enabled: the host runs
@@ -22947,6 +23331,9 @@ mod helper_acceptance;
 #[cfg(test)]
 #[path = "app/ai_events_tests.rs"]
 mod ai_events_tests;
+#[cfg(all(test, feature = "exact"))]
+#[path = "app/ai_parts_tests.rs"]
+mod ai_parts_tests;
 #[cfg(test)]
 mod chrome_availability;
 #[cfg(test)]

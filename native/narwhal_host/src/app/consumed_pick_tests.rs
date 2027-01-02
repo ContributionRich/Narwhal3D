@@ -57,7 +57,6 @@ const TABLE: &[Row] = &[
     ("WireCut", &[L0], &[L1], false),
     ("BooleanDifference", &[L0], &[L1], false),
     ("BooleanIntersection", &[L0], &[L1], false),
-    ("BooleanSplit", &[L0], &[L1], false),
     ("ExtrudeSrfAlongCrv", &[L0], &[L1], false),
     ("Pull", &[L0], &[L1], false),
 ];

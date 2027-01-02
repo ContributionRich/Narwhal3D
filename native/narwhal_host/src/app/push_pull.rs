@@ -47,7 +47,7 @@ fn volume_of(m: &hd::Master) -> Option<f64> {
 }
 
 /// `v` to 12 significant digits, without trailing zeros.
-fn short(v: f64) -> String {
+pub(super) fn short(v: f64) -> String {
     let digits = 11 - v.abs().max(1e-300).log10().floor() as i32;
     let text = format!("{v:.*}", digits.clamp(0, 15) as usize);
     if text.contains('.') {

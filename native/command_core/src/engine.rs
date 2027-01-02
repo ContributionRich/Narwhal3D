@@ -5864,6 +5864,26 @@ impl Session {
         Ok(self.array_linear.preview_offsets(&self.protocol, cursor))
     }
 
+    /// The selection's names with the copies' offsets the `ArrayLinear` live preview
+    /// draws for `cursor` (`None` when there is nothing to draw: not at the second
+    /// reference point, Preview=No, or a degenerate vector).
+    pub fn array_linear_preview_copies(
+        &self,
+        cursor: [f64; 3],
+    ) -> Option<(Vec<String>, Vec<[f64; 3]>)> {
+        if self.state != State::Active {
+            return None;
+        }
+        let offsets = self.array_linear_preview(cursor).ok()?;
+        if offsets.is_empty() {
+            return None;
+        }
+        Some((
+            array_linear::ArrayLinearState::names(&self.protocol),
+            offsets,
+        ))
+    }
+
     /// `(count, preview)` to remember: only once an `ArrayLinear` array was created.
     pub fn remembered_array_linear(&self) -> Option<(u32, bool)> {
         if self.command == Some(CommandId::ArrayLinear) {
@@ -7293,6 +7313,10 @@ impl Session {
         }
         if self.command == Some(CommandId::WireCut) {
             let step = next.surface.feed_wire_cut(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::OrientOnSrf) {
+            let step = next.surface.feed_orient(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
         if self.command == Some(CommandId::Shell) {
@@ -8871,6 +8895,19 @@ impl Session {
             return None;
         }
         Some(self.array_polar.snapshot(&self.protocol).names)
+    }
+
+    /// The current prompt, as the next reply would show it (after a host report such as
+    /// `set_pipe_closed_rail` relabels a step).
+    pub fn current_prompt(&self) -> String {
+        self.reply(0, Transition::Prompt, None, false).prompt
+    }
+
+    /// `Pipe`: the host reports whether every selected rail is closed (one radius then).
+    pub fn set_pipe_closed_rail(&mut self, closed: bool) {
+        if self.command == Some(CommandId::Pipe) && self.state == State::Active {
+            self.pipe.set_closed_rail(&mut self.protocol, closed);
+        }
     }
 
     /// The selection's bounding-box centre for `ArrayPolar Rotate=No`.

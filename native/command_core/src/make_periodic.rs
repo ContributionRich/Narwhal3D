@@ -11,6 +11,9 @@
 //! exact curve:
 //!
 //! * a curve that is already periodic is left exactly as it is and reported;
+//! * `Smooth=Yes` smooths every kink instead (the periodic uniform curve on the
+//!   control points, `make_periodic_smooth`); with `Smooth=No` a curve with no
+//!   exact periodic form is refused by name;
 //! * an open curve (or a degree-1 curve) is refused by name and nothing is
 //!   altered;
 //! * the effect carries one periodic curve per converted source (`JOIN_NEW`),
@@ -26,7 +29,7 @@ use crate::engine::{Error, Input, Payload};
 use crate::protocol::{
     Arg, Context, Descriptor, OptionKind, OptionSpec, Protocol, Step, StepKind, Value,
 };
-use narwhal_pure_core::make_periodic::{make_periodic, MakePeriodicError};
+use narwhal_pure_core::make_periodic::{make_periodic, make_periodic_smooth, MakePeriodicError};
 use std::sync::{Arc, OnceLock};
 
 pub const NAME: &str = "MakePeriodic";
@@ -88,11 +91,22 @@ pub fn descriptor() -> Arc<Descriptor> {
             name: NAME.into(),
             steps: vec![(SELECT.into(), StepKind::ObjectsMulti)],
             variable_points: false,
-            options: vec![OptionSpec {
-                name: "DeleteInput".into(),
-                kind: OptionKind::Toggle,
-                default: Some(Value::Bool(false)),
-            }],
+            // Smooth (makeperiodic.htm): Yes smooths every kink by making the curve
+            // periodic-uniform on its control points; No (OURS default) keeps the
+            // shape exactly and refuses a kinked curve. Offered at the selection
+            // step, so only when nothing was preselected, as the help says.
+            options: vec![
+                OptionSpec {
+                    name: "DeleteInput".into(),
+                    kind: OptionKind::Toggle,
+                    default: Some(Value::Bool(false)),
+                },
+                OptionSpec {
+                    name: "Smooth".into(),
+                    kind: OptionKind::Toggle,
+                    default: Some(Value::Bool(false)),
+                },
+            ],
             preselect_names: 1,
             cancel_on_empty_set: true,
             silent_empty_cancel: false,
@@ -189,6 +203,7 @@ impl MakePeriodicState {
             protocol.option_value("DeleteInput"),
             Some(Value::Bool(true))
         );
+        let smooth = matches!(protocol.option_value("Smooth"), Some(Value::Bool(true)));
         let curves: Vec<&CurveData> = self.curves.iter().filter(|c| c.is_curve()).collect();
         if curves.is_empty() {
             return Err(format!(
@@ -203,7 +218,12 @@ impl MakePeriodicState {
                 .nurbs()
                 .ok_or_else(|| format!("{NAME}: {} has no NURBS form", curve.name))?;
             let (degree, knots) = nurbs.degree_and_knots();
-            match make_periodic(degree, knots, &curve.cvs) {
+            let convert = if smooth {
+                make_periodic_smooth
+            } else {
+                make_periodic
+            };
+            match convert(degree, knots, &curve.cvs) {
                 Ok(converted) if converted.unchanged => unchanged.push(curve.name.clone()),
                 Ok(converted) => {
                     let periodic = OutputCurve::new(
@@ -240,7 +260,8 @@ impl MakePeriodicState {
                     | MakePeriodicError::TooManySpans,
                 ) => {
                     return Err(format!(
-                        "{NAME}: {} cannot be made periodic without changing its shape",
+                        "{NAME}: {} cannot be made periodic without changing its shape \
+                         (Smooth=Yes smooths its kinks)",
                         curve.name
                     ))
                 }
@@ -442,5 +463,45 @@ mod tests {
             state.feed_curve(&protocol, closed_clamped_cubic("d")),
             Err(Error::Malformed)
         );
+    }
+
+    /// A closed cubic with a C0 seam: refused with Smooth=No, made periodic with
+    /// Smooth=Yes (typed at the selection step).
+    #[test]
+    fn smooth_makes_a_kinked_seam_periodic() {
+        let knots = [0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0];
+        let pts = [
+            [0.0, 0.0],
+            [4.0, 0.0],
+            [4.0, 4.0],
+            [2.0, 6.0],
+            [0.0, 4.0],
+            [0.0, 0.0],
+        ];
+        let cvs: Vec<f64> = pts.iter().flat_map(|p| [p[0], p[1], 0.0, 1.0]).collect();
+        let kinked = || CurveData::new("k", 0, 3, 0, &knots, &cvs).unwrap();
+        let (mut state, protocol) = drive_to_curves(&["k"]);
+        state.feed_curve(&protocol, kinked()).unwrap();
+        let err = state.payload(&protocol).unwrap_err();
+        assert!(err.contains("without changing its shape"), "{err}");
+
+        let mut state = MakePeriodicState::default();
+        let mut protocol = Protocol::new(descriptor());
+        let ctx = ctx();
+        protocol.begin(&ctx);
+        state
+            .feed(&mut protocol, Input::Text("Smooth=Yes"), &ctx)
+            .unwrap();
+        state.feed(&mut protocol, Input::Text("k"), &ctx).unwrap();
+        state.feed(&mut protocol, Input::Enter, &ctx).unwrap();
+        state.feed_curve(&protocol, kinked()).unwrap();
+        let Payload::MakePeriodic(request) = state.payload(&protocol).unwrap() else {
+            panic!("wrong payload");
+        };
+        assert_eq!(request.names, ["k"]);
+        let c = &request.curves[0];
+        assert_eq!(c.degree(), 3);
+        // Five cyclic control points wrapped by three.
+        assert_eq!(c.cvs().len() / 4, 5 + 3);
     }
 }

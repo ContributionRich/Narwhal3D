@@ -368,6 +368,72 @@ pub fn make_periodic(
     })
 }
 
+/// `MakePeriodic Smooth=Yes`: a closed non-periodic curve becomes the periodic
+/// uniform curve on its own control points, so every kink (at the seam or
+/// inside) is smoothed away and the control points stay where they are while
+/// the curve moves off them -- openNURBS `ON_NurbsCurve::CreatePeriodicUniformNurbs`
+/// on the cyclic control points. The closing control point, when it repeats the
+/// first, is taken once. The degree, the domain and the weights (homogeneous
+/// points, so a rational input stays rational) are kept; the result is an exact
+/// NURBS curve, no fit. An already-periodic curve is returned unchanged.
+///
+/// OURS: keeping the input's domain (uniform spacing over it) and the
+/// homogeneous control points; at least `degree + 1` cyclic control points are
+/// required (`Singular` otherwise).
+pub fn make_periodic_smooth(
+    degree: usize,
+    knots: &[f64],
+    cvs: &[f64],
+) -> Result<PeriodicCurve, MakePeriodicError> {
+    let curve = Curve::new(degree, knots, cvs).ok_or(MakePeriodicError::InvalidInput)?;
+    let p = curve.degree;
+    if p < 2 {
+        return Err(MakePeriodicError::DegreeTooLow);
+    }
+    if curve.is_periodic() {
+        return make_periodic(degree, knots, cvs);
+    }
+    let rational_in = !curve.is_polynomial();
+    let input =
+        Nurbs::new(curve.order, knots, cvs, rational_in).ok_or(MakePeriodicError::InvalidInput)?;
+    let (t0, t1) = curve.domain();
+    if !points_are_coincident(3, false, &input.point(t0), &input.point(t1)) {
+        return Err(MakePeriodicError::Open);
+    }
+    let mut cyclic: Vec<[f64; 4]> = (0..curve.count).map(|i| curve.cv(i)).collect();
+    let (first, last) = (cyclic[0], cyclic[curve.count - 1]);
+    let euclid = |cv: [f64; 4]| [cv[0] / cv[3], cv[1] / cv[3], cv[2] / cv[3]];
+    if points_are_coincident(3, false, &euclid(first), &euclid(last)) {
+        cyclic.pop();
+    }
+    let m = cyclic.len();
+    if m <= p {
+        return Err(MakePeriodicError::Singular);
+    }
+    if m > MAX_CYCLIC_CVS {
+        return Err(MakePeriodicError::TooManySpans);
+    }
+    let count = m + p;
+    let delta = (t1 - t0) / m as f64;
+    // ON_MakePeriodicUniformKnotVector: knot[order - 2] is the domain start.
+    let out_knots: Vec<f64> = (0..count + p - 1)
+        .map(|i| t0 + (i as f64 - (p as f64 - 1.0)) * delta)
+        .collect();
+    let wrapped: Vec<[f64; 4]> = (0..count).map(|i| cyclic[i % m]).collect();
+    let out_cvs: Vec<f64> = wrapped.iter().flat_map(|cv| *cv).collect();
+    let view = Curve::new(p, &out_knots, &out_cvs).ok_or(MakePeriodicError::InvalidInput)?;
+    if !view.is_periodic() {
+        return Err(MakePeriodicError::NotExact);
+    }
+    Ok(PeriodicCurve {
+        degree: p,
+        rational: wrapped.iter().any(|cv| cv[3] != 1.0),
+        knots: out_knots,
+        cvs: out_cvs,
+        unchanged: false,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -590,5 +656,57 @@ mod tests {
             make_periodic(3, &knots[..10], &cvs),
             Err(MakePeriodicError::InvalidInput)
         );
+    }
+
+    /// Smooth=Yes: a closed clamped cubic square whose seam (and every corner)
+    /// is a C0 kink -- the exact conversion refuses it -- becomes the periodic
+    /// uniform cubic on the four corners: periodic, domain kept, and C2 across
+    /// the seam (no kink).
+    #[test]
+    fn smooth_removes_the_seam_kink() {
+        // Degree 3, corners with triple interior knots: a closed square polygon.
+        let knots = vec![
+            0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 3.0, 3.0, 3.0, 4.0, 4.0, 4.0,
+        ];
+        let c = [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]];
+        let mut pts = Vec::new();
+        for i in 0..4 {
+            let (a, b) = (c[i], c[(i + 1) % 4]);
+            for k in 0..3 {
+                let f = k as f64 / 3.0;
+                pts.push(w([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, 0.0]));
+            }
+        }
+        pts.push(w([0.0, 0.0, 0.0]));
+        let cvs = flat(&pts);
+        assert!(
+            make_periodic(3, &knots, &cvs).is_err(),
+            "the kinked seam has no exact form"
+        );
+        let out = make_periodic_smooth(3, &knots, &cvs).unwrap();
+        let view = Curve::new(3, &out.knots, &out.cvs).unwrap();
+        assert!(view.is_periodic());
+        assert!(!out.rational);
+        // The closing point repeats the first and is taken once: 12 cyclic
+        // control points, wrapped by 3, at the input's own locations.
+        assert_eq!(out.cvs.len() / 4, 12 + 3);
+        assert_eq!(&out.cvs[..12 * 4], &cvs[..12 * 4]);
+        let dst = Nurbs::new(4, &out.knots, &out.cvs, false).unwrap();
+        assert_eq!(dst.domain(), (0.0, 4.0));
+        // No kink at the seam: the tangent just after the start equals the one
+        // just before the end.
+        let h = 1e-6;
+        let tan = |a: f64, b: f64| {
+            let (p, q) = (dst.point(a), dst.point(b));
+            [(q[0] - p[0]) / h, (q[1] - p[1]) / h]
+        };
+        let (s0, s1) = (tan(0.0, h), tan(4.0 - h, 4.0));
+        assert!(
+            (s0[0] - s1[0]).abs() < 1e-4 && (s0[1] - s1[1]).abs() < 1e-4,
+            "{s0:?} {s1:?}"
+        );
+        // The start and end agree (closed).
+        let (a, b) = (dst.point(0.0), dst.point(4.0));
+        assert!((0..3).all(|i| (a[i] - b[i]).abs() < 1e-12), "{a:?} {b:?}");
     }
 }
