@@ -238,6 +238,7 @@ impl<'c, 'a> CurveFlow<'c, 'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::detmath::DetMath;
     use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2};
 
     const W: f64 = FRAC_1_SQRT_2;
@@ -292,7 +293,7 @@ mod tests {
         let (t0, t1) = (made.net.knots[0][0], *made.net.knots[0].last().unwrap());
         for i in 0..=200 {
             let p = eval(&made.net, t0 + (t1 - t0) * i as f64 / 200.0);
-            let r = p[0].hypot(p[1]);
+            let r = p[0].dhypot(p[1]);
             assert!((r - 8.0).abs() <= tol, "{p:?} r={r}");
             assert!(p[2].abs() <= 1e-12 && p[0] >= -tol && p[1] >= -tol, "{p:?}");
         }
@@ -323,7 +324,7 @@ mod tests {
             let p = flow.point([s, y, z]).unwrap();
             let th = s / 10.0;
             let r = 10.0 - y;
-            let want = [r * th.cos(), r * th.sin(), z];
+            let want = [r * th.dcos(), r * th.dsin(), z];
             assert!(
                 (0..3).all(|k| (p[k] - want[k]).abs() < 1e-9),
                 "{p:?} {want:?}"
