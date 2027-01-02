@@ -260,7 +260,10 @@ impl Session {
             return v;
         }
         if kind == Kind::ScalePositions {
-            return Vec::new();
+            if self.step == Step::Objects {
+                return Vec::new();
+            }
+            return vec![format!("Copy={}", yn(self.copy)), "Mode=3D".into()];
         }
         if kind == Kind::ArrayCrvOnSrf {
             return array_srf::options(self);
@@ -284,7 +287,6 @@ impl Session {
             v.push(format!("WorldCoordinates={}", yn(self.world)));
         }
         if kind == Kind::ScaleByPlane {
-            v.retain(|o| o.starts_with("Copy"));
             if matches!(self.step, Step::Objects) {
                 return Vec::new();
             }
@@ -687,6 +689,19 @@ impl App {
         if opt == "SubCrv" {
             return self.curve_tool_say(format!("{name} SubCrv is not implemented yet"), false);
         }
+        if opt == "Mode" {
+            // ScalePositions: 3D is the one mode built; 1D and 2D are named.
+            return match value.as_deref().map(str::to_ascii_uppercase).as_deref() {
+                None | Some("3D") => quiet(),
+                Some(m @ ("1D" | "2D")) => {
+                    self.curve_tool_say(format!("{name}: Mode={m} is not implemented yet"), false)
+                }
+                Some(_) => {
+                    let v = value.unwrap_or_default();
+                    self.curve_tool_say(format!("Mode: answer 1D, 2D or 3D, not \"{v}\""), false)
+                }
+            };
+        }
         if opt == "Plane" {
             let s = self.xf();
             let next = match value.as_deref() {
@@ -1036,6 +1051,27 @@ mod tests {
         a.sync();
     }
 
+    /// B56: ScaleByPlane Rigid=Yes moves the box (its centre scales from the origin) and
+    /// keeps its size.
+    #[test]
+    fn scale_by_plane_rigid_moves_without_deforming() {
+        let mut a = app();
+        typed(&mut a, "Box\n2,0,0\n4,2,0\n2\n");
+        let o = ids(&a);
+        typed(
+            &mut a,
+            "SelAll\nScaleByPlane\nRigid=Yes\nPlane=WorldTop\n0,0,0\n2\n2\n2\n",
+        );
+        let b = bounds(&a, o[0]);
+        // Centre (3,1,1) goes to (6,2,2); the box stays 2 x 2 x 2.
+        let want = [5.0, 1.0, 1.0, 7.0, 3.0, 3.0];
+        assert!(
+            b.iter().zip(want).all(|(p, q)| near(*p, q)),
+            "{b:?} {:?}",
+            a.hud.cmd.transcript()
+        );
+    }
+
     /// ScaleByPlane (#1292): a unit box scaled 2, 3, 4 in the axes of world Front (x, z,
     /// -y) has those bounds (and, exact, volume 24); one Undo restores it; Copy=Yes keeps
     /// the input; the unimplemented planes are refused by name.
@@ -1049,7 +1085,10 @@ mod tests {
         a.sync();
         typed(&mut a, "ScaleByPlane\n");
         assert!(
-            said(&a, "Origin point ( Copy=No  Plane=ActiveCPlane ):"),
+            said(
+                &a,
+                "Origin point ( Copy=No  Rigid=No  Plane=ActiveCPlane ):"
+            ),
             "{:?}",
             a.prompts_seen
         );

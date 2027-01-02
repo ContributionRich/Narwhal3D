@@ -918,3 +918,228 @@ fn smarttrack_capture_limit_and_tracking() {
     assert!(t.points().is_empty());
     assert_eq!(SmartTrack::unsupported().len(), 5);
 }
+
+// Construction guides (#91).
+
+fn with_guides(mut s: Snapper, guides: &[(P3, P3)]) -> Snapper {
+    let g: Vec<Guide> = guides
+        .iter()
+        .map(|(a, b)| Guide::through(*a, *b).unwrap())
+        .collect();
+    s.set_guides(&g);
+    s
+}
+
+/// A perspective view from (0, -20, 5) along +y with z up: x/depth and z/depth.
+fn perspective() -> View {
+    // w = y + 20; clip x = 2 x, clip y = 2 (z - 5).
+    View {
+        matrix: [
+            2., 0., 0., 0., //
+            0., 0., 2., -10., //
+            0., 0., 0., 0., //
+            0., 1., 0., 20.,
+        ],
+        x0: 100.,
+        y0: 50.,
+        width: 800.,
+        height: 600.,
+    }
+}
+
+fn ask_in(s: &Snapper, v: &View, mouse: [f64; 2], modes: &[Mode]) -> Option<Snap> {
+    s.query(&Query {
+        view: v,
+        mouse,
+        cplane: CPlane::WORLD_XY,
+        modes: Modes::of(modes),
+        radius_px: 12.,
+        base: None,
+        snap_to_locked: false,
+        project: false,
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_guide_is_endless_for_near_and_has_no_ends() {
+    let s = with_guides(Snapper::new(), &[([0., 0., 0.], [1., 0., 0.])]);
+    let hit = ask(&s, [-37.5, 0.4, 0.], &[Mode::Near], 12., None).unwrap();
+    assert!(close(hit.point, [-37.5, 0., 0.], 1e-9), "{hit:?}");
+    assert!(hit.on_guide && hit.mode == Mode::Near);
+    assert!(ask(&s, [-37.5, 2., 0.], &[Mode::Near], 12., None).is_none());
+    // Every other snap finds nothing on it, also at the two places that made it.
+    let others: Vec<Mode> = Mode::ALL.into_iter().filter(|m| *m != Mode::Near).collect();
+    for at in [[0., 0., 0.], [1., 0., 0.], [0.5, 0., 0.]] {
+        assert!(ask(&s, at, &others, 12., Some([0.5, 5., 0.])).is_none());
+    }
+}
+
+#[test]
+fn near_on_a_guide_is_exact_in_perspective() {
+    let v = perspective();
+    for (a, b) in [
+        ([1., 0., 0.], [1.5, 1., 0.]),
+        ([-3., 4., 2.], [5., 4., 7.]),
+        ([2., -40., 1.], [2., -39., 1.2]),
+    ] {
+        let g = Guide::through(a, b).unwrap();
+        let s = with_guides(Snapper::new(), &[(a, b)]);
+        let [p, q] = g.visible(&v).unwrap();
+        let n = (q[0] - p[0]).hypot(q[1] - p[1]);
+        for k in 1..8 {
+            let f = f64::from(k) / 8.;
+            let on = [p[0] + f * (q[0] - p[0]), p[1] + f * (q[1] - p[1])];
+            // 5 px beside the drawn line.
+            let mouse = [
+                on[0] - 5. * (q[1] - p[1]) / n,
+                on[1] + 5. * (q[0] - p[0]) / n,
+            ];
+            let hit = ask_in(&s, &v, mouse, &[Mode::Near]).unwrap();
+            assert!((hit.distance_px - 5.).abs() < 1e-6, "{hit:?}");
+            assert!((hit.screen[0] - on[0]).hypot(hit.screen[1] - on[1]) < 1e-6);
+            let d: P3 = [0, 1, 2].map(|i| hit.point[i] - a[i]);
+            let t: f64 = (0..3).map(|i| d[i] * g.direction()[i]).sum();
+            assert!(
+                close(
+                    hit.point,
+                    [0, 1, 2].map(|i| a[i] + t * g.direction()[i]),
+                    1e-7
+                ),
+                "on the line"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_guide_seen_end_on_gives_its_place_on_the_construction_plane() {
+    let s = with_guides(Snapper::new(), &[([3., 4., 7.], [3., 4., 9.])]);
+    let hit = ask(&s, [3.5, 4., 0.], &[Mode::Near], 12., None).unwrap();
+    assert!(close(hit.point, [3., 4., 0.], 1e-12), "{hit:?}");
+    assert!(ask(&s, [6., 4., 0.], &[Mode::Near], 12., None).is_none());
+    assert!(Guide::through([3., 4., 7.], [3., 4., 9.])
+        .unwrap()
+        .visible(&top())
+        .is_some_and(|[a, b]| a == b));
+}
+
+#[test]
+fn guides_cross_each_other_and_curves_far_from_their_points() {
+    let far = [
+        ([0., 0., 0.], [0.1, 0.1, 0.]),
+        ([40., 0., 0.], [40., 1., 0.]),
+    ];
+    let s = with_guides(Snapper::new(), &far);
+    let hit = ask(&s, [40.3, 39.8, 0.], &[Mode::Int, Mode::Near], 12., None).unwrap();
+    assert_eq!((hit.mode, hit.on_guide), (Mode::Int, true));
+    assert!(close(hit.point, [40., 40., 0.], 1e-9), "{hit:?}");
+    // The circle x^2 + y^2 = 25^2, met at 45 degrees and on both sides.
+    let s = with_guides(snapper(vec![circle([0., 0., 0.], 25.)]), &far[..1]);
+    let c = 25. / 2f64.sqrt();
+    for sign in [1., -1.] {
+        let at = [sign * c, sign * c, 0.];
+        let hit = ask(&s, at, &[Mode::Int], 12., None).unwrap();
+        assert!(close(hit.point, at, 1e-9), "{hit:?}");
+        assert_eq!((hit.object, hit.on_guide), (1, false), "the circle's place");
+        assert_eq!(hit.other, Some(1), "the guide, after the one target");
+    }
+}
+
+#[test]
+fn guides_that_pass_each_other_or_run_side_by_side_do_not_cross() {
+    for other in [
+        ([0., 0., 1.], [0., 1., 1.]),
+        ([0., 1., 0.], [1., 1., 0.]),
+        ([0., 0., 0.], [1., 0., 0.]),
+    ] {
+        let s = with_guides(Snapper::new(), &[([0., 0., 0.], [1., 0., 0.]), other]);
+        assert!(ask(&s, [0., 0., 0.], &[Mode::Int], 12., None).is_none());
+    }
+    // A line that stops short of the guide does not meet it either.
+    let s = snapper(vec![line([0., 1., 0.], [0., 5., 0.])]);
+    let s = with_guides(s, &[([0., 0., 0.], [1., 0., 0.])]);
+    assert!(ask(&s, [0., 0.5, 0.], &[Mode::Int], 12., None).is_none());
+}
+
+/// A line drawn along a guide, and a polyline that leaves it: their ends on the guide are
+/// no crossings. A circle that only touches the guide still meets it.
+#[test]
+fn a_curve_along_a_guide_does_not_cross_it() {
+    let guide = [([0., 0., 0.], [1., 0., 0.])];
+    let s = with_guides(
+        snapper(vec![
+            line([-8., 0., 0.], [-3., 0., 0.]),
+            poly(&[[2., 0., 0.], [6., 0., 0.], [9., 4., 0.], [12., -4., 0.]]),
+            circle([30., 5., 0.], 5.),
+        ]),
+        &guide,
+    );
+    for x in [-8., -3., 2., 6.] {
+        assert!(
+            ask(&s, [x, 0., 0.], &[Mode::Int], 9., None).is_none(),
+            "{x}"
+        );
+    }
+    for x in [10.5, 30.] {
+        let hit = ask(&s, [x, 0., 0.], &[Mode::Int], 9., None).unwrap();
+        assert!(close(hit.point, [x, 0., 0.], 1e-3), "{hit:?}");
+    }
+}
+
+#[test]
+fn a_guide_needs_two_places() {
+    assert!(Guide::through([1., 2., 3.], [1., 2., 3.]).is_none());
+    assert!(Guide::through([1., 2., 3.], [f64::NAN, 2., 3.]).is_none());
+}
+
+#[test]
+fn the_drawn_part_of_a_guide_ends_at_the_pane() {
+    let v = perspective();
+    let (x1, y1) = (v.x0 + v.width, v.y0 + v.height);
+    let edge = |p: [f64; 2]| {
+        [p[0] - v.x0, x1 - p[0], p[1] - v.y0, y1 - p[1]]
+            .iter()
+            .fold(f64::INFINITY, |m, d| m.min(d.abs()))
+    };
+    // Across the picture: both ends on the pane's sides.
+    let g = Guide::through([0., 0., 5.], [1., 0., 5.5]).unwrap();
+    let [a, b] = g.visible(&v).unwrap();
+    assert!(edge(a) < 1e-6 && edge(b) < 1e-6, "{a:?} {b:?}");
+    // Away from the eye: one end at the vanishing point, the middle of the picture here.
+    let g = Guide::through([1., 0., 3.], [1., 1., 3.]).unwrap();
+    let [a, b] = g.visible(&v).unwrap();
+    let middle = [v.x0 + v.width / 2., v.y0 + v.height / 2.];
+    assert!((b[0] - middle[0]).hypot(b[1] - middle[1]) < 1e-6, "{b:?}");
+    assert!(edge(a) < 1e-6, "{a:?}");
+    // Behind the eye, and beside the picture.
+    for (a, b) in [
+        ([0., -30., 0.], [1., -30., 0.]),
+        ([0., 0., 500.], [1., 0., 500.]),
+    ] {
+        assert!(Guide::through(a, b).unwrap().visible(&v).is_none());
+    }
+}
+
+/// The pane shows 50 units to each side: this guide passes its corner.
+#[test]
+fn a_guide_past_the_corner_is_not_drawn() {
+    let past = Guide::through([0., 101., 0.], [101., 0., 0.]).unwrap();
+    assert!(past.visible(&top()).is_none());
+    let inside = Guide::through([0., 99., 0.], [99., 0., 0.]).unwrap();
+    assert!(inside.visible(&top()).is_some());
+}
+
+#[test]
+fn changed_guides_are_searched_again() {
+    let mut s = with_guides(
+        snapper(vec![line([0., -5., 0.], [0., 5., 0.])]),
+        &[([0., 1., 0.], [1., 1., 0.])],
+    );
+    assert!(ask(&s, [0., 1., 0.], &[Mode::Int], 5., None).is_some());
+    s.set_guides(&[Guide::through([0., 3., 0.], [1., 3., 0.]).unwrap()]);
+    assert!(ask(&s, [0., 1., 0.], &[Mode::Int], 5., None).is_none());
+    assert!(ask(&s, [0., 3., 0.], &[Mode::Int], 5., None).is_some());
+    s.set_guides(&[]);
+    assert!(ask(&s, [0., 3., 0.], &[Mode::Int, Mode::Near], 5., None).is_some_and(|h| !h.on_guide));
+}

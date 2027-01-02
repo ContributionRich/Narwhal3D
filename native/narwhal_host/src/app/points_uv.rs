@@ -4,6 +4,10 @@
 //! Undo step. It is the way back from `EvaluateUVPt` and uses the same surface: the
 //! untrimmed NURBS surface of the face, in its own parameters.
 //!
+//! An exact (OCCT) surface of one face is evaluated on that exact face
+//! (`crate::exact::face_point`) over the face's own parameter box; an exact polysurface's
+//! faces are not implemented yet.
+//!
 //! OURS: a polysurface asks for a place on the face when the pick did not give one; Enter at
 //! the u prompt ends the run and adds the points, Esc adds nothing; the wording.
 use super::*;
@@ -18,11 +22,19 @@ pub(super) struct Session {
     create: bool,
     normalized: bool,
     /// The surface and its domains in u and v.
-    face: Option<(SurfaceRecord, [[f64; 2]; 2])>,
+    face: Option<(Surf, [[f64; 2]; 2])>,
     u: Option<f64>,
     /// How many points were evaluated, and the ones to add.
     count: usize,
     made: Vec<P3>,
+}
+
+/// What the parameters are evaluated on.
+pub(super) enum Surf {
+    /// The untrimmed NURBS surface of a document face.
+    Nurbs(SurfaceRecord),
+    /// Face `1` (0-based) of the exact shape `0`.
+    Exact(std::sync::Arc<[u8]>, usize),
 }
 
 impl Default for Session {
@@ -143,6 +155,9 @@ impl App {
         let [id] = *ids else {
             return self.curve_tool_say(format!("{NAME}: select one surface"), false);
         };
+        if matches!(self.geometry_of(id), Some(Geometry::Solid(_))) {
+            return self.points_uv_exact(id);
+        }
         let faces = match self.points_uv_faces(id) {
             Ok(f) => f,
             Err(e) => {
@@ -167,7 +182,39 @@ impl App {
             return self.curve_tool_say(format!("{NAME}: that surface has invalid data"), false);
         };
         let s = &mut self.crv_tool.as_mut().expect("running").points_uv;
-        s.face = Some((record, domains));
+        s.face = Some((Surf::Nurbs(record), domains));
+        self.ask_curve_tool();
+        quiet()
+    }
+
+    /// An exact (OCCT) object: its one face, evaluated exactly.
+    fn points_uv_exact(&mut self, id: hd::Id) -> Changed {
+        let name = self.label_of(id);
+        let faces = self
+            .exact_shape(id)
+            .and_then(|b| crate::exact::face_domains(&b).map(|d| (b, d)));
+        let (bytes, domains) = match faces {
+            Ok((b, d)) if d.len() == 1 => (b, d[0]),
+            Ok((_, d)) if d.is_empty() => {
+                let e = format!("{NAME}: '{name}' has no surface");
+                return self.curve_tool_say(e, false);
+            }
+            Ok(_) => {
+                let e = format!(
+                    "{NAME}: '{name}' is an exact polysurface; its faces are not implemented yet"
+                );
+                return self.curve_tool_say(e, false);
+            }
+            Err(e) => return self.curve_tool_say(format!("{NAME}: '{name}': {e}"), false),
+        };
+        if domains.iter().flatten().any(|t| !t.is_finite()) {
+            let e = format!("{NAME}: '{name}' has an unbounded parameter domain");
+            return self.curve_tool_say(e, false);
+        }
+        self.scene.selected.clear();
+        let r = self.crv_tool.as_mut().expect("running");
+        r.first = Some(id);
+        r.points_uv.face = Some((Surf::Exact(bytes, 0), domains));
         self.ask_curve_tool();
         quiet()
     }
@@ -258,7 +305,11 @@ impl App {
             self.ask_curve_tool();
             return quiet();
         };
-        let Some(p) = point_from_uv(record, u, value) else {
+        let p = match record {
+            Surf::Nurbs(record) => point_from_uv(record, u, value),
+            Surf::Exact(bytes, face) => crate::exact::face_point(bytes, *face, u, value).ok(),
+        };
+        let Some(p) = p else {
             return self.curve_tool_say(format!("{NAME}: the surface has no point there"), false);
         };
         s.count += 1;
@@ -567,5 +618,58 @@ mod tests {
             assert!(a.prompt().starts_with("Select surface or polysurface"));
             a.key(crate::app::Key::Esc, 0, "");
         }
+    }
+}
+
+#[cfg(all(test, feature = "exact"))]
+mod exact_tests {
+    use crate::app::tests::{app, typed};
+    use crate::document::Geometry;
+    use crate::tess::P3;
+
+    fn points(a: &crate::app::App) -> Vec<P3> {
+        (a.scene.doc.objects.iter())
+            .filter_map(|o| match &o.geometry {
+                Geometry::Point(p) => Some(*p),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// B56: an exact surface (SrfControlPtGrid in the exact build is an OCCT face) is
+    /// evaluated on that exact face: the corners, and the middle of a curved biquadratic
+    /// at z = 4 B1(1/2)^2 = 1.
+    #[test]
+    fn points_uv_of_an_exact_surface() {
+        let mut a = app();
+        typed(
+            &mut a,
+            "SrfControlPtGrid\n2\n2\n0,0,0\n10,0,0\n0,10,0\n10,10,0\n",
+        );
+        assert!(matches!(
+            a.scene.doc.objects[0].geometry,
+            Geometry::Solid(_)
+        ));
+        a.scene.selected = vec![0];
+        typed(&mut a, "PointsFromUV\nNormalized=Yes\n0.5\n0.5\n0\n0\n\n");
+        let p = points(&a);
+        let said = a.hud.cmd.transcript().join("\n");
+        assert_eq!(p.len(), 2, "{said}");
+        let want = [[5.0, 5.0, 0.0], [0.0, 0.0, 0.0]];
+        for (p, q) in p.iter().zip(want) {
+            assert!((0..3).all(|c| (p[c] - q[c]).abs() < 1e-9), "{p:?} {q:?}");
+        }
+        let mut a = app();
+        let grid = "0,0,0\n5,0,0\n10,0,0\n0,5,0\n5,5,4\n10,5,0\n0,10,0\n5,10,0\n10,10,0\n";
+        typed(&mut a, &format!("SrfControlPtGrid\n3\n3\n{grid}"));
+        a.scene.selected = vec![0];
+        typed(&mut a, "PointsFromUV\nNormalized=Yes\n0.5\n0.5\n\n");
+        let p = points(&a);
+        assert_eq!(p.len(), 1, "{}", a.hud.cmd.transcript().join("\n"));
+        assert!(
+            (p[0][0] - 5.0).abs() < 1e-9 && (p[0][1] - 5.0).abs() < 1e-9,
+            "{p:?}"
+        );
+        assert!((p[0][2] - 1.0).abs() < 1e-9, "on the exact surface: {p:?}");
     }
 }

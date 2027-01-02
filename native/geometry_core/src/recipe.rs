@@ -56,6 +56,7 @@ pub const NATIVE_KINDS: &[&str] = &[
     "sphere",
     "split_isocurve_piece",
     "split_piece",
+    "subd_to_nurbs",
     "sweep1",
     "sweep1_closed_approx",
     "sweep1_freeform_approx",
@@ -410,6 +411,17 @@ pub(crate) const RECIPE_SCHEMAS: &[(&str, &[KeySpec])] = &[
             req("curves", List),
             req("signature", DictOrAll),
             opt("shrink", BoolOrNull),
+        ],
+    ),
+    (
+        "subd_to_nurbs",
+        &[
+            req("version", Integer),
+            req("cage", Str),
+            req("packed", Flag),
+            req("ev_process", Str),
+            req("tolerance", Number),
+            req("max_levels", Integer),
         ],
     ),
     (
@@ -1075,6 +1087,7 @@ pub(crate) fn eval(replay: &Replay, value: &Value, depth: usize) -> Result<(), R
             recipe,
             &mut |operand| eval(replay, operand, depth + 1),
         )? => {}
+        other if crate::subd_nurbs::eval_subd_kind(replay, other, recipe)? => {}
         other if crate::recipe_bevels::eval_bevel_kind(
             replay,
             other,

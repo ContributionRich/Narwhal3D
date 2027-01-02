@@ -800,6 +800,31 @@ fn cases() -> Vec<Case> {
         None,
         Some(a * b + b * c),
     );
+    // A smooth SubD cube cage: six bicubic limit patches joined airtight (SubD S7). The
+    // limit surface has no closed form, so volume and area are only compared across the
+    // round trip.
+    let corners: Vec<[f64; 3]> = (0..8)
+        .map(|i: u32| [i & 1, (i >> 1) & 1, (i >> 2) & 1].map(|k| b * f64::from(k)))
+        .collect();
+    let sides = [
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+    ];
+    let cage = narwhal_subd_core::Cage::from_faces(&corners, &sides).expect("cube cage");
+    let record = base64::engine::general_purpose::STANDARD.encode(cage.encode().unwrap());
+    add(
+        "subd_to_nurbs",
+        json!({"kind": "subd_to_nurbs", "version": 1, "cage": record, "packed": false,
+            "ev_process": "LocalG1", "tolerance": 0.001, "max_levels": 5}),
+        json!({"BSPLINE": 6}),
+        true,
+        None,
+        None,
+    );
     out
 }
 

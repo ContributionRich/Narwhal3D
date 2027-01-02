@@ -20,6 +20,11 @@ use narwhal_command_core::protocol::StepKind;
 use narwhal_host_document as hd;
 
 pub(super) const NAMES: &[&str] = &[
+    // MeshPatch (#1903), MoveUntrimmedFace (#1872), MoveUntrimmedEdge (#1871): `mesh_patch`,
+    // `move_untrimmed` (their steps run there, `feat39_*`).
+    "MeshPatch",
+    "MoveUntrimmedFace",
+    "MoveUntrimmedEdge",
     "ApplyCrv",
     "FitCurveToSurface",
     "ArraySrf",
@@ -62,6 +67,15 @@ pub(super) fn takes_objects(name: &str) -> bool {
         name,
         "ArraySrf" | "Bounce" | "ApplyCrv" | "FitCurveToSurface" | "DisableClippingPlane" | "Splop"
     ) || name == super::cliplight::CLIP_OBJECTS
+        || name == super::mesh_patch::CMD
+}
+
+/// MeshPatch, MoveUntrimmedFace and MoveUntrimmedEdge: their steps run in their modules.
+fn feat39(name: &str) -> bool {
+    matches!(
+        name,
+        super::mesh_patch::CMD | super::move_untrimmed::FACE | super::move_untrimmed::EDGE
+    )
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -103,6 +117,9 @@ pub(super) enum Ask {
 #[derive(Clone, Debug)]
 pub(super) struct State {
     pub ask: Ask,
+    /// MeshPatch: the hole curves picked; MoveUntrimmed*: the solid and its part (1-based).
+    pub(super) patch_holes: Vec<String>,
+    pub(super) untrimmed: Option<(String, u32)>,
     base: P3,
     up: Option<P3>,
     pub(super) surface: Option<String>,
@@ -124,6 +141,8 @@ pub(super) struct State {
     /// ClippingPlane AroundCurve: the curve, then the tangent at the picked centre.
     pub(super) clip_curve: Option<crate::document::NurbsCurve>,
     pub(super) clip_tangent: P3,
+    /// RectangularLight: its `Target` (`cliplight`).
+    pub(super) light_target: Option<P3>,
     /// ContinueInterpCrv EndTangent: the direction's picked start (None: not asked).
     end_tan: Option<Vec<P3>>,
     /// SphereTangentToThreeSurfaces: the surfaces picked so far, each with its pick.
@@ -142,6 +161,8 @@ impl Default for State {
     fn default() -> Self {
         Self {
             ask: Ask::Base,
+            patch_holes: Vec::new(),
+            untrimmed: None,
             base: [0.0; 3],
             up: None,
             surface: None,
@@ -159,6 +180,7 @@ impl Default for State {
             near: None,
             clip_curve: None,
             clip_tangent: [0.0; 3],
+            light_target: None,
             end_tan: None,
             sphere_picks: Vec::new(),
             sphere_pending: None,
@@ -181,6 +203,9 @@ enum Close {
 /// Sticky options between runs.
 #[derive(Clone, Debug)]
 pub(super) struct Sticky {
+    /// MeshPatch AngleTolerance; MoveUntrimmed* Copy.
+    pub(super) mesh_patch: super::mesh_patch::Sticky,
+    pub(super) untrimmed: super::move_untrimmed::Sticky,
     /// ClippingPlane Viewports=; SetSpotlightToView NewSpotlight (`cliplight`).
     pub(super) clip_views: super::cliplight::Views,
     /// ClippingPlane 3Point, EdgeMidpoint, Vertical or Center (one run).
@@ -230,6 +255,8 @@ impl Default for Sticky {
     fn default() -> Self {
         // OURS: the first values offered.
         Self {
+            mesh_patch: Default::default(),
+            untrimmed: Default::default(),
             count_u: 3,
             count_v: 3,
             // OURS: Mode=UV and no Preview step at first.
@@ -290,6 +317,9 @@ fn py_g(v: f64) -> String {
 
 /// The first step after the objects (`takes_objects`) or at the start (the others).
 pub(super) fn first_ask(name: &str) -> Ask {
+    if name == super::move_untrimmed::FACE || name == super::move_untrimmed::EDGE {
+        return super::move_untrimmed::first_ask(name);
+    }
     if super::cliplight::STEPPED.contains(&name) {
         return super::cliplight::first_ask(name);
     }
@@ -305,6 +335,7 @@ pub(super) fn first_ask(name: &str) -> Ask {
 
 pub(super) fn objects_prompt(name: &str, s: &Sticky) -> String {
     match name {
+        super::mesh_patch::CMD => super::mesh_patch::objects_prompt(&s.mesh_patch),
         "DisableClippingPlane" => super::cliplight::objects_prompt(),
         "Splop" => super::splop::objects_prompt(),
         n if n == super::cliplight::CLIP_OBJECTS => {
@@ -324,6 +355,12 @@ pub(super) fn objects_prompt(name: &str, s: &Sticky) -> String {
 }
 
 pub(super) fn prompt(name: &str, st: &State, s: &Sticky) -> String {
+    if name == super::mesh_patch::CMD {
+        return super::mesh_patch::prompt(st, &s.mesh_patch);
+    }
+    if feat39(name) {
+        return super::move_untrimmed::prompt(name, st, &s.untrimmed);
+    }
     if super::cliplight::STEPPED.contains(&name) {
         return super::cliplight::prompt(name, st, s);
     }
@@ -510,6 +547,12 @@ fn split_option(word: &str) -> (&str, Option<&str>) {
 
 /// An option word of `name`'s current step: `Ok(true)` handled, `Ok(false)` not an option.
 pub(super) fn option(name: &str, ask: &Ask, word: &str, s: &mut Sticky) -> Result<bool, String> {
+    if name == super::mesh_patch::CMD {
+        return super::mesh_patch::option(word, &mut s.mesh_patch);
+    }
+    if feat39(name) {
+        return super::move_untrimmed::option(name, word, &mut s.untrimmed);
+    }
     if super::cliplight::STEPPED.contains(&name) {
         return super::cliplight::option(name, ask, word, s);
     }
@@ -720,6 +763,9 @@ impl App {
         if own_steps(name) {
             return self.feat_step_input(name, ask, word);
         }
+        if feat39(name) {
+            return self.feat39_input(name, word);
+        }
         match ask {
             Ask::Up if word.is_empty() => {
                 self.step_state().expect("running").1.ask = Ask::Surface;
@@ -885,6 +931,9 @@ impl App {
             .filter(|n| own_steps(n))
         {
             return self.feat_step_click(name, ask, x, y);
+        }
+        if let Some(name) = (self.shapec.as_ref().map(|r| r.name)).filter(|n| feat39(n)) {
+            return self.feat39_click(name, x, y);
         }
         match ask {
             Ask::Surface
@@ -1311,6 +1360,35 @@ impl App {
         }
     }
 
+    /// Typed text at a MeshPatch or MoveUntrimmed* step (options are taken before).
+    fn feat39_input(&mut self, name: &'static str, word: &str) -> Changed {
+        if name != super::mesh_patch::CMD {
+            if word.is_empty() {
+                return self.shapec_end(format!("{name} cancelled"), false);
+            }
+            return self.untrimmed_typed(name, word);
+        }
+        if word.is_empty() {
+            return self.mesh_patch_finish();
+        }
+        let id = word.split_whitespace().next().unwrap_or(word);
+        if !self.scene.doc.objects.iter().any(|o| o.id_string() == id) {
+            return self.step_say(format!("{name}: pick a closed curve, or type its name"));
+        }
+        self.mesh_patch_hole(id.to_string())
+    }
+
+    fn feat39_click(&mut self, name: &'static str, x: f64, y: f64) -> Changed {
+        if name != super::mesh_patch::CMD {
+            return self.untrimmed_click(name, x, y);
+        }
+        let Some(k) = self.pick_object(x, y) else {
+            return Changed::default();
+        };
+        let id = self.scene.doc.objects[k as usize].id_string();
+        self.mesh_patch_hole(id)
+    }
+
     pub(super) fn step_finish(&mut self, made: Result<String, String>) -> Changed {
         match made {
             Ok(msg) => {
@@ -1471,9 +1549,25 @@ impl App {
         const CMD: &str = "Bounce";
         let r = self.shapec.as_ref().ok_or("not running")?;
         let (names, start) = (r.picked.clone(), r.step.start);
+        // Document NURBS faces, and the exact (OCCT) shapes, hit on their exact faces.
         let mut faces = Vec::new();
+        let mut shapes = Vec::new();
         for n in &names {
-            faces.extend(self.step_faces(CMD, n)?);
+            let exact = self
+                .scene
+                .doc
+                .objects
+                .iter()
+                .find(|o| o.id_string() == *n)
+                .filter(|o| matches!(o.geometry, Geometry::Solid(_)))
+                .map(|o| hd::Id(o.id));
+            match exact {
+                Some(id) => shapes.push(
+                    self.exact_shape(id)
+                        .map_err(|e| format!("{CMD}: '{}': {e}", self.label_of(id)))?,
+                ),
+                None => faces.extend(self.step_faces(CMD, n)?),
+            }
         }
         let s = self.shapec_sticky.step.clone();
         let d = [
@@ -1482,8 +1576,36 @@ impl App {
             toward[2] - start[2],
         ];
         let refs: Vec<&Face> = faces.iter().collect();
-        let path = sg::bounce_path(&refs, start, d, s.reflections, s.arrow)
-            .ok_or(format!("{CMD}: the ray hits no selected surface"))?;
+        let path = if shapes.is_empty() {
+            sg::bounce_path(&refs, start, d, s.reflections, s.arrow)
+        } else {
+            let size = refs
+                .iter()
+                .flat_map(|f| f.surface.cvs.chunks_exact(4))
+                .map(|h| sg::len([h[0] / h[3], h[1] / h[3], h[2] / h[3]]))
+                .fold(sg::len(start), f64::max)
+                .max(1.0);
+            let mut failed = None;
+            let path =
+                sg::bounce_path_with(start, d, s.reflections, s.arrow, 1e-9 * size, |o, d, t| {
+                    let on_faces = refs.iter().filter_map(|f| sg::ray_hit(f, o, d, t));
+                    let on_shapes = shapes.iter().filter_map(|b| {
+                        match crate::exact::ray_hits(b, &[(o, d)], t) {
+                            Ok(h) => h[0].map(|(t, point, normal)| sg::Hit { t, point, normal }),
+                            Err(e) => {
+                                failed = Some(e);
+                                None
+                            }
+                        }
+                    });
+                    on_faces.chain(on_shapes).min_by(|a, b| a.t.total_cmp(&b.t))
+                });
+            if let Some(e) = failed {
+                return Err(format!("{CMD}: {e}"));
+            }
+            path
+        }
+        .ok_or(format!("{CMD}: the ray hits no selected surface"))?;
         let hits = path.len() - 1 - usize::from(s.arrow > 0.0);
         let line = Geometry::Curve(crate::geom::polyline(&path));
         let made = self.publish_curves("Polyline", vec![line], vec![None], &[])?;
@@ -1997,6 +2119,70 @@ mod tests {
             "Bounce: the ray hits no selected surface; nothing changed"
         ));
         assert_eq!(a.scene.doc.objects.len(), 2);
+    }
+
+    /// B56: typing InfinitePlane (or IP) at the selection prompt is answered by name.
+    #[test]
+    fn bounce_infinite_plane_at_the_selection_prompt_says_so() {
+        let mut a = app();
+        typed(&mut a, "Bounce\nIP\n");
+        assert!(
+            said(&a, "Bounce: InfinitePlane is not implemented yet"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert!(a.shapec.is_some(), "still selecting");
+    }
+
+    /// B56: exact (OCCT) reflectors. Two SrfControlPtGrid planes at z = 0 and z = 4 give the
+    /// same path as the document NURBS planes above; one plane reflects the ray once.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn bounce_reflects_off_exact_surfaces() {
+        let mut a = app();
+        typed(
+            &mut a,
+            "SrfControlPtGrid\n2\n2\n-50,0,0\n50,0,0\n-50,10,0\n50,10,0\n",
+        );
+        typed(
+            &mut a,
+            "SrfControlPtGrid\n2\n2\n-50,0,4\n50,0,4\n-50,10,4\n50,10,4\n",
+        );
+        assert!(matches!(
+            a.scene.doc.objects[1].geometry,
+            Geometry::Solid(_)
+        ));
+        a.scene.selected = vec![0, 1];
+        typed(&mut a, "Bounce\nReflections=2\n1,5,2\n2,5,1\n");
+        assert!(
+            said(&a, "with 2 reflections"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let Geometry::Curve(c) = &a.scene.doc.objects.last().unwrap().geometry else {
+            panic!("a polyline");
+        };
+        let p = cvs(c);
+        assert_eq!(p.len(), 3, "{p:?}");
+        for (p, q) in p
+            .iter()
+            .zip([[1.0, 5.0, 2.0], [3.0, 5.0, 0.0], [7.0, 5.0, 4.0]])
+        {
+            assert!(close(*p, q), "{p:?}");
+        }
+        a.scene.selected = vec![0];
+        typed(&mut a, "Bounce\nReflections=10\n5,5,5\n6,5,0\n");
+        assert!(
+            said(&a, "with 1 reflection"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let Geometry::Curve(c) = &a.scene.doc.objects.last().unwrap().geometry else {
+            panic!("a polyline");
+        };
+        let p = cvs(c);
+        assert_eq!(p.len(), 2, "{p:?}");
+        assert!(close(p[1], [6.0, 5.0, 0.0]), "{p:?}");
     }
 
     /// ContinueInterpCrv (#1899): an InterpCrv through (0,0) (1,1) (2,0) (2.5,-0.5) continued

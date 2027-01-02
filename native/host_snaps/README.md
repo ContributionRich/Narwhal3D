@@ -24,6 +24,10 @@ at a solved parameter. No display polyline or tessellation is read.
 | Point | point / point cloud | the points |
 | Vertex | mesh vertices | "Snap to a mesh or SubD vertex" |
 
+Construction guides (`Guide`, `Snapper::set_guides`) are endless straight lines beside the
+targets. They offer Near (solved exactly on the projected line) and Int (with each other and
+with curves, on the curve), nothing else. A curve that runs along a guide has no Int with it.
+
 Choice (MEASURED from `osnap.best_on_screen` / `_choose`): pixel distance (radius
 inclusive), Near only as fallback, ties by distance rounded to 1e-9 then mode order
 Cen End Int Knot Mid Near Perp Point Quad Tan Vertex, then generation order (per

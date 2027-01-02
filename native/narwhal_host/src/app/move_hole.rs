@@ -16,8 +16,9 @@
 //! perpendicular to the hole axis (it stays in the face plane of a straight hole); a
 //! MoveHole that changes the volume or face count (the hole would leave the face, notch
 //! an edge or meet another feature) is refused and nothing changes; a CopyHole that cuts
-//! nothing is refused; CopyHole's copies are committed together at Enter; its
-//! FromLastPoint / UseLastDistance / UseLastDirection options are not implemented yet.
+//! nothing is refused; CopyHole's copies are committed together at Enter. The reference
+//! help's FromLastPoint / UseLastDistance / UseLastDirection are not implemented yet, so
+//! the prompt does not offer them (typed, they are refused by name).
 //!
 //! MirrorHole and RotateHole (NEW, OURS): the picked holes (Enter ends the picking), then
 //! the mirror axis start and end, or the rotation centre and an angle (typed degrees, or
@@ -229,6 +230,29 @@ pub(super) fn tools(tree: &Value) -> Result<Vec<Tool>, String> {
     walk(tree, IDENTITY, &mut Vec::new(), &mut out)?;
     Ok(out)
 }
+
+/// How many tools a Boolean DIFFERENCE of the tree subtracts that are not round (a
+/// PlaceHole profile's extrusion, a box pocket...). Reference help: MoveHole, RotateHole
+/// and MirrorHole take any hole; these are not implemented yet and are refused by name.
+pub(super) fn shaped_tools(tree: &Value) -> usize {
+    if kind(tree) != "boolean" {
+        return 0;
+    }
+    let op = tree.get("op").and_then(Value::as_str).unwrap_or("");
+    let b = tree.get("b").map_or(0, |b| {
+        if op == "DIFFERENCE" {
+            usize::from(!matches!(kind(b), "cylinder" | "cone"))
+        } else {
+            shaped_tools(b)
+        }
+    });
+    b + tree.get("a").map_or(0, shaped_tools)
+}
+
+/// The refusal for a shaped (non-round) hole.
+pub(super) const SHAPED_HOLE: &str =
+    "a shaped (non-round) hole, such as a PlaceHole profile, cannot be moved, rotated or \
+     mirrored yet -- not implemented yet; nothing changed";
 
 /// The distance of `q` from the line through `o` along unit `d`.
 fn off_axis(q: P3, o: P3, d: P3) -> f64 {
@@ -605,14 +629,7 @@ pub(super) fn prompt(name: &str, s: &State) -> String {
         if s.holes.is_empty() {
             return format!("Select the hole to {verb} (click its edge or centre)");
         }
-        return format!(
-            "Select another hole, or the point to {verb} from{}",
-            if name == "CopyHole" {
-                " ( FromLastPoint  UseLastDistance  UseLastDirection )"
-            } else {
-                ""
-            }
-        );
+        return format!("Select another hole, or the point to {verb} from");
     }
     if name == "CopyHole" && !s.to.is_empty() {
         return "Point to copy to. Press Enter when done".into();
@@ -675,8 +692,13 @@ impl App {
             return self.shapec_reask_quiet();
         }
         if st.from.is_none() {
+            let mut shaped = 0;
             let found = self.hole_tree(solid).and_then(|(_, tree)| {
                 let ts = tools(&tree)?;
+                shaped = shaped_tools(&tree);
+                if ts.iter().all(|t| t.cone) && shaped > 0 {
+                    return Err(SHAPED_HOLE.into());
+                }
                 if ts.iter().all(|t| t.cone) {
                     return Err(
                         "has no hole cut by a recorded cylinder tool -- moving such \
@@ -700,6 +722,10 @@ impl App {
                     }
                 }
                 Ok(None) if !st.holes.is_empty() => st.from = Some(q),
+                Ok(None) if shaped > 0 => self
+                    .hud
+                    .cmd
+                    .message(format!("{name}: no round hole there; {SHAPED_HOLE}")),
                 Ok(None) => self
                     .hud
                     .cmd
@@ -1293,6 +1319,37 @@ mod app_tests {
         assert_eq!(summary(&a), before);
     }
 
+    /// Reference help: the hole commands take any hole. A shaped (non-round) hole -- here a
+    /// box pocket subtracted from a box -- is refused by name and nothing changes.
+    #[test]
+    fn shaped_holes_are_refused_by_name() {
+        let pocket = r#"{"kind":"boolean","op":"DIFFERENCE",
+            "a":{"kind":"box","dx":10,"dy":10,"dz":10},
+            "b":{"kind":"box","dx":2,"dy":4,"dz":12,
+                 "xform":[1,0,0,4, 0,1,0,3, 0,0,1,-1, 0,0,0,1]}}"#;
+        let tree: Value = serde_json::from_str(pocket).unwrap();
+        assert_eq!(shaped_tools(&tree), 1);
+        assert_eq!(tools(&tree).unwrap().len(), 0);
+        for cmd in ["MoveHole", "RotateHole", "MirrorHole"] {
+            let mut a = app();
+            a.ensure_authority().unwrap();
+            solid(&mut a, pocket);
+            a.scene.selected = vec![0];
+            let (before, n) = (summary(&a), undos(&a));
+            typed(&mut a, &format!("{cmd}\n5,5,10\n"));
+            assert!(
+                a.hud
+                    .cmd
+                    .transcript()
+                    .iter()
+                    .any(|l| l.contains("shaped (non-round) hole")),
+                "{cmd}: {:?}",
+                a.hud.cmd.transcript()
+            );
+            assert_eq!((summary(&a), undos(&a)), (before, n), "{cmd}");
+        }
+    }
+
     /// A mirror off the face is refused; an unknown option says not implemented yet.
     #[test]
     fn mirror_hole_refusals_change_nothing() {
@@ -1341,6 +1398,11 @@ mod app_tests {
         assert!(said(&a, "MoveHole: no recorded round hole there"));
         typed(&mut a, "FromLastPoint\n");
         assert!(said(&a, "MoveHole: FromLastPoint: not implemented yet"));
+        // CopyHole offers no option it does not implement.
+        let mut s = State::default();
+        s.holes.push(0);
+        let copy = prompt("CopyHole", &s);
+        assert_eq!(copy, "Select another hole, or the point to copy from");
         typed(&mut a, "\n");
         assert_eq!((summary(&a), undos(&a)), (before, n));
         let mut b = app();

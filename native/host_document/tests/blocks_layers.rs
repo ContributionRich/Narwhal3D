@@ -127,6 +127,80 @@ fn block_from_objects_and_insert_are_one_record_each() {
     assert_eq!(records(&undone).unwrap(), records(&src).unwrap());
 }
 
+/// CreateUniqueBlock / ReplaceBlock / BlockResetScale's document edits: a definition copied
+/// exactly under a new name, an instance repointed and re-placed keeping its id, and both
+/// saved and reopened.
+#[test]
+fn duplicate_block_and_set_instance_keep_ids_and_survive_save() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("bl-unique");
+    let mut doc = Document::open_3dm(&fixture(&s)).unwrap();
+    let mut tx = doc.begin("Block");
+    let (def, instance) = tx
+        .create_block("Pair", [1.0, 0.0, 0.0], &[oid(1), oid(3)])
+        .unwrap();
+    assert!(tx.commit());
+    let mut tx = doc.begin("CreateUniqueBlock");
+    assert!(tx.duplicate_block(def, "Pair").is_err(), "a taken name");
+    let copy = tx.duplicate_block(def, "Pair_1").unwrap();
+    tx.set_instance(instance, copy, &t(5.0, 0.0, 0.0)).unwrap();
+    assert!(tx.set_instance(oid(0x10), copy, &t(0.0, 0.0, 0.0)).is_err());
+    assert!(tx.commit());
+    assert_eq!(doc.undo_count(), 2);
+    let members = doc.block(copy).unwrap().members.clone();
+    assert_eq!(members.len(), 2);
+    assert!(!members.contains(&oid(1)) && !members.contains(&oid(3)));
+    for (m, src) in members.iter().zip([oid(1), oid(3)]) {
+        let (a, b) = (doc.object(*m).unwrap(), doc.object(src).unwrap());
+        assert_eq!(a.geometry.class, b.geometry.class);
+        assert_eq!(doc.display(*m).unwrap(), doc.display(src).unwrap());
+        assert_eq!(
+            a.master.as_ref().map(|m| &m.bintools),
+            b.master.as_ref().map(|m| &m.bintools)
+        );
+        assert_eq!(a.attributes.mode, MODE_BLOCK_MEMBER);
+    }
+    let i = doc
+        .object(instance)
+        .unwrap()
+        .geometry
+        .instance
+        .clone()
+        .unwrap();
+    assert_eq!((i.definition, i.xform), (copy, t(5.0, 0.0, 0.0)));
+    assert_eq!(
+        drawn_points(&doc, instance),
+        [[5.0, 0.0, 0.0], [7.0, 0.0, 0.0]]
+    );
+    let out = s.file("unique.3dm");
+    doc.save_3dm(&out).unwrap();
+    let again = Document::open_3dm(&out).unwrap();
+    assert_eq!(again.block(copy).unwrap().name, "Pair_1");
+    assert_eq!(
+        again
+            .object(instance)
+            .unwrap()
+            .geometry
+            .instance
+            .as_ref()
+            .unwrap()
+            .definition,
+        copy
+    );
+    doc.undo().unwrap();
+    assert!(doc.block(copy).is_none());
+    let i = doc
+        .object(instance)
+        .unwrap()
+        .geometry
+        .instance
+        .clone()
+        .unwrap();
+    assert_eq!((i.definition, i.xform), (def, t(1.0, 0.0, 0.0)));
+}
+
 fn doc_layer(tx: &narwhal_host_document::Transaction<'_>) -> Id {
     tx.document().layers()[0].id
 }

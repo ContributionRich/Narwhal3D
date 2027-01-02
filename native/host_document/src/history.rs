@@ -929,6 +929,7 @@ impl<'a> Transaction<'a> {
                 None => self.doc.transformed_object(id, &s)?,
             };
             self.replace_object(scaled)?;
+            self.object_moved(id, &s)?;
         }
         Ok(())
     }
@@ -1825,6 +1826,59 @@ impl<'a> Transaction<'a> {
     pub fn insert(&mut self, definition: Id, xform: &[f64; 16], layer: Id) -> Result<Id> {
         let object = self.doc.new_instance(definition, xform, layer)?;
         self.add_object(object)
+    }
+
+    /// Points block instance `id` at `definition` placed by row-major `xform`, keeping its
+    /// object id, place in document order and attributes (ReplaceBlock, CreateUniqueBlock,
+    /// BlockResetScale). No change records nothing.
+    pub fn set_instance(&mut self, id: Id, definition: Id, xform: &[f64; 16]) -> Result<()> {
+        let old = self
+            .doc
+            .object(id)
+            .ok_or_else(|| Error::new("no such object"))?;
+        if old.geometry.instance.is_none() {
+            return Err(Error::new("refused: the object is not a block instance"));
+        }
+        let attributes = old.attributes.clone();
+        let mut object = self.doc.new_instance(definition, xform, attributes.layer)?;
+        object.id = id;
+        object.attributes = attributes;
+        self.replace_object(object)
+    }
+
+    /// A copy of block definition `definition` named `name`: every member object copied
+    /// exactly (geometry, exact master, attributes) under a new id. Returns the new
+    /// definition's id (CreateUniqueBlock).
+    pub fn duplicate_block(&mut self, definition: Id, name: &str) -> Result<Id> {
+        let source = self
+            .doc
+            .block(definition)
+            .ok_or_else(|| Error::new("no such block definition"))?
+            .clone();
+        unique_names(
+            self.doc
+                .blocks
+                .iter()
+                .map(|b| b.name.as_str())
+                .chain([name]),
+            "block definition",
+        )?;
+        let mut members = Vec::with_capacity(source.members.len());
+        for m in &source.members {
+            let o = self.doc.duplicate_object(*m)?;
+            members.push(self.add_object(o)?);
+        }
+        let id = Id::new_random();
+        let block = crate::BlockDefinition {
+            id,
+            name: name.to_owned(),
+            members,
+        };
+        self.change_tables(|t| {
+            t.blocks.push(block);
+            Ok(())
+        })?;
+        Ok(id)
     }
 
     /// Import a STEP file: one object per top-level item, an exact OCCT master plus its

@@ -34,9 +34,15 @@ pub struct Grab {
 
 impl Gizmo {
     pub fn new(cam: &Camera, region: [u32; 2], scale: f64) -> Option<Self> {
+        Self::under_title(cam, region, scale, scale)
+    }
+
+    /// [`Self::new`] under a pane title drawn at scale `title` (View > Text Size makes
+    /// it larger than the gizmo).
+    pub fn under_title(cam: &Camera, region: [u32; 2], scale: f64, title: f64) -> Option<Self> {
         // The pane title is at the upper left; reserve a title-height strip at the
         // top right as ui_core's corner-button boundary (OURS host placement).
-        let b = core::box_for_region(cam.width, [0.0, cam.height - 20.0 * scale, 0.0, 0.0], scale)?;
+        let b = core::box_for_region(cam.width, [0.0, cam.height - 20.0 * title, 0.0, 0.0], scale)?;
         Some(Self {
             rotation: cam.rotation,
             box_: [
@@ -49,6 +55,27 @@ impl Gizmo {
             inside: false,
             scale,
         })
+    }
+
+    /// OURS (owner review): drops the gizmo below the pane's button row (window
+    /// y-down `row_bottom`) so its gap to that row equals its gap to the pane's
+    /// right edge, which stays as placed. Refused (unchanged) when it would no
+    /// longer fit in the pane.
+    pub fn below_row(&mut self, cam: &Camera, row_bottom: f64) {
+        let size = self.box_[2];
+        let right_gap = cam.x0 + cam.width - (self.box_[0] + size);
+        let top = row_bottom + right_gap;
+        if !(right_gap.is_finite() && top.is_finite()) || top + size > cam.y0 + cam.height {
+            return;
+        }
+        self.box_[1] = self.region[1] as f64 - top - size;
+    }
+
+    /// The gizmo's square box as window y-down `[x0, y0, x1, y1]`.
+    pub fn window_box(&self) -> [f64; 4] {
+        let [x, y, s] = self.box_;
+        let h = self.region[1] as f64;
+        [x, h - y - s, x + s, h - y]
     }
 
     fn rect(&self) -> Rect {

@@ -20,6 +20,9 @@ pub enum FindStep {
     Ask(FindText, Option<String>),
     /// Look for this text.
     Find(String),
+    /// `Replace=<text>`: every match is to be replaced by this text (`None`: `Replace=`
+    /// alone, find and select only again).
+    Replace(Option<String>),
 }
 
 fn word(c: char) -> bool {
@@ -28,9 +31,20 @@ fn word(c: char) -> bool {
 
 impl FindText {
     pub fn prompt(self) -> String {
+        self.prompt_replacing(None)
+    }
+
+    /// The prompt with the replacement text, if one is set (reference help: Replace /
+    /// Replace All; OURS: the dialog's Replace box is the `Replace=` option, and a find
+    /// with a replacement set replaces in every match, as Replace All does).
+    pub fn prompt_replacing(self, with: Option<&str>) -> String {
         let yes_no = |on| if on { "Yes" } else { "No" };
+        let replace = match with {
+            Some(w) => format!("  Replace={}", crate::text::repr(w)),
+            None => String::new(),
+        };
         format!(
-            "Text to find ( CaseSensitive={}  WholeWord={} ):",
+            "Text to find ( CaseSensitive={}  WholeWord={}{replace} ):",
             yes_no(self.case_sensitive),
             yes_no(self.whole_word)
         )
@@ -48,6 +62,17 @@ impl FindText {
             Some((n, v)) => (strip(n), Some(strip(v).to_ascii_lowercase())),
             None => (line, None),
         };
+        if name.eq_ignore_ascii_case("Replace") {
+            if let Some((_, with)) = line.split_once('=') {
+                let with = strip(with);
+                let with = if with.len() >= 2 && with.starts_with('"') && with.ends_with('"') {
+                    &with[1..with.len() - 1]
+                } else {
+                    with
+                };
+                return FindStep::Replace((!with.is_empty()).then(|| with.to_string()));
+            }
+        }
         let mut next = self;
         let option = if name.eq_ignore_ascii_case("CaseSensitive") {
             &mut next.case_sensitive
@@ -68,23 +93,61 @@ impl FindText {
     /// Whether `text` holds `wanted`. A whole word has no letter, digit or underscore
     /// directly before or after it.
     pub fn matches(self, text: &str, wanted: &str) -> bool {
+        !self.spans(text, wanted).is_empty()
+    }
+
+    /// `text` with every match of `wanted` replaced by `with`, or `None` without a match.
+    /// Matches do not overlap and are taken from the start.
+    pub fn replace_all(self, text: &str, wanted: &str, with: &str) -> Option<String> {
+        let spans = self.spans(text, wanted);
+        if spans.is_empty() {
+            return None;
+        }
+        let chars: Vec<char> = text.chars().collect();
+        let mut out = String::new();
+        let mut at = 0;
+        for (start, len) in spans {
+            out.extend(&chars[at..start]);
+            out.push_str(with);
+            at = start + len;
+        }
+        out.extend(&chars[at..]);
+        Some(out)
+    }
+
+    /// Where `wanted` is in `text`: non-overlapping (start, length) in chars.
+    fn spans(self, text: &str, wanted: &str) -> Vec<(usize, usize)> {
+        // One char for one char, so a span in the folded text is a span in `text`.
         let read = |s: &str| -> Vec<char> {
             if self.case_sensitive {
                 s.chars().collect()
             } else {
-                s.chars().flat_map(char::to_lowercase).collect()
+                s.chars()
+                    .map(|c| c.to_lowercase().next().unwrap_or(c))
+                    .collect()
             }
         };
         let (text, wanted) = (read(text), read(wanted));
         let (Some(&first), Some(&last)) = (wanted.first(), wanted.last()) else {
-            return false;
+            return Vec::new();
         };
-        text.windows(wanted.len()).enumerate().any(|(at, part)| {
+        let n = wanted.len();
+        let joined = |edge: char, next: Option<char>| word(edge) && next.is_some_and(word);
+        let mut spans = Vec::new();
+        let mut at = 0;
+        while at + n <= text.len() {
             let before = at.checked_sub(1).map(|i| text[i]);
-            let after = text.get(at + wanted.len()).copied();
-            let joined = |edge: char, next: Option<char>| word(edge) && next.is_some_and(word);
-            part == wanted && !(self.whole_word && (joined(first, before) || joined(last, after)))
-        })
+            let after = text.get(at + n).copied();
+            if text[at..at + n] == wanted[..]
+                && !(self.whole_word && (joined(first, before) || joined(last, after)))
+            {
+                spans.push((at, n));
+                at += n;
+            } else {
+                at += 1;
+            }
+        }
+        spans
     }
 
     /// The report line for `count` matching objects.
@@ -171,5 +234,47 @@ mod tests {
             FindStep::Find("WholeWord".into())
         );
         assert_eq!(ANY.step("\" a \""), FindStep::Find(" a ".into()));
+    }
+
+    #[test]
+    fn replace_sets_the_replacement_and_replaces_every_match() {
+        assert_eq!(
+            ANY.step("Replace=door"),
+            FindStep::Replace(Some("door".into()))
+        );
+        assert_eq!(
+            ANY.step("replace = \"a door\""),
+            FindStep::Replace(Some("a door".into()))
+        );
+        assert_eq!(ANY.step("Replace="), FindStep::Replace(None));
+        assert_eq!(ANY.step("Replace"), FindStep::Find("Replace".into()));
+        assert_eq!(
+            ANY.prompt_replacing(Some("door")),
+            "Text to find ( CaseSensitive=No  WholeWord=No  Replace='door' ):"
+        );
+        assert_eq!(
+            ANY.replace_all("wall A", "wall", "door").as_deref(),
+            Some("door A")
+        );
+        assert_eq!(
+            ANY.replace_all("Wall, wall; drywall", "WALL", "x")
+                .as_deref(),
+            Some("x, x; dryx")
+        );
+        assert_eq!(
+            WORD.replace_all("Wall, wall; drywall", "wall", "x")
+                .as_deref(),
+            Some("x, x; drywall")
+        );
+        assert_eq!(
+            CASE.replace_all("Wall, wall", "wall", "x").as_deref(),
+            Some("Wall, x")
+        );
+        assert_eq!(ANY.replace_all("aaa", "aa", "b").as_deref(), Some("ba"));
+        assert_eq!(
+            ANY.replace_all("STÜTZE 1", "stütze", "S").as_deref(),
+            Some("S 1")
+        );
+        assert_eq!(ANY.replace_all("north", "wall", "x"), None);
     }
 }

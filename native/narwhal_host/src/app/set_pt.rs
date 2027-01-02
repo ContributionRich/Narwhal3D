@@ -96,6 +96,9 @@ impl App {
     /// Starts with the selected control points, else with the selected objects, else asks
     /// for objects.
     pub(super) fn set_pt_begin(&mut self, mut r: Running, ids: Vec<hd::Id>) -> Changed {
+        if let Some(e) = self.edit_point_picked() {
+            return self.curve_tool_end(format!("SetPt: {e}"), false);
+        }
         r.set = ids;
         if !self.sel_points.is_empty() {
             r.set_pt.picked = self.sel_points.clone();
@@ -261,6 +264,11 @@ impl App {
         let names: Vec<String> = new.iter().map(&mut name).collect();
         let a = self.history.authority.as_mut().ok_or("no document")?;
         let said = |e: hd::Error| e.message().to_string();
+        let whole = |(id, n): &(hd::Id, New)| match n {
+            New::Moved(by) if !copy => Some((*id, crate::geom::translation(*by))),
+            _ => None,
+        };
+        let moved: Vec<_> = new.iter().filter_map(whole).collect();
         let mut made = Vec::new();
         for ((id, n), name) in new.into_iter().zip(names) {
             let mut o = match n {
@@ -292,7 +300,8 @@ impl App {
                 } else {
                     t.replace_object(o)
                 }
-            })
+            })?;
+            moved.iter().try_for_each(|(id, m)| t.object_moved(*id, m))
         })?;
         // The caller rebuilds the scene for a changed document, which clears the selection.
         self.scene.keep_after_rebuild = self.scene.selected_ids();

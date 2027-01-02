@@ -391,12 +391,95 @@ pub unsafe extern "C" fn narwhal_geometry_core_silhouette_v1(
 }
 
 extern "C" {
+    fn narwhal_occt_adapter_silhouette_from(
+        input: *const u8,
+        length: usize,
+        eye: *const f64,
+        format: u32,
+        output: *mut u8,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
+}
+
+/// Silhouette from an eye point (OURS, `cpp/face_edit.inc`): as `silhouette_v1` for a
+/// perspective view from `eye[0..3]`, the outline where the cone of sight lines from the eye
+/// touches each face (reference help: the direction comes from the current view). Exact
+/// curves: a sphere gives one circle, a cylinder or a cone two rulings; a torus is refused
+/// (`ERROR_SMOOTHNESS_CREASE`). Same buffer contract and refusals as `silhouette_v1`.
+/// # Safety
+/// `input` readable for `length` bytes, `eye` for 3 f64; `output` writable for `capacity`
+/// bytes; the spans must not overlap.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_silhouette_from_v1(
+    input: *const u8,
+    length: usize,
+    eye: *const f64,
+    format: u32,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(input, length)
+        || !span_metadata_is_valid(eye, 3)
+        || (capacity != 0 && !span_metadata_is_valid(output, capacity))
+        || spans_overlap(input, length, output, capacity)
+        || !(1..=4).contains(&format)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    let e = unsafe { [*eye, *eye.add(1), *eye.add(2)] };
+    if e.iter().any(|v| !v.is_finite()) {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut required = 0;
+        let status = unsafe {
+            narwhal_occt_adapter_silhouette_from(
+                input,
+                length,
+                e.as_ptr(),
+                format,
+                output,
+                capacity,
+                &mut required,
+            )
+        };
+        if status == ADAPTER_OK || (status == ADAPTER_BUFFER_TOO_SMALL && capacity == 0) {
+            if required > MAX_BUFFER_BYTES {
+                ERROR_LIMIT_EXCEEDED
+            } else {
+                required as i64
+            }
+        } else if status == ADAPTER_BUFFER_TOO_SMALL {
+            ERROR_BUFFER_TOO_SMALL
+        } else {
+            adapter_error(status)
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+extern "C" {
     fn narwhal_occt_adapter_face_split(
         input: *const u8,
         length: usize,
         face: u32,
         point: *const f64,
         direction: u32,
+        format: u32,
+        output: *mut u8,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
+    fn narwhal_occt_adapter_face_split_polyline(
+        input: *const u8,
+        length: usize,
+        face: u32,
+        points: *const f64,
+        count: usize,
         format: u32,
         output: *mut u8,
         capacity: usize,
@@ -427,6 +510,66 @@ fn two_pass(status: i32, required: usize, capacity: usize) -> i64 {
     } else {
         adapter_error(status)
     }
+}
+
+/// Most vertices a SplitFace polyline may carry.
+pub const FACE_SPLIT_POLYLINE_MAX_POINTS: usize = 4096;
+
+/// SplitFace by a drawn polyline (reference help: the default), `cpp/face_edit.inc`: face
+/// `face` of the master `input` split in place along the polyline `points[0..3 * count]`
+/// (2..=4096 vertices), written as BinTools at `format` (1..=4). Each segment is exact: the
+/// face must be planar and every vertex on its plane. `ERROR_POLICY_REFUSED`: a curved face,
+/// a vertex off the face's plane, a polyline that does not divide the face, or a result that
+/// would be invalid or less closed. Two-pass buffer contract as `face_edit_v1`.
+/// # Safety
+/// `input` readable for `length` bytes, `points` for `3 * count` f64; `output` writable
+/// for `capacity` bytes; the spans must not overlap.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_geometry_core_face_split_polyline_v1(
+    input: *const u8,
+    length: usize,
+    face: u32,
+    points: *const f64,
+    count: usize,
+    format: u32,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !(2..=FACE_SPLIT_POLYLINE_MAX_POINTS).contains(&count)
+        || !span_metadata_is_valid(input, length)
+        || !span_metadata_is_valid(points, 3 * count)
+        || (capacity != 0 && !span_metadata_is_valid(output, capacity))
+        || spans_overlap(input, length, output, capacity)
+        || !(1..=4).contains(&format)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    let p: Vec<f64> = unsafe { std::slice::from_raw_parts(points, 3 * count) }.to_vec();
+    if p.iter().any(|v| !v.is_finite()) {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut required = 0;
+        let status = unsafe {
+            narwhal_occt_adapter_face_split_polyline(
+                input,
+                length,
+                face,
+                p.as_ptr(),
+                count,
+                format,
+                output,
+                capacity,
+                &mut required,
+            )
+        };
+        two_pass(status, required, capacity)
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
 }
 
 /// SplitFace (OURS, `cpp/face_edit.inc`): face `face` (0-based `TopExp::MapShapes(TopAbs_FACE)`
@@ -893,6 +1036,70 @@ mod tests {
         );
     }
 
+    fn split_polyline(b: &[u8], face: u32, points: &[[f64; 3]]) -> Result<Vec<u8>, i64> {
+        let flat: Vec<f64> = points.iter().flatten().copied().collect();
+        let call = |out: *mut u8, cap: usize| unsafe {
+            narwhal_geometry_core_face_split_polyline_v1(
+                b.as_ptr(),
+                b.len(),
+                face,
+                flat.as_ptr(),
+                points.len(),
+                3,
+                out,
+                cap,
+            )
+        };
+        let n = call(ptr::null_mut(), 0);
+        if n < 0 {
+            return Err(n);
+        }
+        let mut out = vec![0u8; n as usize];
+        assert_eq!(call(out.as_mut_ptr(), out.len()), n);
+        Ok(out)
+    }
+
+    #[test]
+    fn split_face_by_a_drawn_polyline_keeps_planar_pieces_and_stays_airtight() {
+        let drilled = fixture(2);
+        let s0 = summary(&drilled);
+        let top = face_where(&drilled, |s| is_top(s, 4.0));
+        // One straight segment across the top: two planar pieces.
+        let s =
+            summary(&split_polyline(&drilled, top, &[[-1.0, 0.5, 4.0], [5.0, 0.5, 4.0]]).unwrap());
+        assert_eq!(
+            (s[FACES], s[PLANE], s[CYLINDER], s[AIRTIGHT]),
+            (s0[FACES] + 1.0, s0[PLANE] + 1.0, 1.0, 1.0)
+        );
+        assert!((s[VOLUME] - s0[VOLUME]).abs() < 1e-9);
+        // A bent polyline cutting a corner off: two pieces, not an isocurve.
+        let corner = [[-1.0, 0.5, 4.0], [0.5, 0.5, 4.0], [0.5, -1.0, 4.0]];
+        let s = summary(&split_polyline(&drilled, top, &corner).unwrap());
+        assert_eq!(
+            (s[FACES], s[PLANE], s[AIRTIGHT]),
+            (s0[FACES] + 1.0, s0[PLANE] + 1.0, 1.0)
+        );
+        // A vertex off the face's plane, a polyline that divides nothing, a curved face.
+        assert_eq!(
+            split_polyline(&drilled, top, &[[-1.0, 0.5, 4.0], [5.0, 0.5, 3.0]]),
+            Err(ERROR_POLICY_REFUSED)
+        );
+        assert_eq!(
+            split_polyline(&drilled, top, &[[0.2, 0.2, 4.0], [0.4, 0.4, 4.0]]),
+            Err(ERROR_POLICY_REFUSED)
+        );
+        let cyl = fixture(10);
+        let side = face_where(&cyl, |s| s[CYLINDER] == 1.0);
+        assert_eq!(
+            split_polyline(&cyl, side, &[[1.0, 0.0, 0.5], [1.0, 0.0, 2.5]]),
+            Err(ERROR_POLICY_REFUSED)
+        );
+        assert_eq!(
+            split_polyline(&drilled, top, &[[0.0, 0.5, 4.0]]),
+            Err(ERROR_INVALID_ARGUMENT)
+        );
+    }
+
     #[test]
     fn split_face_cuts_its_isocurves_to_the_face_and_leaves_a_coplanar_neighbour() {
         // The L top's isocurves through (0.5, 1.5) run on across the square beside it, on
@@ -1164,6 +1371,59 @@ mod tests {
                 )
             },
             ERROR_INVALID_ARGUMENT
+        );
+    }
+
+    fn silhouette_from(b: &[u8], eye: [f64; 3]) -> Result<Vec<u8>, i64> {
+        let call = |out: *mut u8, cap: usize| unsafe {
+            narwhal_geometry_core_silhouette_from_v1(b.as_ptr(), b.len(), eye.as_ptr(), 3, out, cap)
+        };
+        let n = call(ptr::null_mut(), 0);
+        if n < 0 {
+            return Err(n);
+        }
+        let mut out = vec![0u8; n as usize];
+        assert_eq!(call(out.as_mut_ptr(), out.len()), n);
+        Ok(out)
+    }
+
+    /// From an eye point: a radius-2 sphere seen from (0,0,10) is one circle at z = 0.4,
+    /// radius 2*sqrt(96)/10; a cylinder gives its two tangent rulings and its rims; a torus
+    /// and an eye inside the sphere are refused; a parallel view stays as it was.
+    #[test]
+    fn silhouette_from_an_eye_point_is_the_tangent_cone_outline() {
+        let s = ends(&silhouette_from(&fixture(8), [0.0, 0.0, 10.0]).unwrap());
+        assert_eq!(s.len(), 1, "{s:?}");
+        let (deg, p, _) = s[0];
+        assert_eq!(deg, 2, "an exact circle");
+        assert!((p[2] - 0.4).abs() < 1e-12, "{p:?}");
+        assert!(
+            (narwhal_detmath::DetMath::dhypot(p[0], p[1]) - 0.2 * 96f64.sqrt()).abs() < 1e-12,
+            "{p:?}"
+        );
+        assert_eq!(
+            silhouette_from(&fixture(8), [0.0, 0.0, 1.0]),
+            Err(ERROR_POLICY_REFUSED),
+            "inside the sphere: nothing"
+        );
+        let c = ends(&silhouette_from(&fixture(10), [5.0, 0.0, 1.5]).unwrap());
+        let rulings: Vec<_> = c.iter().filter(|e| e.0 == 1).collect();
+        assert_eq!(rulings.len(), 2, "{c:?}");
+        for (_, p, q) in rulings {
+            assert!((p[0] - 0.2).abs() < 1e-12 && (p[1].abs() - 0.96f64.sqrt()).abs() < 1e-12);
+            assert!(
+                (p[0] - q[0]).abs() < 1e-12 && (p[1] - q[1]).abs() < 1e-12,
+                "along Z"
+            );
+        }
+        assert_eq!(
+            silhouette_from(&fixture(9), [0.0, 0.0, 10.0]),
+            Err(ERROR_SMOOTHNESS_CREASE)
+        );
+        let parallel = ends(&silhouette(&fixture(8), [0.0, 0.0, -1.0]).unwrap());
+        assert!(
+            (narwhal_detmath::DetMath::dhypot(parallel[0].1[0], parallel[0].1[1]) - 2.0).abs()
+                < 1e-12
         );
     }
 

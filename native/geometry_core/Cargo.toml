@@ -17,6 +17,10 @@ lto = "thin"
 panic = "abort"
 strip = "symbols"
 
+# The SubD patch maths (S6) is ~30x slower unoptimised; the subd_nurbs tests run it.
+[profile.dev.package.narwhal-subd-core]
+opt-level = 3
+
 [features]
 default = ["patched-occt"]
 # Build against OCCT V8_0_1 with the occt_patches series applied (README there).
@@ -35,3 +39,4 @@ narwhal-detmath = { path = "../detmath" }
 base64 = "0.22.1"
 serde_json = { version = "1.0.151", features = ["float_roundtrip"] }
 narwhal-pure-core = { path = "../pure_core", default-features = false }
+narwhal-subd-core = { path = "../subd_core" }

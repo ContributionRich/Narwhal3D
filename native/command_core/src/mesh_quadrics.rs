@@ -7,10 +7,14 @@
 //!
 //! OURS (intended, reported): only these construction modes -- MeshEllipsoid from the
 //! centre and the ends of its first two axes and the length of the third; MeshTruncatedCone
-//! from the base centre, base radius, top centre and top radius. The other modes and
-//! CapFaceStyle are not implemented yet. Both meshes are closed.
+//! from the base centre, base radius, the top (a picked centre, or a typed height along the
+//! CPlane Z: DirectionConstraint=Vertical) and top radius, with the `Solid`,
+//! `VerticalFaces` and `AroundFaces` options (OURS defaults 10 and 10, as MeshCone). The
+//! other modes, DirectionConstraint, CapFaceStyle (the caps are triangle fans) and Diameter
+//! say "not implemented yet". The ellipsoid is closed; the truncated cone is closed unless
+//! Solid=No.
 
-use crate::protocol::{Arg, CPlane, Descriptor, Protocol, StepKind};
+use crate::protocol::{Arg, CPlane, Descriptor, OptionKind, OptionSpec, Protocol, StepKind, Value};
 use narwhal_pure_core::mesh_quadrics::{mesh_ellipsoid, mesh_truncated_cone, QuadricMesh};
 use std::sync::{Arc, OnceLock};
 
@@ -66,11 +70,13 @@ pub struct MeshTruncatedConeRequest {
     pub top_radius: f64,
     pub vertical_count: u32,
     pub around_count: u32,
+    /// Both ends capped (Solid=Yes).
+    pub solid: bool,
 }
 
 impl MeshTruncatedConeRequest {
     /// `nc_session_effect_points`: `{base, top, x, {base_radius, top_radius, 0},
-    /// {vertical, around, 0}}`.
+    /// {vertical, around, open}}` (`open` is 1 for Solid=No, else 0).
     pub fn rows(&self) -> Vec<[f64; 3]> {
         vec![
             self.base,
@@ -80,7 +86,7 @@ impl MeshTruncatedConeRequest {
             [
                 f64::from(self.vertical_count),
                 f64::from(self.around_count),
-                0.0,
+                f64::from(u8::from(!self.solid)),
             ],
         ]
     }
@@ -94,6 +100,7 @@ impl MeshTruncatedConeRequest {
             self.top_radius,
             self.vertical_count,
             self.around_count,
+            self.solid,
         )
         .map_err(|e| e.reason("MeshTruncatedCone"))
     }
@@ -136,19 +143,59 @@ pub fn ellipsoid_descriptor() -> Arc<Descriptor> {
 pub fn truncated_cone_descriptor() -> Arc<Descriptor> {
     static DESC: OnceLock<Arc<Descriptor>> = OnceLock::new();
     DESC.get_or_init(|| {
-        Arc::new(descriptor_of(
+        let mut d = descriptor_of(
             "MeshTruncatedCone",
             vec![
                 ("Center of base:".into(), StepKind::Point),
                 ("Radius:".into(), StepKind::Distance),
-                ("Center of top:".into(), StepKind::Point),
+                // A typed number is the height along the CPlane Z (reference help: "Pick a
+                // location or type a number to set the height").
+                ("Center of top:".into(), StepKind::DistanceOrPoint),
                 ("Radius of top:".into(), StepKind::Distance),
-                ("Vertical count:".into(), StepKind::Number),
-                ("Around count:".into(), StepKind::Number),
             ],
-        ))
+        );
+        let opt = |name: &str, kind, default| OptionSpec {
+            name: name.into(),
+            kind,
+            default,
+        };
+        d.options = vec![
+            opt("DirectionConstraint", OptionKind::Mode, None),
+            opt("Solid", OptionKind::Toggle, Some(Value::Bool(true))),
+            opt(
+                "VerticalFaces",
+                OptionKind::NumberValue,
+                Some(Value::Number(f64::from(DEFAULT_FACES))),
+            ),
+            opt(
+                "AroundFaces",
+                OptionKind::NumberValue,
+                Some(Value::Number(f64::from(DEFAULT_FACES))),
+            ),
+            opt("CapFaceStyle", OptionKind::Mode, None),
+            opt("Diameter", OptionKind::Mode, None),
+        ];
+        d.step_options = vec![vec![0, 1, 2, 3, 4], vec![5], vec![1, 2, 3], vec![5]];
+        Arc::new(d)
     })
     .clone()
+}
+
+/// OURS: the default VerticalFaces and AroundFaces (MeshCone's).
+pub const DEFAULT_FACES: u32 = 10;
+
+/// A whole-number face-count option of at least `least`.
+fn faces_option(protocol: &Protocol, name: &str, least: u32) -> Result<u32, String> {
+    let v = match protocol.option_value(name) {
+        Some(Value::Number(v)) => *v,
+        _ => f64::from(DEFAULT_FACES),
+    };
+    if v.fract() != 0.0 || v < f64::from(least) || v > 10_000.0 {
+        return Err(format!(
+            "MeshTruncatedCone: {name} is a whole number from {least} to 10000"
+        ));
+    }
+    Ok(v as u32)
 }
 
 fn point(protocol: &Protocol, index: usize, name: &str, what: &str) -> Result<[f64; 3], String> {
@@ -207,14 +254,21 @@ pub fn build_truncated_cone_request(
     cplane: &CPlane,
 ) -> Result<MeshTruncatedConeRequest, String> {
     let n = "MeshTruncatedCone";
+    let base = point(protocol, 0, n, "base centre")?;
+    // The top: a picked centre, or a typed height along the CPlane Z from the base.
+    let top = match protocol.args.get(2) {
+        Some(Arg::Number(h)) if h.is_finite() => std::array::from_fn(|i| base[i] + h * cplane.z[i]),
+        _ => point(protocol, 2, n, "top centre")?,
+    };
     let request = MeshTruncatedConeRequest {
-        base: point(protocol, 0, n, "base centre")?,
+        base,
         base_radius: length(protocol, 1, n, "radius")?,
-        top: point(protocol, 2, n, "top centre")?,
+        top,
         top_radius: length(protocol, 3, n, "top radius")?,
         x: cplane.x,
-        vertical_count: count(protocol, 4, n, "vertical count")?,
-        around_count: count(protocol, 5, n, "around count")?,
+        vertical_count: faces_option(protocol, "VerticalFaces", 1)?,
+        around_count: faces_option(protocol, "AroundFaces", 3)?,
+        solid: !matches!(protocol.option_value("Solid"), Some(Value::Bool(false))),
     };
     request.mesh()?;
     Ok(request)

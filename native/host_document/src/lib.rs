@@ -38,6 +38,7 @@ mod history;
 mod history_memory;
 mod viewport_cplanes;
 mod viewport_grids;
+mod viewport_mplanes;
 pub use display_toggles::DisplayToggles;
 /// A mesh's vertices and its faces (a triangle repeats its last index).
 pub type MeshFaces = (Vec<[f64; 3]>, Vec<[u32; 4]>);
@@ -50,6 +51,7 @@ pub mod layouts;
 pub mod properties;
 pub mod read_only_model;
 pub mod states;
+pub mod subd;
 pub mod vector_import;
 pub use audit::{AuditIssue, AuditKind};
 pub use iges::IgesOptions;
@@ -2431,6 +2433,12 @@ impl Document {
         occt::silhouette(bytes, direction, format)
     }
 
+    /// Silhouette (OURS): as [`Self::silhouette_of`] for a perspective view from `eye`
+    /// (geometry_core `silhouette_from_v1`; a WORKER runs it).
+    pub fn silhouette_from(bytes: &[u8], eye: [f64; 3], format: u32) -> Result<Vec<u8>> {
+        occt::silhouette_from(bytes, eye, format)
+    }
+
     /// SplitFace (OURS): face `face` (0-based OCCT order) of the master `bytes` split in place
     /// along its own surface's isocurve(s) through the point nearest `point` (`direction` 0
     /// U, 1 V, 2 both), each piece on the face's own surface (geometry_core `face_split_v1`;
@@ -2444,6 +2452,19 @@ impl Document {
         format: u32,
     ) -> Result<Vec<u8>> {
         occt::face_split(bytes, face, point, direction, format)
+    }
+
+    /// SplitFace by a drawn polyline (reference help: the default): face `face` of the
+    /// master `bytes` split in place along `points`, each segment exact on the face's plane
+    /// (geometry_core `face_split_polyline_v1`; a WORKER runs it). A curved face is refused
+    /// by name. Give the result its document form as [`Self::face_split_iso`]'s.
+    pub fn face_split_polyline(
+        bytes: &[u8],
+        face: u32,
+        points: &[[f64; 3]],
+        format: u32,
+    ) -> Result<Vec<u8>> {
+        occt::face_split_polyline(bytes, face, points, format)
     }
 
     /// CutVolume (OURS): the exact volume of the common part of two masters (geometry_core

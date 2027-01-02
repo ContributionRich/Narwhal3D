@@ -451,6 +451,7 @@ impl App {
         self.gum = None;
         self.gum_alt = None;
         self.grip_drag = None;
+        self.sel_brush_drop();
         if self.gum_follow.is_some() {
             let _ = self.gumball_follow_cancel();
         }
@@ -1166,7 +1167,7 @@ pub enum PointerShape {
 
 impl App {
     fn logical_scale(&self) -> f64 {
-        let s = self.hud.chrome_state.scale;
+        let s = self.hud.chrome_state.interface_scale();
         if s.is_finite() && s > 0.0 {
             s
         } else {

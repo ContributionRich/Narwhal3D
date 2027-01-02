@@ -347,6 +347,7 @@ impl App {
             };
             match &o.geometry {
                 Geometry::Mesh { .. } => shapes.add(o.geometry.clone()),
+                Geometry::SubD(_) => refuse("is a SubD (not implemented yet)")?,
                 Geometry::Brep { .. } | Geometry::Solid(_) => {
                     // The document's NURBS faces; a hatch is drawn as faces but is none.
                     let form = (doc.object(id))

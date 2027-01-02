@@ -243,6 +243,8 @@ fn selection_commands_prompt_for_objects_then_run() {
             "SendBackward" => "SendBackward: nothing to change",
             "ClearDrawOrder" => "1 without a draw order skipped",
             "Isolate" | "IsolateLock" => "object(s) changed",
+            "EditPtOn" => "EditPtOn: edit points on for 1 curve",
+            "PtOffSelected" => "PtOffSelected: points off for 1 object",
             "RebuildUV" | "FitSrf" => "'Line1' is not a surface; nothing changed",
             // PointsOn says nothing; its points are checked below.
             "PointsOn" => "",

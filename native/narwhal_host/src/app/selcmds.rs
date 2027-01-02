@@ -48,6 +48,8 @@ pub(super) struct Running {
     threshold: Threshold,
     /// FindText's options.
     find: FindText,
+    /// FindText's replacement text (`Replace=`): a find with one replaces every match.
+    replace: Option<String>,
     /// SelEllipse, SelPeriodic, SelRational and SelDegree's options.
     opts: Option<OptionPrompt>,
     /// SelNonPlanarSrf and SelKinked: the tolerance asked (model units / degrees).
@@ -704,7 +706,8 @@ impl App {
 
     fn selc_facts(&self, command: u32) -> (Vec<ObjectFacts>, Vec<String>, Vec<String>) {
         let locked: Vec<[u8; 16]> = self.pick_blocked();
-        let mut facts = crate::select::facts(&self.scene.doc, &locked);
+        let mut facts =
+            crate::select::facts_with_closed(&self.scene.doc, &locked, &|id| self.shape_facts(id));
         self.mark_subds(&mut facts);
         let doc = self.history.authority.as_ref().map(|a| &a.doc);
         let layers: Vec<hd::Id> =
@@ -852,6 +855,7 @@ impl App {
             proto,
             threshold,
             find: FindText::default(),
+            replace: None,
             opts: OptionPrompt::new(command),
             tolerance: self.selc_default_tolerance(command),
         };
@@ -885,7 +889,7 @@ impl App {
                 .as_ref()
                 .map(OptionPrompt::prompt)
                 .unwrap_or_default(),
-            None if r.command == sel::SELECT_TEXT => r.find.prompt(),
+            None if r.command == sel::SELECT_TEXT => r.find.prompt_replacing(r.replace.as_deref()),
             None if asks_tolerance(r.command) => tolerance_prompt(r.command, r.tolerance),
             None => sel::threshold_prompt(r.command, r.threshold).unwrap_or_default(),
         };
@@ -918,9 +922,18 @@ impl App {
                     self.selc_ask();
                     quiet()
                 }
+                FindStep::Replace(with) => {
+                    r.replace = with;
+                    self.selc_ask();
+                    quiet()
+                }
                 FindStep::Find(wanted) => {
+                    let with = r.replace.take();
                     self.selc = None;
-                    self.find_text(options, &wanted)
+                    match with {
+                        Some(with) => self.replace_text(options, &wanted, &with),
+                        None => self.find_text(options, &wanted),
+                    }
                 }
             };
         }
@@ -1009,6 +1022,72 @@ impl App {
             }
             None => self.selc_cancel(),
         }
+    }
+
+    /// FindText with `Replace=` set (reference help: Replace All): in every visible,
+    /// unlocked text, leader and dimension, each match of `wanted` in its text (in a
+    /// dimension, as typed: "<>" stands for the measurement) becomes `with`, as ONE Undo
+    /// step; the changed objects are selected. Block values are found but not replaced.
+    fn replace_text(&mut self, options: FindText, wanted: &str, with: &str) -> Changed {
+        let locked: Vec<[u8; 16]> = self.pick_blocked();
+        let facts = crate::select::facts(&self.scene.doc, &locked);
+        let Some(auth) = self.history.authority.as_ref() else {
+            self.hud.cmd.message("FindText: no document");
+            return quiet();
+        };
+        let mut edits: Vec<(hd::Id, String)> = Vec::new();
+        for (o, f) in self.scene.doc.objects.iter().zip(&facts) {
+            if f.flags & (sel::OBJECT_HIDDEN | sel::OBJECT_LOCKED) != 0
+                || !matches!(o.geometry, Geometry::Annotation { .. })
+            {
+                continue;
+            }
+            let id = hd::Id(o.id);
+            let Ok(info) = auth.doc.annotation_info(id) else {
+                continue;
+            };
+            if info.kind == narwhal_host_document::annotation::AnnotationKind::Hatch {
+                continue;
+            }
+            if let Some(text) = options.replace_all(&info.text, wanted, with) {
+                edits.push((id, text));
+            }
+        }
+        let shown = narwhal_command_core::text::repr(wanted);
+        if edits.is_empty() {
+            self.hud.cmd.message(format!(
+                "FindText: 0 objects with {shown}; nothing replaced"
+            ));
+            return quiet();
+        }
+        let n = edits.len();
+        let done = self
+            .history
+            .authority
+            .as_mut()
+            .expect("checked above")
+            .step("FindText", |tx| {
+                edits
+                    .iter()
+                    .try_for_each(|(id, text)| tx.set_annotation_text(*id, text))
+            })
+            .map(|()| {
+                let what = if n == 1 { "object" } else { "objects" };
+                format!(
+                    "FindText: {shown} replaced by {} in {n} {what}",
+                    narwhal_command_core::text::repr(with)
+                )
+            })
+            .map_err(|e| format!("FindText: {e}"));
+        let c = self.keep_selection_after_edit(done);
+        let ids: Vec<[u8; 16]> = edits.iter().map(|(id, _)| id.0).collect();
+        self.scene.selected = (0..self.scene.doc.objects.len() as u32)
+            .filter(|&k| ids.contains(&self.scene.doc.objects[k as usize].id))
+            .collect();
+        // Not `geometry`: the edit is redrawn already, and a second rebuild would drop
+        // the selection.
+        self.sync();
+        c
     }
 
     /// Selects every visible, unlocked object with a text that holds `wanted`: a text, a
@@ -1165,7 +1244,7 @@ impl App {
                     let closed = known && f.flags & sel::OBJECT_CLOSED != 0;
                     match &o.geometry {
                         Geometry::Mesh { .. } => closed,
-                        _ => self.brep_airtight(&o.id).unwrap_or(closed),
+                        _ => self.shape_facts(&o.id).closed.unwrap_or(closed),
                     }
                 }
                 (sel::SELECT_SOLIDS, _) => false,
@@ -1446,7 +1525,7 @@ mod tests {
         for made in [
             "DimAligned\n0,0,0\n3,4,0\n0,5,0\n",
             "DimRotated\n30\n0,0,0\n3,0,0\n1,1,0\n",
-            "DimOrdinate\n1,1,0\n2,3,0\n",
+            "DimOrdinate\n1,1,0\n2,3,0\n\n",
         ] {
             typed(&mut a, made);
             ids[0].push(newest(&a));
@@ -2011,6 +2090,41 @@ mod tests {
 
     fn undos(a: &App) -> usize {
         a.history.authority.as_ref().unwrap().doc.undo_count()
+    }
+
+    /// Reference help: Replace All. "wall A" with Replace=door reads "door A", every
+    /// match in every text at once is ONE Undo step, and Undo brings "wall A" back.
+    #[test]
+    fn find_text_replace_all_is_one_undo_step() {
+        let mut a = app();
+        typed(&mut a, "Text\n0,0,0\nwall A\nText\n5,0,0\nWall and wall\n");
+        typed(&mut a, "Text\n9,0,0\nnorth\n");
+        let ids: Vec<hd::Id> = a.scene.doc.objects.iter().map(|o| hd::Id(o.id)).collect();
+        let text = |a: &App, k: usize| super::super::annot::info(a, ids[k]).text;
+        let n = undos(&a);
+        typed(&mut a, "FindText\nReplace=door\n");
+        assert_eq!(
+            last(&a),
+            "Text to find ( CaseSensitive=No  WholeWord=No  Replace='door' ):"
+        );
+        typed(&mut a, "wall\n");
+        assert_eq!(text(&a, 0), "door A", "{}", last(&a));
+        assert_eq!(text(&a, 1), "door and door");
+        assert_eq!(text(&a, 2), "north");
+        assert_eq!(undos(&a), n + 1, "one Undo step");
+        assert_eq!(a.scene.selected, vec![0, 1]);
+        assert_eq!(last(&a), "FindText: 'wall' replaced by 'door' in 2 objects");
+        typed(&mut a, "Undo\n");
+        assert_eq!(text(&a, 0), "wall A");
+        assert_eq!(text(&a, 1), "Wall and wall");
+        // The replacement is not kept: the next FindText only finds.
+        typed(&mut a, "FindText\n");
+        assert_eq!(last(&a), "Text to find ( CaseSensitive=No  WholeWord=No ):");
+        typed(&mut a, "Replace=x\nwindow\n");
+        assert_eq!(
+            last(&a),
+            "FindText: 0 objects with 'window'; nothing replaced"
+        );
     }
 
     /// SelEllipse, SelPeriodic, SelRational, SelSingleSpan, SelDegree (#1836, #1852,

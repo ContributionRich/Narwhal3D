@@ -1613,19 +1613,64 @@ extern "C" std::int32_t narwhal_occt_adapter_face_edge_descriptors(
 //  2 closest_point_and_normal_on_shape: out = distance, foot[3], unit normal[3]; a strictly
 //    nearer face replaces the best only if its foot projects onto the surface and its
 //    normal is non-degenerate.
+//  3 nearest_surface_frame: `out` as in mode 1, but at the closest point of the nearest
+//    face's WHOLE surface, also outside its trims. Faces that share the nearest border tie
+//    within 1e-7: of them the one whose whole surface is nearest wins (OURS).
+//  4 evaluate_uv_pt: out = point[3] at (u, v), u, v, the underlying surface's domain u0, u1,
+//    v0, v1 (the face's UV bounds where the surface is unbounded), distance, face index
+//    (unique_faces order, 0-based), on the first strictly nearest face.
 namespace {
 struct FaceFoot {
   double distance;
   TopoDS_Face face;
   gp_Pnt foot;
+  int index = 0;
 };
+
+// The closest point to `q` on the whole surface under a face, and its (u, v). A parameter
+// without an end (plane, cylinder, cone, extrusion: all run at unit speed there) is cut to
+// a range that is sure to hold it: it is no farther from `q` than the face's own foot.
+// OURS: a cone is one cone, so the search stops at its apex.
+bool whole_surface_foot(const FaceFoot& near, const TopoDS_Vertex& vertex,
+                        const Handle(Geom_Surface)& surface, FaceFoot& found) {
+  Standard_Real lo[2], hi[2], from[2], to[2];
+  surface->Bounds(lo[0], hi[0], lo[1], hi[1]);
+  BRepTools::UVBounds(near.face, from[0], to[0], from[1], to[1]);
+  Bnd_Box box;
+  BRepBndLib::Add(near.face, box);
+  const double margin = 2.0 * near.distance + std::sqrt(box.SquareExtent()) + 1.0;
+  const double middle = 0.5 * (from[1] + to[1]);
+  for (int d = 0; d < 2; ++d) {
+    if (Precision::IsInfinite(lo[d])) lo[d] = from[d] - margin;
+    if (Precision::IsInfinite(hi[d])) hi[d] = to[d] + margin;
+  }
+  const GeomAdaptor_Surface adaptor(surface);
+  if (adaptor.GetType() == GeomAbs_Cone) {
+    const gp_Cone cone = adaptor.Cone();
+    const double apex = -cone.RefRadius() / std::sin(cone.SemiAngle());
+    if (middle > apex) {
+      lo[1] = std::max(lo[1], apex);
+    } else {
+      hi[1] = std::min(hi[1], apex);
+    }
+  }
+  BRepBuilderAPI_MakeFace whole(surface, lo[0], hi[0], lo[1], hi[1], 1e-7);
+  if (!whole.IsDone()) return false;
+  BRepExtrema_DistShapeShape ext(vertex, whole.Face());
+  if (!ext.IsDone() || ext.NbSolution() < 1) return false;
+  // The face's own foot is on the surface too.
+  found = ext.Value() <= near.distance
+              ? FaceFoot{ext.Value(), near.face, ext.PointOnShape2(1)}
+              : near;
+  return true;
+}
 }  // namespace
 
 extern "C" std::int32_t narwhal_occt_adapter_nearest_face(const std::uint8_t* data,
                                                           std::size_t length, std::uint32_t mode,
                                                           const double* point, double* out,
                                                           std::int32_t* found) noexcept {
-  if (data == nullptr || length == 0 || mode > 2 || point == nullptr || out == nullptr ||
+  if (data == nullptr || length == 0 || mode > 4 || point == nullptr || out == nullptr ||
       found == nullptr) {
     return kInvalidArgument;
   }
@@ -1646,7 +1691,29 @@ extern "C" std::int32_t narwhal_occt_adapter_nearest_face(const std::uint8_t* da
       const TopoDS_Face face = TopoDS::Face(faces.FindKey(i));
       BRepExtrema_DistShapeShape ext(vertex, face);
       if (!ext.IsDone() || ext.NbSolution() < 1) continue;
-      feet.push_back({ext.Value(), face, ext.PointOnShape2(1)});
+      feet.push_back({ext.Value(), face, ext.PointOnShape2(1), i - 1});
+    }
+    if (mode == 4) {
+      const FaceFoot* best = nullptr;
+      for (const FaceFoot& f : feet) {
+        if (best == nullptr || f.distance < best->distance) best = &f;
+      }
+      if (best == nullptr) return kOk;
+      const Handle(Geom_Surface) surface = BRep_Tool::Surface(best->face);
+      const double tol = std::max(BRep_Tool::Tolerance(best->face), 1e-7);
+      const gp_Pnt2d uv = ShapeAnalysis_Surface(surface).ValueOfUV(best->foot, tol);
+      double u0 = 0.0, u1 = 0.0, v0 = 0.0, v1 = 0.0;
+      surface->Bounds(u0, u1, v0, v1);
+      if (Precision::IsInfinite(u0) || Precision::IsInfinite(u1) ||
+          Precision::IsInfinite(v0) || Precision::IsInfinite(v1)) {
+        BRepTools::UVBounds(best->face, u0, u1, v0, v1);
+      }
+      const gp_Pnt p = surface->Value(uv.X(), uv.Y());
+      const double values[11] = {p.X(), p.Y(), p.Z(), uv.X(), uv.Y(), u0, u1, v0, v1,
+                                 best->distance, static_cast<double>(best->index)};
+      std::memcpy(out, values, sizeof(values));
+      *found = 1;
+      return kOk;
     }
     if (mode == 0) {
       if (feet.empty()) return kOk;
@@ -1711,18 +1778,42 @@ extern "C" std::int32_t narwhal_occt_adapter_nearest_face(const std::uint8_t* da
       *found = 1;
       return kOk;
     }
-    if (mode == 1) {
+    if (mode == 1 || mode == 3) {
       const FaceFoot* best = nullptr;
       for (const FaceFoot& f : feet) {
         if (best == nullptr || f.distance < best->distance) best = &f;
       }
       if (best == nullptr) return kOk;
+      // BRep_Tool::Surface carries the face's placement, as BRepAdaptor_Surface does.
+      const auto surface_of = [mode](const TopoDS_Face& face) {
+        Handle(Geom_Surface) s = BRep_Tool::Surface(face);
+        while (mode == 3 && s->IsKind(STANDARD_TYPE(Geom_RectangularTrimmedSurface))) {
+          s = Handle(Geom_RectangularTrimmedSurface)::DownCast(s)->BasisSurface();
+        }
+        return s;
+      };
+      FaceFoot whole;
+      if (mode == 3) {
+        const double limit = best->distance + 1e-7;
+        best = nullptr;
+        for (const FaceFoot& f : feet) {
+          FaceFoot foot;
+          if (f.distance > limit) continue;
+          if (!whole_surface_foot(f, vertex, surface_of(f.face), foot)) return kKernelFailure;
+          if (best == nullptr || foot.distance < whole.distance) whole = foot;
+          best = &whole;
+        }
+      }
+      const Handle(Geom_Surface) surface = surface_of(best->face);
       const double tol = std::max(BRep_Tool::Tolerance(best->face), 1e-7);
-      const gp_Pnt2d uv = ShapeAnalysis_Surface(BRep_Tool::Surface(best->face))
-                              .ValueOfUV(best->foot, tol);
+      const gp_Pnt2d uv = ShapeAnalysis_Surface(surface).ValueOfUV(best->foot, tol);
       gp_Pnt p;
       gp_Vec du, dv;
-      BRepAdaptor_Surface(best->face).D1(uv.X(), uv.Y(), p, du, dv);
+      if (mode == 3) {
+        surface->D1(uv.X(), uv.Y(), p, du, dv);
+      } else {
+        BRepAdaptor_Surface(best->face).D1(uv.X(), uv.Y(), p, du, dv);
+      }
       gp_Vec n = du.Crossed(dv);
       if (best->face.Orientation() == TopAbs_REVERSED) n.Reverse();
       const double values[12] = {p.X(),  p.Y(),  p.Z(),  du.X(), du.Y(), du.Z(),

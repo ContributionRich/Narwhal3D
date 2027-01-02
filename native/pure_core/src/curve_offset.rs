@@ -201,7 +201,7 @@ impl Nc {
         tangent_at(&v, t).map_err(|_| FIT_DECLINED.to_owned())
     }
     /// `curve.IsClosed`.
-    pub(crate) fn closed(&self) -> bool {
+    pub fn closed(&self) -> bool {
         self.view()
             .and_then(|v| is_closed(&v, &self.cvs, self.rational).ok())
             .unwrap_or(false)

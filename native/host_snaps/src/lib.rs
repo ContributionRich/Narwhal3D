@@ -17,9 +17,11 @@
 mod curve;
 
 use curve::{add, dot, scale, sub};
+mod guide;
 mod reference;
 mod smarttrack;
 pub use curve::{Curve, CurveRefusal, MAX_CVS, P3};
+pub use guide::Guide;
 pub use reference::{ray_line, Fed, Need, RefKind, RefSnap};
 pub use smarttrack::{SmartTrack, TrackKind, TrackSnap, TrackUnsupported};
 
@@ -344,6 +346,27 @@ impl View {
         ];
         s.iter().all(|v| v.is_finite()).then_some(s)
     }
+    /// `p` with weight `w` (1 a place, 0 a direction) as homogeneous pixels: the pixel is
+    /// `[x / z, y / z]`, in front of the eye when `z > 0`.
+    fn homogeneous(&self, p: P3, w: f64) -> P3 {
+        let m = &self.matrix;
+        let row = |r: usize| {
+            m[r * 4] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + m[r * 4 + 3] * w
+        };
+        let z = row(3);
+        [
+            self.x0 * z + (row(0) + z) * self.width / 2.0,
+            self.y0 * z + (z - row(1)) * self.height / 2.0,
+            z,
+        ]
+    }
+    /// The size of the pixel rows' linear part: pixels a unit step moves (times `z`).
+    fn pixel_scale(&self) -> f64 {
+        let m = &self.matrix;
+        (0..3)
+            .map(|k| (m[k] * self.width / 2.0).hypot(m[4 + k] * self.height / 2.0))
+            .fold(0.0, f64::hypot)
+    }
     /// Can anything in the world box land within `r` px of `mouse`? Exact: with every
     /// corner in front of the eye a box projects inside its corners' rectangle; a box
     /// reaching the eye plane is never culled (`osnap.box_screen_rect`).
@@ -417,7 +440,8 @@ pub struct Snap {
     pub point: P3,
     /// The point on the object before any Project.
     pub on_object: P3,
-    /// Index into the snapper's targets, its object and part.
+    /// Index into the snapper's targets, its object and part. A place on guides alone
+    /// counts the guides on after the targets, with no object (0).
     pub target: usize,
     pub object: u128,
     pub part: u32,
@@ -425,6 +449,8 @@ pub struct Snap {
     pub parameter: Option<f64>,
     /// Int: the other target.
     pub other: Option<usize>,
+    /// The place lies on a guide and on no object.
+    pub on_guide: bool,
     /// Marker position (pixels) and its pixel distance from the pointer.
     pub screen: [f64; 2],
     pub distance_px: f64,
@@ -451,6 +477,7 @@ pub enum QueryError {
 #[derive(Debug, Default)]
 pub struct Snapper {
     targets: Vec<Target>,
+    guides: Vec<Guide>,
     /// Int hits per target pair (cursor-independent, so computed once per snapper);
     /// `None`: the pair was refused (no Int, never a stand-in).
     pair_hits: std::sync::Mutex<std::collections::HashMap<(usize, usize), PairHits>>,
@@ -462,6 +489,7 @@ impl Clone for Snapper {
     fn clone(&self) -> Self {
         Snapper {
             targets: self.targets.clone(),
+            guides: self.guides.clone(),
             pair_hits: Default::default(),
         }
     }
@@ -478,6 +506,19 @@ impl Snapper {
             .clear();
         self.targets.push(t);
         self.targets.len() - 1
+    }
+    /// The construction guides that Near and Int also find.
+    pub fn set_guides(&mut self, guides: &[Guide]) {
+        if self.guides != guides {
+            self.pair_hits
+                .get_mut()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+            self.guides = guides.to_vec();
+        }
+    }
+    pub fn guides(&self) -> &[Guide] {
+        &self.guides
     }
     pub fn targets(&self) -> &[Target] {
         &self.targets
@@ -503,6 +544,14 @@ impl Snapper {
         let mut memo = self.pair_hits.lock().unwrap_or_else(|e| e.into_inner());
         memo.entry((i, j))
             .or_insert_with(|| ca.intersections(cb).ok().map(std::sync::Arc::new))
+            .clone()
+    }
+
+    /// Int hits of target `i` (a curve) with guide `g`, computed once per snapper.
+    fn guide_hits(&self, i: usize, g: usize, c: &Curve) -> PairHits {
+        let mut memo = self.pair_hits.lock().unwrap_or_else(|e| e.into_inner());
+        memo.entry((i, self.targets.len() + g))
+            .or_insert_with(|| self.guides[g].meets_curve(c).map(std::sync::Arc::new))
             .clone()
     }
 
@@ -546,16 +595,18 @@ impl Snapper {
             if let Some(s) = v.project(p) {
                 let d = (s[0] - q.mouse[0]).hypot(s[1] - q.mouse[1]);
                 if d <= q.radius_px {
-                    let tg = &self.targets[i];
+                    // Past the targets: a guide.
+                    let tg = self.targets.get(i);
                     found.borrow_mut().push(Snap {
                         mode,
                         point: p,
                         on_object: p,
                         target: i,
-                        object: tg.object,
-                        part: tg.part,
+                        object: tg.map_or(0, |t| t.object),
+                        part: tg.map_or(0, |t| t.part),
                         parameter: t,
                         other,
+                        on_guide: tg.is_none(),
                         screen: s,
                         distance_px: d,
                     });
@@ -667,7 +718,30 @@ impl Snapper {
                 }
             }
         }
+        let guide = |g: usize| self.targets.len() + g;
+        if m.contains(Mode::Int) {
+            for (g, line) in self.guides.iter().enumerate() {
+                for &i in &live {
+                    let Some(c) = self.targets[i].curve() else {
+                        continue;
+                    };
+                    for &(p, t, _) in self.guide_hits(i, g, c).iter().flat_map(|h| h.iter()) {
+                        offer(i, Mode::Int, p, Some(t), Some(guide(g)));
+                    }
+                }
+                for (h, other) in self.guides.iter().enumerate().skip(g + 1) {
+                    if let Some(p) = line.meets(other) {
+                        offer(guide(g), Mode::Int, p, None, Some(guide(h)));
+                    }
+                }
+            }
+        }
         if found.borrow().is_empty() && m.contains(Mode::Near) {
+            for (g, line) in self.guides.iter().enumerate() {
+                if let Some(p) = line.near_screen(v, q.mouse, &q.cplane) {
+                    offer(guide(g), Mode::Near, p, None, None);
+                }
+            }
             for &i in &live {
                 if let Some(c) = self.targets[i].curve() {
                     if let Some((p, u)) = c.near(&|p| v.project(p), q.mouse) {

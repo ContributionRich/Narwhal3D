@@ -45,6 +45,10 @@
 //   solid becomes its open shell. See below.
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Splitter.hxx>
+#include <ElSLib.hxx>
+#include <gp_Pln.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <vector>
 #include <BRepAlgoAPI_Defeaturing.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <gp_Cone.hxx>
@@ -1178,6 +1182,10 @@ int face_split_open_edges(const TopoDS_Shape& shape) {
 // (FaceEditRefusal) when the point is not on the face, the isocurve does not divide the
 // face (a ruling of a closed cylinder side: the face stays one), or the result is invalid
 // or less closed than the input (a seam is not an open edge).
+TopoDS_Shape face_split_by_tools(const TopoDS_Shape& source,
+                                 const TopTools_IndexedMapOfShape& faces,
+                                 const TopoDS_Face& face, const TopTools_ListOfShape& tools);
+
 TopoDS_Shape face_split_candidate(const TopoDS_Shape& source, std::uint32_t index,
                                   const gp_Pnt& point, std::uint32_t direction) {
   exact_shape_budget(source);
@@ -1205,6 +1213,51 @@ TopoDS_Shape face_split_candidate(const TopoDS_Shape& source, std::uint32_t inde
   };
   if (direction != 1) add(surface->VIso(v), u0, u1);
   if (direction != 0) add(surface->UIso(u), v0, v1);
+  return face_split_by_tools(source, faces, face, tools);
+}
+
+// OURS: SplitFace by a drawn polyline (the reference help's default). Every vertex must lie
+// on face `index`'s own surface within tolerance, and that surface must be a plane: a
+// straight segment then lies on it exactly, so each tool edge is the exact segment cut to
+// the face. A segment drawn over a curved face would have to be pulled onto it, which is an
+// approximation, so a curved face is refused (FaceEditRefusal) rather than faceted.
+TopoDS_Shape face_split_polyline_candidate(const TopoDS_Shape& source, std::uint32_t index,
+                                           const std::vector<gp_Pnt>& points) {
+  exact_shape_budget(source);
+  if (points.size() < 2) throw FaceEditRefusal{};
+  TopTools_IndexedMapOfShape faces;
+  TopExp::MapShapes(source, TopAbs_FACE, faces);
+  if (index >= static_cast<std::uint32_t>(faces.Extent())) throw FaceEditRefusal{};
+  const TopoDS_Face face = TopoDS::Face(faces(static_cast<int>(index) + 1));
+  BRepAdaptor_Surface adaptor(face, false);
+  if (adaptor.GetType() != GeomAbs_Plane) throw FaceEditRefusal{};
+  const gp_Pln plane = adaptor.Plane();
+  const double tolerance = std::max(1e-6, BRep_Tool::Tolerance(face) * 10.0);
+  for (const gp_Pnt& p : points)
+    if (plane.Distance(p) > tolerance) throw FaceEditRefusal{};
+  TopTools_ListOfShape tools;
+  for (std::size_t i = 0; i + 1 < points.size(); ++i) {
+    if (points[i].Distance(points[i + 1]) <= tolerance) continue;
+    // The segment on the plane exactly: both ends projected onto it.
+    double ua, va, ub, vb;
+    ElSLib::Parameters(plane, points[i], ua, va);
+    ElSLib::Parameters(plane, points[i + 1], ub, vb);
+    BRepBuilderAPI_MakeEdge edge(ElSLib::Value(ua, va, plane), ElSLib::Value(ub, vb, plane));
+    if (!edge.IsDone()) throw FaceEditRefusal{};
+    BRepAlgoAPI_Common inside(edge.Edge(), face);
+    if (!inside.IsDone() || inside.HasErrors()) throw FaceEditRefusal{};
+    for (TopExp_Explorer e(inside.Shape(), TopAbs_EDGE); e.More(); e.Next())
+      tools.Append(e.Current());
+  }
+  return face_split_by_tools(source, faces, face, tools);
+}
+
+// Split `source` by `tools` (edges on `face`) with BRepAlgoAPI_Splitter and check it: the
+// face becomes at least two pieces, no other face changes count, and the result stays
+// valid and no less closed.
+TopoDS_Shape face_split_by_tools(const TopoDS_Shape& source,
+                                 const TopTools_IndexedMapOfShape& faces,
+                                 const TopoDS_Face& face, const TopTools_ListOfShape& tools) {
   if (tools.IsEmpty()) throw FaceEditRefusal{};
   BRepAlgoAPI_Splitter splitter;
   TopTools_ListOfShape arguments;
@@ -1260,6 +1313,32 @@ extern "C" std::int32_t narwhal_occt_adapter_face_split(
     const TopoDS_Shape out = face_split_candidate(deserialize_shape(input, length), face,
                                                   gp_Pnt(point[0], point[1], point[2]),
                                                   direction);
+    std::ostringstream stream(std::ios::out | std::ios::binary);
+    BinTools::Write(out, stream, false, false, static_cast<BinTools_FormatVersion>(format));
+    if (!stream.good()) return kKernelFailure;
+    return copy_serialized(stream.str(), output, capacity, required);
+  } catch (const ExactBudgetExceeded&) { return kLimitExceeded;
+  } catch (const FaceEditRefusal&) { return kPolicyRefused;
+  } catch (const std::invalid_argument&) { return kMalformedBrep;
+  } catch (const Standard_Failure&) { return kKernelFailure;
+  } catch (...) { return kUnexpectedFailure; }
+}
+
+extern "C" std::int32_t narwhal_occt_adapter_face_split_polyline(
+    const std::uint8_t* input, std::size_t length, std::uint32_t face, const double* points,
+    std::size_t count, std::uint32_t format, std::uint8_t* output, std::size_t capacity,
+    std::size_t* required) noexcept {
+  if (input == nullptr || length == 0 || points == nullptr || count < 2 || count > 4096 ||
+      required == nullptr || (capacity != 0 && output == nullptr))
+    return kInvalidArgument;
+  *required = 0;
+  try {
+    std::vector<gp_Pnt> pts;
+    pts.reserve(count);
+    for (std::size_t i = 0; i < count; ++i)
+      pts.emplace_back(points[3 * i], points[3 * i + 1], points[3 * i + 2]);
+    const TopoDS_Shape out =
+        face_split_polyline_candidate(deserialize_shape(input, length), face, pts);
     std::ostringstream stream(std::ios::out | std::ios::binary);
     BinTools::Write(out, stream, false, false, static_cast<BinTools_FormatVersion>(format));
     if (!stream.good()) return kKernelFailure;
@@ -1418,8 +1497,9 @@ void silhouette_add_cut(BRep_Builder& builder, TopoDS_Compound& out, int& n,
 }
 
 // The face's normal (toward its outside) dotted with `d` at the edge's parameter `t`.
+// With `eye` (a perspective view), the direction is from the eye to the edge's point.
 double silhouette_facing(const TopoDS_Edge& edge, const TopoDS_Face& face, double t,
-                         const gp_Dir& d) {
+                         const gp_Dir& d, const gp_Pnt* eye) {
   double f, l;
   const Handle(Geom2d_Curve) pc = BRep_Tool::CurveOnSurface(edge, face, f, l);
   if (pc.IsNull()) throw SilhouetteRefusal{};
@@ -1432,10 +1512,18 @@ double silhouette_facing(const TopoDS_Edge& edge, const TopoDS_Face& face, doubl
   if (n.Magnitude() < 1e-12) return 0.0;
   n.Normalize();
   if (face.Orientation() == TopAbs_REVERSED) n.Reverse();
+  if (eye != nullptr) {
+    const gp_Vec to(*eye, p);
+    if (to.Magnitude() < 1e-12) return 0.0;
+    return n.Dot(to.Normalized());
+  }
   return n.Dot(gp_Vec(d));
 }
 
-TopoDS_Shape silhouette_candidate(const TopoDS_Shape& source, const gp_Dir& d) {
+// `eye` null: a parallel view along `d`. `eye` set: a perspective view from that point (the
+// reference help takes the direction from the current view); `d` is then unused.
+TopoDS_Shape silhouette_candidate(const TopoDS_Shape& source, const gp_Dir& d,
+                                  const gp_Pnt* eye = nullptr) {
   exact_shape_budget(source);
   Bnd_Box box;
   BRepBndLib::Add(source, box);
@@ -1465,6 +1553,19 @@ TopoDS_Shape silhouette_candidate(const TopoDS_Shape& source, const gp_Dir& d) {
       case GeomAbs_Cylinder: {
         const gp_Cylinder c = s.Cylinder();
         const gp_Dir a = c.Axis().Direction();
+        if (eye != nullptr) {
+          // The two rulings whose tangent planes pass through the eye.
+          const gp_Vec w0(c.Location(), *eye);
+          const gp_Vec w = w0 - gp_Vec(a) * w0.Dot(gp_Vec(a));
+          const double m = w.Magnitude(), r = c.Radius();
+          if (m <= r * (1.0 + 1e-12)) break;  // the eye is inside: no outline of its own
+          const gp_Dir e(w);
+          const gp_Vec across = gp_Vec(a).Crossed(gp_Vec(e));
+          const double h = r * std::sqrt(m * m - r * r) / m;
+          for (const double k : {1.0, -1.0})
+            line(c.Location().Translated(gp_Vec(e) * (r * r / m) + across * (k * h)), a, face);
+          break;
+        }
         const gp_Vec side = gp_Vec(a).Crossed(dv);
         if (side.Magnitude() < 1e-9) break;  // seen along the axis: the rims are edges
         const gp_Dir e(side);
@@ -1476,8 +1577,12 @@ TopoDS_Shape silhouette_candidate(const TopoDS_Shape& source, const gp_Dir& d) {
         const gp_Cone c = s.Cone();
         const gp_Dir a = c.Axis().Direction();
         const double alpha = c.SemiAngle();
-        const double along = dv.Dot(gp_Vec(a));
-        const gp_Vec across = dv - gp_Vec(a) * along;
+        // Perspective: a ruling's tangent plane holds the apex, so it is square to the view
+        // exactly when it holds the line from the eye to the apex.
+        const gp_Vec view = eye != nullptr ? gp_Vec(*eye, c.Apex()) : dv;
+        if (view.Magnitude() < 1e-12) break;  // the eye at the apex
+        const double along = view.Dot(gp_Vec(a));
+        const gp_Vec across = view - gp_Vec(a) * along;
         const double m = across.Magnitude();
         if (m < 1e-9) break;  // seen along the axis
         const double cosphi = std::tan(alpha) * along / m;
@@ -1494,12 +1599,24 @@ TopoDS_Shape silhouette_candidate(const TopoDS_Shape& source, const gp_Dir& d) {
       }
       case GeomAbs_Sphere: {
         const gp_Sphere sp = s.Sphere();
+        if (eye != nullptr) {
+          // The circle where the cone from the eye touches the sphere.
+          const gp_Vec w(sp.Location(), *eye);
+          const double dist = w.Magnitude(), r = sp.Radius();
+          if (dist <= r * (1.0 + 1e-12)) break;  // the eye is inside
+          const gp_Dir u(w);
+          circle(sp.Location().Translated(gp_Vec(u) * (r * r / dist)), u,
+                 r * std::sqrt(dist * dist - r * r) / dist, face);
+          break;
+        }
         circle(sp.Location(), d, sp.Radius(), face);
         break;
       }
       case GeomAbs_Torus: {
         const gp_Torus t = s.Torus();
         const gp_Dir a = t.Axis().Direction();
+        // From an eye point the outline of a torus is no analytic curve.
+        if (eye != nullptr) throw SilhouetteRefusal{};
         if (std::abs(std::abs(a.Dot(d)) - 1.0) > 1e-12) throw SilhouetteRefusal{};
         circle(t.Location(), a, t.MajorRadius() + t.MinorRadius(), face);
         circle(t.Location(), a, t.MajorRadius() - t.MinorRadius(), face);
@@ -1520,7 +1637,8 @@ TopoDS_Shape silhouette_candidate(const TopoDS_Shape& source, const gp_Dir& d) {
     bool outline = true;
     for (int k = 0; k <= 4 && outline; ++k) {
       const double t = first + (last - first) * (0.05 + 0.9 * k / 4.0);
-      const double a = silhouette_facing(e, f1, t, d), b = silhouette_facing(e, f2, t, d);
+      const double a = silhouette_facing(e, f1, t, d, eye),
+                   b = silhouette_facing(e, f2, t, d, eye);
       const bool a_front = a < -1e-9, b_front = b < -1e-9;
       outline = a_front != b_front;
     }
@@ -1547,6 +1665,31 @@ extern "C" std::int32_t narwhal_occt_adapter_silhouette(
     const gp_Vec v(direction[0], direction[1], direction[2]);
     if (v.Magnitude() < 1e-12) return kInvalidArgument;
     const TopoDS_Shape out = silhouette_candidate(deserialize_shape(input, length), gp_Dir(v));
+    std::ostringstream stream(std::ios::out | std::ios::binary);
+    BinTools::Write(out, stream, false, false, static_cast<BinTools_FormatVersion>(format));
+    if (!stream.good()) return kKernelFailure;
+    return copy_serialized(stream.str(), output, capacity, required);
+  } catch (const ExactBudgetExceeded&) { return kLimitExceeded;
+  } catch (const FaceEditRefusal&) { return kPolicyRefused;
+  } catch (const SilhouetteRefusal&) { return kSmoothnessCrease;
+  } catch (const std::invalid_argument&) { return kMalformedBrep;
+  } catch (const Standard_Failure&) { return kKernelFailure;
+  } catch (...) { return kUnexpectedFailure; }
+}
+
+// Silhouette from an eye point (OURS): as above for a perspective view from `eye[0..3]`.
+// Same results and refusals; a torus is refused (-8).
+extern "C" std::int32_t narwhal_occt_adapter_silhouette_from(
+    const std::uint8_t* input, std::size_t length, const double* eye, std::uint32_t format,
+    std::uint8_t* output, std::size_t capacity, std::size_t* required) noexcept {
+  if (input == nullptr || length == 0 || eye == nullptr || required == nullptr ||
+      (capacity != 0 && output == nullptr))
+    return kInvalidArgument;
+  *required = 0;
+  try {
+    const gp_Pnt e(eye[0], eye[1], eye[2]);
+    const TopoDS_Shape out =
+        silhouette_candidate(deserialize_shape(input, length), gp_Dir(0, 0, 1), &e);
     std::ostringstream stream(std::ios::out | std::ios::binary);
     BinTools::Write(out, stream, false, false, static_cast<BinTools_FormatVersion>(format));
     if (!stream.good()) return kKernelFailure;

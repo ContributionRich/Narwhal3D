@@ -9,7 +9,7 @@
 //! (narwhal3d/automation_host.py). The environment is consumed once.
 
 use narwhal_automation::host_service::{Channel, Service};
-use narwhal_host_automation::{Bevel, HostAutomation, Produced, Producer, Solid};
+use narwhal_host_automation::{Bevel, HostAutomation, Op, Produced, Producer, Solid};
 use narwhal_host_document as hd;
 use std::time::Instant;
 
@@ -42,7 +42,20 @@ pub struct HostSolids;
 /// `modeling_solid_unverified`.
 fn solid_supported(solid: &str, exact: bool, core_linked: bool) -> bool {
     if exact {
-        core_linked && matches!(solid, "box" | "sphere" | "cylinder" | "cone" | "bevel")
+        core_linked
+            && matches!(
+                solid,
+                "box"
+                    | "sphere"
+                    | "cylinder"
+                    | "cone"
+                    | "bevel"
+                    | "boolean"
+                    | "extrude"
+                    | "revolve"
+                    | "pipe"
+                    | "loft"
+            )
     } else {
         solid == "box"
     }
@@ -100,6 +113,156 @@ impl Producer for HostSolids {
     ) -> Result<Produced, &'static str> {
         bevelled(doc, source, bevel, layer)
     }
+    fn op(
+        &mut self,
+        doc: &hd::Document,
+        op: &Op<'_>,
+        layer: hd::Id,
+    ) -> Result<(Produced, bool), &'static str> {
+        kernel_op(doc, op, layer)
+    }
+}
+
+/// An exact solid operand's recipe: its own recipe when that replays to exactly its shape
+/// (so the result's recipe tree stays a tree), else its exact master as a native leaf.
+#[cfg(feature = "exact")]
+fn operand(doc: &hd::Document, source: &hd::Object) -> Result<serde_json::Value, &'static str> {
+    const NEED: &str = "command_exact_representation_required";
+    let shape = match &source.master {
+        Some(m) => m.bintools.clone(),
+        None => doc.exact_shape_of(source.id).map_err(|_| NEED)?,
+    };
+    let own = source.geometry.recipe().filter(|r| {
+        crate::exact::replay(r).is_ok_and(|b| hd::same_parts(&b, &shape).unwrap_or(false))
+    });
+    match own {
+        Some(r) => serde_json::from_str(r).map_err(|_| "modeling_solid_unverified"),
+        None => crate::app::native_master(&shape).map_err(|_| "modeling_solid_unverified"),
+    }
+}
+
+/// A curve source (document object or unpublished intermediate) as the app's exact
+/// NURBS curve; anything else is refused by name.
+#[cfg(feature = "exact")]
+fn curve_of(
+    doc: &hd::Document,
+    o: &hd::Object,
+) -> Result<crate::document::NurbsCurve, &'static str> {
+    let bytes = match doc.object(o.id) {
+        Some(_) => doc.geometry_archive(o.id).map_err(|_| "object_not_found")?,
+        None => match &o.geometry.payload {
+            hd::Payload::Archive(b) => b.clone(),
+            _ => return Err("curve_source_required"),
+        },
+    };
+    match hd::display::decode(&bytes) {
+        Ok(hd::display::DisplayGeometry::Curve(c)) => Ok(crate::document::NurbsCurve {
+            order: c.order,
+            knots: c.knots.clone(),
+            cvs: c.cvs.clone(),
+            rational: c.rational,
+        }),
+        _ => Err("curve_source_required"),
+    }
+}
+
+/// MEASURED (the Extrude / Revolve / Pipe / Loft / Boolean commands' recipes, app.rs
+/// `Effect::*`): the same OCCT recipe tree, replayed and measured. A result asked to be
+/// solid must measure airtight; otherwise it is refused, never capped by guess.
+#[cfg(feature = "exact")]
+fn kernel_op(
+    doc: &hd::Document,
+    op: &Op<'_>,
+    layer: hd::Id,
+) -> Result<(Produced, bool), &'static str> {
+    use serde_json::{json, Value};
+    const UNVERIFIED: &str = "modeling_solid_unverified";
+    let (recipe, want_solid) = match op {
+        Op::Boolean { a, b, kind } => {
+            let name = match kind {
+                narwhal_host_automation::BooleanKind::Union => "UNION",
+                narwhal_host_automation::BooleanKind::Difference => "DIFFERENCE",
+                narwhal_host_automation::BooleanKind::Intersection => "INTERSECTION",
+            };
+            (
+                json!({"kind":"boolean","op":name,"a":operand(doc, a)?,"b":operand(doc, b)?}),
+                true,
+            )
+        }
+        Op::Extrude {
+            profile,
+            dir,
+            solid,
+        } => {
+            let c = curve_of(doc, profile)?;
+            (
+                json!({"kind":"extrusion","profile":crate::app::extrusion_profile(&c),
+                    "dir":dir,"both":false,"solid":solid}),
+                *solid,
+            )
+        }
+        Op::Revolve {
+            profile,
+            origin,
+            axis,
+            angle,
+            solid,
+        } => {
+            let c = curve_of(doc, profile)?;
+            (
+                json!({"kind":"revolve","profile":crate::app::curve_profile(&c),
+                    "origin":origin,"axis":axis,"angle":angle}),
+                *solid,
+            )
+        }
+        Op::Pipe { rail, radius, cap } => {
+            let c = curve_of(doc, rail)?;
+            (
+                json!({"kind":"pipe","rail":crate::app::curve_profile(&c),"radius":radius,
+                    "cap": if *cap { "Flat" } else { "None" },"blend":"Local"}),
+                *cap,
+            )
+        }
+        Op::Loft { sections } => {
+            let curves = sections
+                .iter()
+                .map(|o| curve_of(doc, o))
+                .collect::<Result<Vec<_>, _>>()?;
+            let curves: Vec<Value> = crate::app::align_loft_sections(&curves)
+                .iter()
+                .map(crate::app::nurbs_profile)
+                .collect();
+            (
+                json!({"kind":"loft","curves":curves,"style":"Normal","closed":false}),
+                false,
+            )
+        }
+    };
+    let text = recipe.to_string();
+    let bytes = crate::exact::replay(&text).map_err(|_| "modeling_kernel_refused")?;
+    let master = hd::Master::measure(bytes.into()).map_err(|_| UNVERIFIED)?;
+    let airtight = master.summary.get("airtight") == Some(&json!(true));
+    let volume = master.summary.get("volume").and_then(Value::as_f64);
+    let solid = match (airtight, volume) {
+        (true, Some(v)) if v.is_finite() && v > 0.0 => true,
+        _ if want_solid => return Err(UNVERIFIED),
+        _ => false,
+    };
+    let object = doc
+        .object_from_master(master, layer, Some(&text))
+        .map_err(|_| UNVERIFIED)?;
+    Ok((
+        Produced {
+            object,
+            volume: volume.unwrap_or(0.0),
+        },
+        solid,
+    ))
+}
+
+#[cfg(not(feature = "exact"))]
+fn kernel_op(_: &hd::Document, _: &Op<'_>, _: hd::Id) -> Result<(Produced, bool), &'static str> {
+    Err("native_kernel_operation_unavailable")
 }
 
 /// The FilletEdge / ChamferEdge recipe on the source's own recipe. Edge indices are those of
@@ -881,6 +1044,275 @@ mod sub_object_tests {
             .to_string();
         assert_eq!(r.doc.object_ids().len(), 1);
         assert_eq!(r.parts(&id, "faces", 32).0.len(), 6 + 12 + 8);
+    }
+}
+
+#[cfg(test)]
+mod kernel_op_tests {
+    // The kernel helpers serve the exact-only tests; the default build keeps the refusals.
+    #![cfg_attr(not(feature = "exact"), allow(dead_code, unused_imports))]
+    //! The AI ops served by the recipe kernel, and the array/mirror master fix (ai-eval B1,
+    //! B3, B4, B5, B7, B8).
+    use super::*;
+    use narwhal_automation::host_service::Outcome;
+    use serde_json::{json, Value};
+    use std::f64::consts::PI;
+
+    struct Rig {
+        auto: HostAutomation,
+        doc: hd::Document,
+        facts: HostFacts,
+        n: usize,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            static SESSIONS: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(1 << 40);
+            let s = SESSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let doc = crate::authority::Authority::new().unwrap().doc;
+            let mut auto = HostAutomation::new("0.37-test", &format!("{s:032x}"), true).unwrap();
+            auto.set_producer(Box::new(HostSolids));
+            auto.set_inspector(Box::new(crate::ai::HostInspector));
+            let facts = HostFacts {
+                ui_ready: true,
+                current_layer: Some(doc.current_layer()),
+                ..Default::default()
+            };
+            Rig {
+                auto,
+                doc,
+                facts,
+                n: 0,
+            }
+        }
+        fn call(&mut self, tool: &str, args: Value) -> Value {
+            let args = args.to_string();
+            match self
+                .auto
+                .execute(&mut self.doc, &self.facts, tool, args.as_bytes())
+            {
+                Outcome::Result(bytes) => serde_json::from_slice(&bytes).unwrap(),
+                Outcome::Error(code) => json!({"error": code}),
+                _ => panic!("{tool}: the session closed"),
+            }
+        }
+        /// Stages `steps` (the last one published) and approves; the applied output.
+        fn run(&mut self, steps: Value) -> Value {
+            self.n += 1;
+            let id = format!("k{}", self.n);
+            let reply = self.call(
+                "narwhal.model",
+                json!({"request_id":id,"batch":{"label":"AI","steps":steps}}),
+            );
+            assert_eq!(reply["status"], "awaiting_local_review", "{reply}");
+            let _ = self.auto.decide(&mut self.doc, &self.facts, true);
+            let polled = self.call("narwhal.model_result", json!({"request_id":id}));
+            let out = polled["result"]["output"].clone();
+            assert!(out.is_object(), "{polled}");
+            out
+        }
+        fn inspect(&mut self, id: &str) -> Value {
+            self.call("narwhal.inspect", json!({"object_id":id}))
+        }
+        fn only(&mut self, out: &Value) -> Value {
+            assert_eq!(out["applied"], true, "{out}");
+            let objects = out["objects"].as_array().unwrap();
+            let id = objects.last().unwrap()["object_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            self.inspect(&id)
+        }
+    }
+
+    fn step(id: &str, publish: bool, action: Value) -> Value {
+        json!({"id":id,"name":id,"publish":publish,"replace":null,"action":action})
+    }
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() <= 1e-6 * b.abs().max(1.0)
+    }
+    fn lo(v: &Value) -> [f64; 3] {
+        serde_json::from_value(v["bounds"][0].clone()).unwrap()
+    }
+
+    /// B3: every array/mirror copy of an exact solid measures at ITS place, not the
+    /// source's (the copy used to keep the source master).
+    #[cfg(feature = "exact")]
+    #[test]
+    fn array_and_mirror_copies_carry_moved_masters() {
+        let mut r = Rig::new();
+        let out = r.run(json!([step(
+            "c",
+            true,
+            json!({"op":"cylinder",
+            "center":[38,0,0],"radius":2,"height":5})
+        )]));
+        let src = out["objects"][0]["object_id"].as_str().unwrap().to_string();
+        let out = r.run(json!([step(
+            "a",
+            true,
+            json!({"op":"array","source":src,
+            "kind":"polar","count":7,"axis_origin":[0,0,0],"axis_direction":[0,0,1],
+            "angle_degrees":360})
+        )]));
+        assert_eq!(out["applied"], true, "{out}");
+        let mut seen = vec![lo(&r.inspect(&src))];
+        for o in out["objects"].as_array().unwrap() {
+            let got = r.inspect(o["object_id"].as_str().unwrap());
+            assert_eq!(got["face_types"], json!({"CYLINDER":1,"PLANE":2}), "{got}");
+            let p = lo(&got);
+            assert!(
+                seen.iter().all(|q| (p[0] - q[0]).hypot(p[1] - q[1]) > 1.0),
+                "a copy on top of another: {p:?} in {seen:?}"
+            );
+            seen.push(p);
+        }
+        assert_eq!(seen.len(), 8);
+        let out = r.run(json!([step(
+            "m",
+            true,
+            json!({"op":"mirror","source":src,
+            "origin":[50,0,0],"normal":[1,0,0]})
+        )]));
+        let got = r.only(&out);
+        assert!(
+            close(lo(&got)[0], 60.0),
+            "mirror of x 36..40 across 50: {got}"
+        );
+        assert!(
+            close(got["volume"].as_f64().unwrap(), PI * 4.0 * 5.0),
+            "{got}"
+        );
+    }
+
+    /// What the in-app prompt says is refused is refused by name before review.
+    #[test]
+    fn thickness_is_refused_by_name_not_staged() {
+        let mut r = Rig::new();
+        let reply = r.call(
+            "narwhal.model",
+            json!({"request_id":"t1","batch":{"label":"Shell","steps":[
+                step("b", false, json!({"op":"box","origin":[0,0,0],"size":[10,10,10]})),
+                step("t", true, json!({"op":"thickness","source":"b","distance":1}))]}}),
+        );
+        assert_eq!(
+            reply["code"], "native_kernel_operation_unavailable",
+            "{reply}"
+        );
+        assert!(r.auto.pending_review().is_none(), "{reply}");
+    }
+
+    /// B1: a box minus a through cylinder is ONE exact drilled solid.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn boolean_difference_and_union_are_exact() {
+        let mut r = Rig::new();
+        let out = r.run(json!([
+            step(
+                "p",
+                false,
+                json!({"op":"box","origin":[0,0,0],"size":[60,40,5]})
+            ),
+            step(
+                "h",
+                false,
+                json!({"op":"cylinder","center":[10,10,-1],"radius":2.25,"height":7})
+            ),
+            step(
+                "d",
+                true,
+                json!({"op":"boolean","left":"p","right":"h","kind":"difference"})
+            ),
+        ]));
+        let got = r.only(&out);
+        assert_eq!(got["face_types"], json!({"PLANE":6,"CYLINDER":1}), "{got}");
+        assert_eq!(got["airtight"], true, "{got}");
+        let v = got["volume"].as_f64().unwrap();
+        assert!(close(v, 12000.0 - PI * 2.25 * 2.25 * 5.0), "{v}");
+        assert_eq!(r.doc.object_ids().len(), 1, "operands stay unpublished");
+        let out = r.run(json!([
+            step(
+                "a",
+                false,
+                json!({"op":"box","origin":[0,0,0],"size":[60,40,5]})
+            ),
+            step(
+                "b",
+                false,
+                json!({"op":"box","origin":[0,0,0],"size":[5,40,30]})
+            ),
+            step(
+                "u",
+                true,
+                json!({"op":"boolean","left":"a","right":"b","kind":"union"})
+            ),
+        ]));
+        let got = r.only(&out);
+        assert_eq!(got["airtight"], true, "{got}");
+        let v = got["volume"].as_f64().unwrap();
+        assert!(close(v, 12000.0 + 5.0 * 40.0 * 25.0), "{v}");
+    }
+
+    /// B5/B4/B7/B8: extrude, revolve, pipe and loft of curve steps are exact.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn extrude_revolve_pipe_and_loft_are_exact() {
+        let mut r = Rig::new();
+        let circle = |c: [f64; 3], rad: f64| json!({"op":"circle","center":c,"radius":rad});
+        let out = r.run(json!([
+            step("c", false, circle([0.0, 0.0, 0.0], 4.0)),
+            step(
+                "e",
+                true,
+                json!({"op":"extrude","source":"c","distance":10,
+                "direction":[0,0,1],"solid":true})
+            ),
+        ]));
+        let got = r.only(&out);
+        assert_eq!(got["face_types"], json!({"CYLINDER":1,"PLANE":2}), "{got}");
+        assert!(
+            close(got["volume"].as_f64().unwrap(), PI * 16.0 * 10.0),
+            "{got}"
+        );
+
+        let out = r.run(json!([
+            step("c", false, circle([20.0, 0.0, 0.0], 3.0)),
+            step(
+                "v",
+                true,
+                json!({"op":"revolve","source":"c","axis_start":[0,0,0],
+                "axis_end":[0,1,0],"start_degrees":0,"end_degrees":360,"solid":true})
+            ),
+        ]));
+        let got = r.only(&out);
+        assert_eq!(got["face_types"], json!({"TORUS":1}), "{got}");
+        let torus = 2.0 * PI * PI * 20.0 * 9.0;
+        assert!(close(got["volume"].as_f64().unwrap(), torus), "{got}");
+
+        let out = r.run(json!([
+            step("c", false, circle([0.0, 0.0, 0.0], 20.0)),
+            step(
+                "p",
+                true,
+                json!({"op":"pipe","source":"c","radius":3,"cap":true})
+            ),
+        ]));
+        let got = r.only(&out);
+        assert_eq!(got["face_types"], json!({"TORUS":1}), "{got}");
+        assert!(close(got["volume"].as_f64().unwrap(), torus), "{got}");
+
+        let out = r.run(json!([
+            step("a", false, circle([0.0, 0.0, 0.0], 3.0)),
+            step("b", false, circle([0.0, 0.0, 2.0], 2.0)),
+            step("c", false, circle([0.0, 0.0, 5.0], 1.0)),
+            step("l", true, json!({"op":"loft","sections":["a","b","c"]})),
+        ]));
+        let got = r.only(&out);
+        assert_eq!(got["valid"], true, "{got}");
+        assert_eq!(got["airtight"], false, "a loft is an open skin: {got}");
+        let faces = got["face_types"].as_object().unwrap();
+        assert!(!faces.contains_key("PLANE") && faces.len() == 1, "{got}");
     }
 }
 

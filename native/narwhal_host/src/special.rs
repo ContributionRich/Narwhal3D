@@ -14,7 +14,7 @@
 //! * A light that is on lights the Rendered display when the document has any (else the
 //!   headlight does). OURS: the widgets' shapes and sizes (a point light's star, a spot
 //!   light's cone to its target, a directional light's arrow, a rectangular light's
-//!   rectangle with its direction).
+//!   rectangle with its direction, a linear light's line with a ring at each end).
 use crate::document::Geometry;
 use narwhal_host_document as hd;
 use narwhal_host_document::display::{self as d, ClippingPlane, Light};
@@ -222,7 +222,15 @@ pub fn light_widget(l: &Light) -> Geometry {
             let (x, y) = frame(unit(dir));
             lines.push(circle(p, x, y, 0.15 * size));
         }
-        d::LIGHT_RECTANGULAR | d::LIGHT_LINEAR => {
+        d::LIGHT_LINEAR => {
+            let end = add(p, l.length);
+            let (x, y) = frame(unit(l.length));
+            let r = 0.05 * norm(l.length);
+            lines.push(vec![p, end]);
+            lines.push(circle(p, x, y, r));
+            lines.push(circle(end, x, y, r));
+        }
+        d::LIGHT_RECTANGULAR => {
             let (a, b) = (l.length, l.width);
             let k = [p, add(p, a), add(add(p, a), b), add(p, b)];
             lines.push(vec![k[0], k[1], k[2], k[3], k[0]]);
@@ -330,6 +338,15 @@ fn clips_view(doc: &crate::document::Document, c: &Clip, k: usize) -> bool {
     let mine = view_id(k);
     let file = doc.view_ids.get(k).copied();
     c.viewports.iter().any(|v| *v == mine || Some(*v) == file)
+}
+
+/// The clipping planes that are on and clip pane `k`.
+pub fn planes_clipping(doc: &crate::document::Document, k: usize) -> Vec<[u8; 16]> {
+    doc.clips
+        .iter()
+        .filter(|c| clips_view(doc, c, k))
+        .map(|c| c.id)
+        .collect()
 }
 
 /// The plane equations clipping pane `k`.

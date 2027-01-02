@@ -60,7 +60,7 @@ impl App {
     /// Fills the strip's tabs (called by `sync`).
     pub(super) fn viewport_tabs(&self, marks: &mut Marks) {
         marks.tab_area = self.scene.area;
-        let labels: Vec<&str> = self.scene.views.iter().map(|v| v.camera.label()).collect();
+        let labels: Vec<&str> = self.scene.views.iter().map(|v| v.label()).collect();
         marks.tabs = tab_order(&labels)
             .into_iter()
             .map(|k| (labels[k].to_string(), Some(k), k == self.scene.active))
@@ -142,7 +142,7 @@ impl App {
         self.mode = self.scene.views[k].mode;
         self.sync_cplane();
         if changed {
-            let label = self.scene.views[k].camera.label();
+            let label = self.scene.views[k].label();
             self.hud
                 .cmd
                 .message(format!("Activated the {label} viewport"));

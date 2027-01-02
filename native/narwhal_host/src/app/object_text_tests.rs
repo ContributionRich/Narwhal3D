@@ -70,7 +70,7 @@ fn one_of_each(a: &mut App) {
         "Circle\n10,0,0\n2\n",
         "Curve\n0,10,0\n1,11,0\n2,10,0\n3,11,0\n\n",
         "Plane\n20,0,0\n23,2,0\n",
-        "MeshBox\n30,0,0\n32,2,0\n2\n1\n1\n1\n",
+        "MeshBox\nXCount=1\nYCount=1\nZCount=1\n30,0,0\n32,2,0\n2\n",
         "Text\n40,1,0\nabc\n",
         "Leader\n50,0,0\n51,1,0\n52,1,0\n\nnote\n",
         "Dim\n60,0,0\n63,0,0\n61,1,0\n",

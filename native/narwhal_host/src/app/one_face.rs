@@ -3,14 +3,21 @@
 //! mesh that changes its faces and moves no vertex (`narwhal_pure_core::mesh_insert`), in the
 //! stored mesh, as ONE Undo step.
 //!
+//! Reference help (InsertPoint): points are picked on edges, repeatedly, and add vertices
+//! and edges; Undo removes the last picked point. A point on an edge goes into every face
+//! with that side (`narwhal_pure_core::mesh_edge_chain`), and two points picked in a row
+//! on one face are joined by an edge that splits it. Each pick is its own Undo step; the
+//! command runs until Enter.
+//!
 //! OURS (reported):
-//! - InsertPoint takes a click on a face or a typed point that lies on one within the
+//! - InsertPoint also takes a click inside a face or a typed point that lies on one within the
 //!   document's tolerance. On a side of a face every face with that side is split, so the mesh
 //!   stays welded; an unwelded seam is two sides, and only the picked one is split.
 //! - The new vertex's normal, colour and texture data are interpolated.
 //! - PatchSingleFace makes a triangle or a quad, the only faces a mesh here stores: a hole
 //!   with more sides is refused, with a pointer to FillMeshHole.
 use super::*;
+use narwhal_pure_core::mesh_edge_chain::{Chain, Picked};
 use narwhal_pure_core::mesh_holes::{fill_hole, MAX_EDGES};
 use narwhal_pure_core::mesh_insert::{insert_point, nearest_place, place_on, single_face, Place};
 
@@ -19,6 +26,18 @@ const PATCH: &str = "PatchSingleFace";
 
 impl App {
     pub(super) fn insert_point_click(&mut self, x: f64, y: f64) -> Changed {
+        if let Some((id, e)) = self.mesh_edge_at(x, y) {
+            let ray = self.view_camera(x, y).map(|c| c.ray(x, y));
+            let ends = self.history.authority.as_ref().and_then(|a| {
+                let (v, _) = a.doc.mesh_faces(id).ok()?;
+                Some((*v.get(e[0] as usize)?, *v.get(e[1] as usize)?))
+            });
+            if let (Some((o, d)), Some((a, b))) = (ray, ends) {
+                if let Some(t) = split_parameter(a, b, SplitAt::Ray(o, d)) {
+                    return self.insert_point_on_edge(id, e, t.clamp(0.0, 1.0));
+                }
+            }
+        }
         let hit = self.view_camera(x, y).map(|c| c.ray(x, y)).and_then(|r| {
             let meshes = self.pickable_meshes();
             (meshes.into_iter())
@@ -39,6 +58,24 @@ impl App {
     }
 
     pub(super) fn insert_point_typed(&mut self, p: P3) -> Changed {
+        let tol = self.model_tolerance();
+        let on_edge = (self.pickable_meshes().into_iter())
+            .flat_map(|(id, v, f)| {
+                let edges: Vec<[u32; 2]> = mesh_edit::edges(&f).into_keys().collect();
+                edges.into_iter().filter_map(move |e| {
+                    let (a, b) = (v[e[0] as usize], v[e[1] as usize]);
+                    let t = split_parameter(a, b, SplitAt::Point(p))?.clamp(0.0, 1.0);
+                    let q = [0, 1, 2].map(|k| (1.0 - t) * a[k] + t * b[k]);
+                    let d = (0..3).map(|k| (q[k] - p[k]).powi(2)).sum::<f64>().sqrt();
+                    Some((d, id, e, t))
+                })
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((d, id, e, t)) = on_edge {
+            if d <= tol {
+                return self.insert_point_on_edge(id, e, t);
+            }
+        }
         let near = (self.pickable_meshes().into_iter())
             .filter_map(|(id, v, f)| {
                 nearest_place(&v, &f, p).map(|(k, place, d)| (d, id, k, place))
@@ -53,6 +90,96 @@ impl App {
                 self.curve_tool_say(said, false)
             }
         }
+    }
+
+    /// A pick on edge `e` of mesh `id` at `t` along it: a new vertex there, joined to the
+    /// previous pick; at an end, the vertex there is what the next pick is joined to.
+    fn insert_point_on_edge(&mut self, id: hd::Id, e: [u32; 2], t: f64) -> Changed {
+        let name = self.label_of(id);
+        let read = self
+            .history
+            .authority
+            .as_ref()
+            .expect("read")
+            .doc
+            .mesh_faces(id);
+        let Ok((mut v, f)) = read else {
+            return self.curve_tool_say(format!("{INSERT}: '{name}' cannot be read"), false);
+        };
+        let s = self.mesh_session();
+        let mut chain = match s.chain.take() {
+            Some((on, c)) if on == id => c,
+            _ => Chain::new(&f),
+        };
+        let before = chain.clone();
+        let (a, b) = (v[e[0] as usize], v[e[1] as usize]);
+        if t <= SPLIT_END || t >= 1.0 - SPLIT_END {
+            let k = if t <= SPLIT_END { e[0] } else { e[1] };
+            if !chain.at_vertex(k) {
+                self.mesh_session().chain = Some((id, chain));
+                let said =
+                    format!("{INSERT}: there is a vertex already; the next point is joined to it");
+                return self.curve_tool_say(said, false);
+            }
+            let faces = chain.faces();
+            let doc = &self.history.authority.as_ref().expect("read").doc;
+            let archive = doc.mesh_archive_with_faces(id, &faces);
+            let said = format!("{INSERT}: added an edge to '{name}'");
+            return self.insert_point_made(id, (before, chain), archive, (v, faces), said);
+        }
+        let m = v.len() as u32;
+        let Picked::Added { joined } = chain.add_on_edge(e[0], e[1], m) else {
+            self.mesh_session().chain = Some((id, before));
+            return self.curve_tool_say(format!("{INSERT}: no face uses that edge"), false);
+        };
+        let faces = chain.faces();
+        let doc = &self.history.authority.as_ref().expect("read").doc;
+        let archive = doc.mesh_archive_with_edge_vertex(id, e, t, &faces);
+        v.push([0, 1, 2].map(|k| (1.0 - t) * a[k] + t * b[k]));
+        let said = if joined {
+            format!("{INSERT}: added a vertex and an edge to '{name}'")
+        } else {
+            format!("{INSERT}: added a vertex to '{name}'")
+        };
+        self.insert_point_made(id, (before, chain), archive, (v, faces), said)
+    }
+
+    /// An edge pick stored (its own Undo step); the chain goes on from it.
+    fn insert_point_made(
+        &mut self,
+        id: hd::Id,
+        (before, after): (Chain, Chain),
+        archive: hd::Result<std::sync::Arc<[u8]>>,
+        mesh: (Vec<P3>, Vec<Face>),
+        said: String,
+    ) -> Changed {
+        let s = self.mesh_session();
+        s.chain_undo.push((id, before));
+        s.chain = Some((id, after));
+        let c = self.one_face_made(INSERT, id, archive, mesh, said, true);
+        if !c.geometry {
+            if let Some(s) = self.crv_tool.as_mut().and_then(|r| r.mesh.as_deref_mut()) {
+                s.chain = s.chain_undo.pop();
+            }
+        }
+        c
+    }
+
+    /// `Undo` (reference help: removes the last picked point): the last pick's Undo
+    /// step is undone and the chain is as it was before it.
+    pub(super) fn insert_point_undo(&mut self) -> Changed {
+        let Some((id, before)) = self.mesh_session().chain_undo.pop() else {
+            return self.curve_tool_say(format!("{INSERT}: nothing to undo"), false);
+        };
+        let done = self.history.undo(&mut self.scene.doc);
+        self.scene.rebuild();
+        self.mesh_session().chain = Some((id, before));
+        let said = if done {
+            format!("{INSERT}: removed the last point")
+        } else {
+            format!("{INSERT}: nothing to undo")
+        };
+        self.curve_tool_say(said, done)
     }
 
     fn insert_point_at(&mut self, id: hd::Id, face: usize, place: Place) -> Changed {
@@ -73,7 +200,9 @@ impl App {
             "{INSERT}: added a vertex and {} to '{name}'",
             count(more, "face")
         );
-        self.one_face_made(INSERT, id, archive, (v, new.faces), said)
+        // The faces changed under any chain: the next edge pick starts a new one.
+        self.mesh_session().chain = None;
+        self.one_face_made(INSERT, id, archive, (v, new.faces), said, true)
     }
 
     pub(super) fn patch_single_face(&mut self, id: hd::Id, e: [u32; 2]) -> Changed {
@@ -89,7 +218,7 @@ impl App {
                     f.push(face);
                     let archive = doc.mesh_archive_with_faces(id, &f);
                     let said = format!("{PATCH}: closed a hole of '{name}' with one face");
-                    return self.one_face_made(PATCH, id, archive, (v, f), said);
+                    return self.one_face_made(PATCH, id, archive, (v, f), said, false);
                 }
                 None => format!("that hole has {} sides, and {more}", new.len() + 2),
             },
@@ -107,7 +236,7 @@ impl App {
         self.curve_tool_say(format!("{PATCH}: {why}; pick another"), false)
     }
 
-    /// The changed mesh stored and shown; the command ends.
+    /// The changed mesh stored and shown; the command ends unless `keep`.
     fn one_face_made(
         &mut self,
         command: &str,
@@ -115,6 +244,7 @@ impl App {
         archive: hd::Result<std::sync::Arc<[u8]>>,
         (vertices, faces): (Vec<P3>, Vec<Face>),
         said: String,
+        keep: bool,
     ) -> Changed {
         let archive = match archive {
             Ok(a) => a,
@@ -138,6 +268,7 @@ impl App {
         }
         self.scene.rebuild();
         match done {
+            Ok(_) if keep => self.curve_tool_say(said, true),
             Ok(_) => self.curve_tool_end(said, true),
             Err(e) => self.curve_tool_end(format!("{command}: {e}; nothing changed"), false),
         }
@@ -168,7 +299,10 @@ mod tests {
         a.scene.selected.clear();
         let steps = undos(&a);
         typed(&mut a, "InsertPoint\n");
-        assert_eq!(a.prompt(), "Point on a mesh face:");
+        assert_eq!(
+            a.prompt(),
+            "Pick points on mesh edges or faces. Press Enter when done:"
+        );
         click_at(&mut a, [9., 9., 0.]);
         assert_eq!(
             last(&a),
@@ -182,16 +316,17 @@ mod tests {
         typed(&mut a, "4,4,0\n");
         assert_eq!(
             last(&a),
-            "InsertPoint: there is a vertex already; pick another point"
+            "InsertPoint: there is a vertex already; the next point is joined to it"
         );
         assert_eq!((undos(&a), stored(&a, id).0.len()), (steps, 4));
-        click_at(&mut a, [1., 3., 0.]);
+        // Typed: a click this near the side would pick the edge.
+        typed(&mut a, "1,3,0\n");
         assert!(
             last(&a).starts_with("InsertPoint: added a vertex and 3 faces to"),
             "{}",
             last(&a)
         );
-        assert!(a.crv_tool.is_none());
+        assert!(a.crv_tool.is_some(), "points are picked until Enter");
         let (v, f) = stored(&a, id);
         assert_eq!(f, [[0, 1, 4, 4], [1, 2, 4, 4], [2, 3, 4, 4], [3, 0, 4, 4]]);
         assert_eq!(v[..4], SQUARE);
@@ -208,8 +343,47 @@ mod tests {
         };
         assert_eq!((vertices.clone(), triangles.len()), (v, 4));
         assert_eq!(undos(&a), steps + 1);
-        typed(&mut a, "Undo\n");
+        typed(&mut a, "\nUndo\n");
         assert_eq!(stored(&a, id), (SQUARE.to_vec(), vec![[0, 1, 2, 3]]));
+    }
+
+    /// Reference help: points picked on edges, repeatedly, add vertices and edges; Undo
+    /// removes the last point. Two points on opposite sides of a quad: two quads.
+    #[test]
+    fn insert_point_on_two_edges_joins_them_and_keeps_running() {
+        let mut a = app();
+        let id = add(&mut a, &SQUARE, &[[0, 1, 2, 3]]);
+        a.scene.selected.clear();
+        let steps = undos(&a);
+        typed(&mut a, "InsertPoint\n2,0,0\n");
+        assert!(
+            last(&a).starts_with("InsertPoint: added a vertex to "),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(stored(&a, id).1.len(), 3, "a fan until the next point");
+        typed(&mut a, "2,4,0\n");
+        assert!(
+            last(&a).starts_with("InsertPoint: added a vertex and an edge"),
+            "{}",
+            last(&a)
+        );
+        let (v, f) = stored(&a, id);
+        assert_eq!(f, [[4, 1, 2, 5], [5, 3, 0, 4]]);
+        assert_eq!((v[4], v[5]), ([2., 0., 0.], [2., 4., 0.]));
+        assert!(a.crv_tool.is_some(), "still running until Enter");
+        assert_eq!(undos(&a), steps + 2);
+        assert!(a.prompt().contains("Undo"), "{}", a.prompt());
+        typed(&mut a, "Undo\n");
+        assert_eq!(stored(&a, id).1.len(), 3, "{}", last(&a));
+        assert_eq!(undos(&a), steps + 1);
+        // The chain goes on from the first point again.
+        typed(&mut a, "0,2,0\n");
+        assert!(last(&a).contains("and an edge"), "{}", last(&a));
+        // A pentagon (a fan of three) and the corner triangle cut off.
+        assert_eq!(stored(&a, id).1.len(), 4, "{:?}", stored(&a, id).1);
+        typed(&mut a, "\n");
+        assert!(a.crv_tool.is_none());
     }
 
     #[test]

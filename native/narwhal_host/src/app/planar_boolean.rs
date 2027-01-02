@@ -3,6 +3,11 @@
 //! enclose, of exact pieces of them. The geometry is `narwhal_pure_core::curve_regions`; the
 //! prompt runs with the curve tools (`curves1`).
 //!
+//! Planar surfaces (reference help: "merges two overlapping planar surfaces into a single
+//! surface", with the first one's properties): when the inputs are one-face planar
+//! surfaces, the union is PlanarDifference's exact route (`planar_bool`): their exact
+//! borders united, the outlines made exact planar faces.
+//!
 //! OURS: a curve that is a boundary already stays the object it is, whatever `DeleteInput` is;
 //! new curves go on the current layer; a curve that crosses itself is refused.
 use super::curve_boolean::{exact_curve, joined_outline, refused};
@@ -71,6 +76,18 @@ impl App {
     }
 
     fn planar_union_made(&mut self, ids: &[hd::Id], s: Session) -> Result<(String, bool), String> {
+        let surface =
+            |g: Option<Geometry>| matches!(g, Some(Geometry::Solid(_) | Geometry::Brep { .. }));
+        if ids.iter().any(|id| surface(self.geometry_of(*id))) {
+            use narwhal_pure_core::curve_regions::Planar;
+            let (n, _) = self.planar_bool_run(Planar::Union, ids, &[], s.delete_input)?;
+            let what = if n == 1 {
+                "1 surface".into()
+            } else {
+                format!("{n} surfaces")
+            };
+            return Ok((format!("added {what}"), true));
+        }
         let tolerance = self.model_tolerance();
         let names: Vec<String> = ids.iter().map(|id| self.label_of(*id)).collect();
         let mut curves = Vec::new();
@@ -266,6 +283,61 @@ mod tests {
         assert!(after.1.contains(&before.1[2]), "the same object");
         typed(&mut a, "Undo\n");
         assert_eq!(state(&a), before);
+    }
+
+    /// Reference help: PlanarUnion merges overlapping planar SURFACES into one surface with
+    /// the first one's properties. Two squares (area 4 each, overlap 1): ONE exact plane
+    /// face whose border encloses 7, on the first input's layer, in one Undo step.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn planar_union_of_planar_surfaces_is_one_exact_planar_face() {
+        let mut a = drawn("Plane\n0,0,0\n2,2,0\nPlane\n1,1,0\n3,3,0\n");
+        let first = hd::Id(a.scene.doc.objects[0].id);
+        let auth = a.history.authority.as_mut().unwrap();
+        let mut o = auth.doc.object(first).unwrap().clone();
+        o.attributes.name = "first".into();
+        let mut tx = auth.doc.begin("name");
+        tx.replace_object(o).unwrap();
+        tx.commit();
+        a.history.refresh(&mut a.scene.doc).unwrap();
+        a.scene.selected = vec![0, 1];
+        // Undo is checked on the objects and their exact shapes (a display proxy is
+        // rebuilt from the shape and may list its trims another way).
+        let exact = |a: &App| {
+            let doc = &a.history.authority.as_ref().unwrap().doc;
+            let all = a.scene.doc.objects.iter();
+            all.map(|o| {
+                (
+                    o.id_string(),
+                    doc.exact_shape_of(hd::Id(o.id)).unwrap().to_vec(),
+                )
+            })
+            .collect::<Vec<_>>()
+        };
+        let (before, shapes) = (state(&a), exact(&a));
+        typed(&mut a, "PlanarUnion\n");
+        assert_eq!(last(&a), "PlanarUnion: added 1 surface");
+        assert_eq!(a.scene.doc.objects.len(), 1, "inputs deleted");
+        assert_eq!(state(&a).0, before.0 + 1, "one Undo step");
+        let id = hd::Id(a.scene.doc.objects[0].id);
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        assert_eq!(doc.object(id).unwrap().attributes.name, "first");
+        let bytes = doc.exact_shape_of(id).unwrap().to_vec();
+        let i = crate::exact::inspect_brep(&bytes).unwrap();
+        assert_eq!((i.face_count, i.kinds[0]), (1, 1), "one exact plane face");
+        let src = crate::exact::Source::Master(bytes);
+        let c = super::super::planar_bool::planar_border(&src, 1e-6).unwrap();
+        let p: Vec<P3> = (c.cvs.chunks_exact(4))
+            .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+            .collect();
+        assert_eq!(c.order, 2, "straight sides");
+        let twice: f64 = p
+            .windows(2)
+            .map(|w| w[0][0] * w[1][1] - w[1][0] * w[0][1])
+            .sum();
+        assert!((twice.abs() - 14.0).abs() < 1e-9, "{twice}");
+        typed(&mut a, "Undo\n");
+        assert_eq!((state(&a).0, exact(&a)), (before.0, shapes));
     }
 
     #[test]

@@ -48,6 +48,7 @@ fn original_catenary_answers_are_bit_exact() {
     .into_iter()
     .filter(|s| !s.starts_with('#'))
     .collect();
+    let mut generalised = 0;
     for row in rows {
         let f: Vec<_> = row.split('|').collect();
         let a = values(f[1]);
@@ -102,6 +103,15 @@ fn original_catenary_answers_are_bit_exact() {
             legacy_knots.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
             knots.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
         );
+        // Reference help: ThroughPoint takes ends at any height and any through point the
+        // curve can pass; these two original refusals are now planned (the general
+        // catenary, checked in `coil`'s tests), so they succeed instead of matching.
+        if ["height", "asymmetric"].contains(&f[0]) {
+            assert_eq!((code, reason), (0, 0), "{} now plans", f[0]);
+            assert!(np > 0 && nk > 0 && ns > 0, "{}", f[0]);
+            generalised += 1;
+            continue;
+        }
         if f[2] == "error" {
             let expected_reason = match f[3] {
                 "direction must be non-zero" => 2,
@@ -146,5 +156,5 @@ fn original_catenary_answers_are_bit_exact() {
         );
         successes += 1;
     }
-    assert_eq!((successes, failures), (34, 8));
+    assert_eq!((successes, failures, generalised), (34, 6, 2));
 }

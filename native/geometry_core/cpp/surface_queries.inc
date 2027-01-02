@@ -92,6 +92,56 @@ extern "C" std::int32_t narwhal_occt_adapter_wall_thickness(
   } catch (...) { return kUnexpectedFailure; }
 }
 
+// Bounce: for each ray (point, direction) the nearest place past `skip` where it meets any
+// exact face of `data` (no closed-solid requirement: open surfaces reflect too), as 7 f64s
+// [distance, point xyz, unit surface normal xyz at the hit]; distance +inf (and zeros)
+// where it meets nothing. The normal is the face's own (orientation applied).
+extern "C" std::int32_t narwhal_occt_adapter_ray_hits(
+    const std::uint8_t* data, std::size_t length, const double* points, const double* directions,
+    std::size_t count, double skip, double* out) noexcept {
+  try {
+    const TopoDS_Shape shape = deserialize_shape(data, length);
+    exact_shape_budget(shape, 4096);
+    Bnd_Box box;
+    BRepBndLib::Add(shape, box);
+    if (box.IsVoid()) throw std::invalid_argument("no faces");
+    IntCurvesFace_ShapeIntersector hits;
+    hits.Load(shape, Precision::Confusion());
+    for (std::size_t i = 0; i < count; ++i) {
+      double* row = out + 7 * i;
+      std::fill(row, row + 7, 0.0);
+      row[0] = std::numeric_limits<double>::infinity();
+      const gp_Pnt p = query_point(points + 3 * i);
+      const gp_Vec d(directions[3 * i], directions[3 * i + 1], directions[3 * i + 2]);
+      if (!(d.Magnitude() > 1e-300) || !std::isfinite(d.Magnitude()))
+        throw std::invalid_argument("not a direction");
+      double reach = 0.0;
+      {
+        double x0, y0, z0, x1, y1, z1;
+        box.Get(x0, y0, z0, x1, y1, z1);
+        const gp_Pnt lo(x0, y0, z0), hi(x1, y1, z1);
+        reach = p.Distance(lo) + lo.Distance(hi) + 1.0;
+      }
+      hits.PerformNearest(gp_Lin(p, gp_Dir(d)), skip, reach);
+      if (!hits.IsDone() || hits.NbPnt() == 0) continue;
+      const TopoDS_Face& face = hits.Face(1);
+      gp_Pnt at;
+      gp_Vec normal;
+      BRepGProp_Face(face).Normal(hits.UParameter(1), hits.VParameter(1), at, normal);
+      if (normal.Magnitude() <= 1e-300) continue;
+      normal.Normalize();
+      const gp_Pnt hit = hits.Pnt(1);
+      row[0] = hits.WParameter(1);
+      row[1] = hit.X(); row[2] = hit.Y(); row[3] = hit.Z();
+      row[4] = normal.X(); row[5] = normal.Y(); row[6] = normal.Z();
+    }
+    return kOk;
+  } catch (const ExactBudgetExceeded&) { return kLimitExceeded;
+  } catch (const std::invalid_argument&) { return kMalformedBrep;
+  } catch (const Standard_Failure&) { return kKernelFailure;
+  } catch (...) { return kUnexpectedFailure; }
+}
+
 // `shapes[k]` is `lengths[k]` bytes for k = 0, 1, 2 (one after the other); `picks` 9 f64s.
 // `out`: the centre, then the three tangent points (12 f64s).
 extern "C" std::int32_t narwhal_occt_adapter_sphere_tangent(

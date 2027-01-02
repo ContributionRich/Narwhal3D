@@ -39,7 +39,7 @@ fn cross(a: P3, b: P3) -> P3 {
         a[0] * b[1] - a[1] * b[0],
     ]
 }
-fn len(a: P3) -> f64 {
+pub(super) fn len(a: P3) -> f64 {
     dot(a, a).sqrt()
 }
 pub(super) fn unit(a: P3) -> Option<P3> {
@@ -357,22 +357,42 @@ pub(super) fn bounce_path(
     reflections: usize,
     arrow: f64,
 ) -> Option<Vec<P3>> {
-    let mut d = unit(dir)?;
-    let mut o = start;
-    let mut path = vec![start];
     let size = faces
         .iter()
         .flat_map(|f| f.surface.cvs.chunks_exact(4))
         .map(|h| len([h[0] / h[3], h[1] / h[3], h[2] / h[3]]))
         .fold(len(start), f64::max)
         .max(1.0);
-    let t_min = 1e-9 * size;
+    bounce_path_with(
+        start,
+        dir,
+        reflections,
+        arrow,
+        1e-9 * size,
+        |o, d, t_min| {
+            faces
+                .iter()
+                .filter_map(|f| ray_hit(f, o, d, t_min))
+                .min_by(|a, b| a.t.total_cmp(&b.t))
+        },
+    )
+}
+
+/// The reflected path with any reflector: `hit(o, d, t_min)` is the nearest hit of the ray
+/// `o + t d` (`d` unit) for `t > t_min`.
+pub(super) fn bounce_path_with(
+    start: P3,
+    dir: P3,
+    reflections: usize,
+    arrow: f64,
+    t_min: f64,
+    mut hit: impl FnMut(P3, P3, f64) -> Option<Hit>,
+) -> Option<Vec<P3>> {
+    let mut d = unit(dir)?;
+    let mut o = start;
+    let mut path = vec![start];
     for _ in 0..reflections {
-        let hit = faces
-            .iter()
-            .filter_map(|f| ray_hit(f, o, d, t_min))
-            .min_by(|a, b| a.t.total_cmp(&b.t));
-        let Some(h) = hit else { break };
+        let Some(h) = hit(o, d, t_min) else { break };
         path.push(h.point);
         d = reflect(d, h.normal);
         o = h.point;

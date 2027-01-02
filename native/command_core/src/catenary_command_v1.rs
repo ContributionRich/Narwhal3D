@@ -1676,8 +1676,8 @@ fn through_reason_message(reason: u32) -> String {
     let detail = match reason {
         1 => "catenary parameters must be finite; tolerance must be positive",
         2 => "direction must be non-zero",
-        3 => "the supported catenary needs equal-height endpoints",
-        4 => "ThroughPoint must be the positive midpoint sag on the catenary axis",
+        3 => "catenary endpoints must have a non-zero horizontal span perpendicular to the axis",
+        4 => "ThroughPoint must lie between the endpoints, below the line joining them, in their plane",
         5 => "requested catenary tolerance was not achieved",
         _ => "catenary arithmetic could not resolve a finite curve",
     };

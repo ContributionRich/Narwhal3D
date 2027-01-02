@@ -304,6 +304,9 @@ int32_t narwhal_geometry_core_wall_thickness_v1(const uint8_t*, size_t, const do
  * each (9 f64s) and a radius; out[12] = centre, then the three tangent points. -7 with *reason 2 no meeting
  * point, 3 no convergence, 4 a tangent point off its face, 5 no face near a pick. */
 int32_t narwhal_geometry_core_sphere_tangent_v1(const uint8_t*, size_t, const size_t*, const double*, double, double*, int32_t*);
+/* Bounce (OURS): for each ray (points[i], directions[i]) the nearest hit farther than skip on any exact face
+ * (open surfaces too); out[7i..7i+7] = distance (+inf: none), point, unit face normal. */
+int32_t narwhal_geometry_core_ray_hits_v1(const uint8_t*, size_t, const double*, const double*, size_t, double, double*);
 /* PushPull (OURS): the planar faces[0..count) (0-based) of one closed solid offset by distance (> 0 outward), the
  * surrounding faces extended or trimmed on their own surfaces; BinTools at format 1..4; refusals -7 with *reason
  * 1 not a closed solid, 2 bad face, 3 not planar, 4 surrounding surface, 5 an edge vanishes, 6 runs into the solid, 7 invalid. */
@@ -314,10 +317,13 @@ int64_t narwhal_geometry_core_edge_borders_v1(const uint8_t*, size_t, uint32_t, 
 /* Silhouette (OURS): exact outline edges of a master for a parallel view along direction[3]; BinTools at
  * format 1..4; -7 nothing to outline, -8 a face whose outline is no analytic curve. */
 int64_t narwhal_geometry_core_silhouette_v1(const uint8_t*, size_t, const double*, uint32_t, uint8_t*, size_t);
+/* Silhouette from an eye point (OURS): as silhouette_v1 for a perspective view from eye[3]; a torus is -8. */
+int64_t narwhal_geometry_core_silhouette_from_v1(const uint8_t*, size_t, const double*, uint32_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_view_lines_v1(const uint8_t*, size_t, const double*, uint8_t*, size_t);
 /* SplitFace (OURS): face (0-based) of the master split in place along its own isocurve(s) through the
  * point nearest point[3] (direction 0 U, 1 V, 2 both); BinTools at format 1..4; -7 refused. */
 int64_t narwhal_geometry_core_face_split_v1(const uint8_t*, size_t, uint32_t, const double*, uint32_t, uint32_t, uint8_t*, size_t);
+int64_t narwhal_geometry_core_face_split_polyline_v1(const uint8_t*, size_t, uint32_t, const double*, size_t, uint32_t, uint8_t*, size_t);
 /* CutVolume (OURS): BRepAlgoAPI_Common of two masters (a, a_len, b, b_len), BinTools at format 1..4. */
 int64_t narwhal_geometry_core_shape_common_v1(const uint8_t*, size_t, const uint8_t*, size_t, uint32_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_surface_split_v1(const uint8_t*, size_t, const uint8_t*, size_t, const double*, uint32_t, uint8_t*, size_t);

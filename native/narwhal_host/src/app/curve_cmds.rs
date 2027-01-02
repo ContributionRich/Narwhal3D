@@ -82,8 +82,10 @@ fn catenary_error(reason: u32, mode: bool) -> &'static str {
     match (mode, reason) {
         (_, 1) => "catenary parameters must be finite; tolerance must be positive",
         (_, 2) => "direction must be non-zero",
-        (false, 3) => "the supported catenary needs equal-height endpoints",
-        (false, 4) => "ThroughPoint must be the positive midpoint sag on the catenary axis",
+        (false, 3) => "catenary endpoints must have a non-zero horizontal span perpendicular to the axis",
+        (false, 4) => {
+            "ThroughPoint must lie between the endpoints, below the line joining them, in their plane"
+        }
         (false, 5) | (true, 8) => "requested catenary tolerance was not achieved",
         (true, 3) => {
             "catenary endpoints must have a non-zero horizontal span perpendicular to the axis"
@@ -1272,7 +1274,10 @@ mod tests {
     #[test]
     fn extract_wireframe_gives_mesh_edges_as_lines() {
         let mut a = app();
-        typed(&mut a, "MeshBox\n0,0,0\n2,3,0\n1\n1\n1\n1\n");
+        typed(
+            &mut a,
+            "MeshBox\nXCount=1\nYCount=1\nZCount=1\n0,0,0\n2,3,0\n1\n",
+        );
         a.scene.selected = vec![0];
         a.sync();
         typed(&mut a, "ExtractWireframe\n");
@@ -1372,8 +1377,25 @@ mod tests {
         typed(&mut a, "Catenary\n0,0,0\n10,0,0\n\n5,-3,0\n");
         assert!(said(
             &a,
-            "Catenary: ThroughPoint must be the positive midpoint sag on the catenary axis"
+            "Catenary: ThroughPoint must lie between the endpoints, below the line joining them"
         ));
+        // Reference help: any through point, off mid-span -- the curve passes through it.
+        let before = a.scene.doc.objects.len();
+        typed(&mut a, "Catenary\n0,0,0\n10,0,0\n\n2,3,0\n");
+        assert_eq!(a.scene.doc.objects.len(), before + 1, "off-centre catenary");
+        match &a.scene.doc.objects[before].geometry {
+            Geometry::Curve(c) => {
+                let n = narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, false)
+                    .unwrap();
+                let (t0, t1) = n.domain();
+                let best = (0..=2000)
+                    .map(|i| n.point(t0 + (t1 - t0) * i as f64 / 2000.0))
+                    .map(|p| ((p[0] - 2.0).powi(2) + (p[1] - 3.0).powi(2) + p[2].powi(2)).sqrt())
+                    .fold(f64::INFINITY, f64::min);
+                assert!(best < 0.01, "{best}");
+            }
+            g => panic!("{g:?}"),
+        }
         typed(&mut a, "Catenary\nMode=Length\n0,0,0\n10,0,0\n\n5\n");
         assert!(said(
             &a,

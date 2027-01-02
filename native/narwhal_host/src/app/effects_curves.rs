@@ -323,6 +323,35 @@ fn name_of(id: hd::Id) -> String {
     .id_string()
 }
 
+/// EvaluateUVPt's report from an exact face's (u, v) and surface domain; `None` on a
+/// degenerate domain.
+fn exact_uv_report(
+    f: &crate::exact::FaceUv,
+    options: EvaluateUvPtOptions,
+) -> Option<narwhal_command_core::evaluate_uv_pt::EvaluateUvPtReport> {
+    let [u0, u1, v0, v1] = f.domain;
+    if !(u1 - u0 > 0.0 && v1 - v0 > 0.0) {
+        return None;
+    }
+    let result = narwhal_pure_core::evaluate_uv_pt::EvaluateUvPtResult {
+        u: f.uv[0],
+        v: f.uv[1],
+        u_norm: (f.uv[0] - u0) / (u1 - u0),
+        v_norm: (f.uv[1] - v0) / (v1 - v0),
+        u_domain: [u0, u1],
+        v_domain: [v0, v1],
+        point: f.point,
+        distance: f.distance,
+        on_edge: false,
+    };
+    Some(narwhal_command_core::evaluate_uv_pt::EvaluateUvPtReport {
+        message: narwhal_pure_core::evaluate_uv_pt::format_uv_report(&result, options.normalized),
+        result,
+        create_point: options.create_point,
+        normalized: options.normalized,
+    })
+}
+
 impl App {
     /// The document id of display object `name`.
     fn id_named(&self, name: &str) -> Result<hd::Id, String> {
@@ -512,9 +541,9 @@ impl App {
                     .map_err(|e| e.message().to_string())?
                     .id;
             }
-            moves.push(o);
+            moves.push((o, t));
         }
-        let made: Vec<String> = moves.iter().map(|o| name_of(o.id)).collect();
+        let made: Vec<String> = moves.iter().map(|(o, _)| name_of(o.id)).collect();
         let a = self
             .history
             .authority
@@ -522,11 +551,13 @@ impl App {
             .ok_or("no document: edits need the native document")?;
         let mut tx = a.doc.begin(if copy { "Scale Copy" } else { "Scale" });
         let done = (|| {
-            for o in moves {
+            for (o, t) in moves {
                 if copy {
                     tx.add_object(o)?;
                 } else {
+                    let id = o.id;
                     tx.replace_object(o)?;
+                    tx.object_moved(id, &t)?;
                 }
             }
             Ok::<_, hd::Error>(())
@@ -741,16 +772,32 @@ impl App {
             .iter()
             .find(|o| o.id_string() == req.target_name)
             .ok_or_else(|| format!("EvaluateUVPt: no object {}", req.target_name))?;
-        let Geometry::Brep { faces, .. } = &o.geometry else {
-            return Err(format!(
-                "EvaluateUVPt: {} is not a surface or polysurface (only their exact \
-                 NURBS faces are available in the native host yet)",
-                req.target_name
-            ));
-        };
         let options = EvaluateUvPtOptions {
             create_point: req.create_point,
             normalized: req.normalized,
+        };
+        // Reference help: any surface, and a polysurface's face at the pick. An exact
+        // shape is evaluated on its nearest OCCT face's own surface.
+        if matches!(o.geometry, Geometry::Solid(_)) {
+            let id = hd::Id(o.id);
+            let bytes = self
+                .exact_shape(id)
+                .map_err(|e| format!("EvaluateUVPt: {}: {e}", req.target_name))?;
+            let report = crate::exact::nearest_face_uv(&bytes, req.point)?
+                .and_then(|f| exact_uv_report(&f, options))
+                .ok_or_else(|| {
+                    format!(
+                        "EvaluateUVPt: {}: the point could not be evaluated on its surface",
+                        req.target_name
+                    )
+                })?;
+            return self.finish_uv_pt(report);
+        }
+        let Geometry::Brep { faces, .. } = &o.geometry else {
+            return Err(format!(
+                "EvaluateUVPt: {} is not a surface or polysurface",
+                req.target_name
+            ));
         };
         let tol = self
             .history
@@ -778,7 +825,15 @@ impl App {
                 req.target_name
             )
         })?;
-        if req.create_point {
+        self.finish_uv_pt(report)
+    }
+
+    /// EvaluateUVPt's report, adding the evaluated point (one Undo step) on CreatePoint=Yes.
+    fn finish_uv_pt(
+        &mut self,
+        report: narwhal_command_core::evaluate_uv_pt::EvaluateUvPtReport,
+    ) -> Result<(String, bool), String> {
+        if report.create_point {
             self.history
                 .add(&mut self.scene.doc, Geometry::Point(report.result.point))?;
             Ok((report.message, true))

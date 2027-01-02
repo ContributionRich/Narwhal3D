@@ -219,10 +219,11 @@ impl App {
         })
     }
 
-    /// PointsOff: solid points go with the points they are part of.
+    /// PointsOff: solid and edit points go with the points they are part of.
     pub(super) fn solid_points_follow(&mut self) {
         let on = self.points_on.clone();
         self.solid_points.retain(|id| on.contains(id));
+        self.edit_points.retain(|id| on.contains(id));
     }
 
     /// Moves the picked solid points by `m` as ONE Undo record, each solid rebuilt exactly

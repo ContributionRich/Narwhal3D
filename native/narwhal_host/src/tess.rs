@@ -895,6 +895,16 @@ fn shade_parts<'a>(parts: impl Iterator<Item = Drawn<'a>>, tol: f64) -> Shaded {
                 vertices,
                 triangles,
             }) => out.push_mesh(vertices, triangles, owner),
+            // Its limit normals shade it, not normals averaged from the triangles.
+            Part::Geometry(Geometry::SubD(d)) => {
+                let base = out.positions.len() as u32;
+                out.positions.extend_from_slice(&d.positions);
+                out.normals.extend_from_slice(&d.normals);
+                for t in &d.triangles {
+                    out.triangles.push(t.map(|i| base + i));
+                    out.owner.push(owner);
+                }
+            }
             Part::Geometry(
                 Geometry::Curve(_)
                 | Geometry::Point(_)
@@ -993,6 +1003,14 @@ fn wires_parts<'a>(parts: impl Iterator<Item = Drawn<'a>>, pixels_per_unit: f64)
             Part::Geometry(Geometry::Annotation { lines, strokes, .. }) => {
                 for l in lines.iter().chain(strokes) {
                     push(l.clone(), owner, &mut out);
+                }
+            }
+            // A SubD's wires are the limit curves of its edges: smooth ones lighter
+            // (as a solid's edges), creases in full.
+            Part::Geometry(Geometry::SubD(d)) => {
+                for e in &d.edges {
+                    push(e.points.clone(), owner, &mut out);
+                    out.solid_edge.resize(out.owner.len(), !e.crease);
                 }
             }
             // A mesh's wires are its edges, each once (shared edges are not doubled).

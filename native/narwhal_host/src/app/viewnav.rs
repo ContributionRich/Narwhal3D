@@ -16,7 +16,9 @@ use crate::camera::{rmb_action, scroll_action, Nav};
 impl App {
     /// The action a drag of `button` performs in the active view with `mods`.
     pub fn nav_action(&self, button: Button, mods: u32) -> Nav {
-        let perspective = !self.scene.camera().parallel;
+        // A Perspective pane orbits on an unmodified drag in either look.
+        let perspective = !self.scene.camera().parallel
+            || self.scene.views[self.scene.active].is_perspective_pane();
         match button {
             Button::Right => rmb_action(perspective, mods),
             Button::Middle => crate::buttons::middle_action(mods),
@@ -37,7 +39,7 @@ impl App {
         // via `view3d.rotate`; source not on disk): the angle per pixel is the
         // sensitivity divided by the UI scale, so a drag turns the view the same amount
         // on a 2x screen as on a 1x one. Our pointer deltas are physical pixels.
-        let scale = self.hud.chrome_state.scale.max(1e-6);
+        let scale = self.hud.chrome_state.interface_scale().max(1e-6);
         let cam = self.scene.camera_mut();
         match nav {
             Nav::Rotate => match pivot {
@@ -287,9 +289,10 @@ mod tests {
     /// Blender's turntable: sensitivity / UI scale).
     #[test]
     fn rotate_drag_angle_is_divided_by_the_ui_scale() {
-        let turn = |scale: f64| {
+        let turn = |scale: f64, text: f64| {
             let mut a = four_views();
-            a.hud.chrome_state.scale = scale;
+            a.hud.chrome_state.scale = scale * text;
+            a.hud.chrome_state.text_size = text;
             let (k, at) = pane(&a, "Perspective");
             let f0 = a.scene.views[k].camera.forward();
             rmb_drag(&mut a, at, (at.0 + 60.0, at.1), 0);
@@ -298,7 +301,8 @@ mod tests {
                 .clamp(-1.0, 1.0)
                 .acos()
         };
-        let (one, two) = (turn(1.0), turn(2.0));
+        let (one, two) = (turn(1.0, 1.0), turn(2.0, 1.0));
+        assert_eq!(one, turn(1.0, 2.0), "the text size is not the UI scale");
         assert!((one / two - 2.0).abs() < 0.05, "{one} vs {two}");
         // ~0.4 degree per pixel at scale 1, as Blender's default turntable.
         assert!((one - 60.0 * 0.007).abs() < 0.12, "{one}");

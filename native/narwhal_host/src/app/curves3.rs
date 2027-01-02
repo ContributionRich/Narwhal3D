@@ -480,6 +480,34 @@ fn new_protocol(kind: Kind) -> Protocol {
     p
 }
 
+/// Whether toggle option `n` is on.
+fn on_opt(p: &Protocol, n: &str) -> bool {
+    p.option_value(n) == Some(&Value::Bool(true))
+}
+
+/// The two asymptotes of a solved hyperbola, as segments through its center along
+/// `a*axis +- b*side`, long enough to pass the branch end (reference help:
+/// ShowAsymptotes). `side` is the in-plane direction from the branch's first control
+/// point to its last.
+fn hyperbola_asymptotes(
+    sol: &narwhal_pure_core::conic_modes::HyperbolaModeSolution,
+) -> [[P3; 2]; 2] {
+    let o = sol.center;
+    let d = [0, 1, 2].map(|i| sol.p2[i] - sol.p0[i]);
+    let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-300);
+    let side = d.map(|x| x / n);
+    let reach = text::dist(o, sol.p2).max(sol.c) * 1.25;
+    [1.0, -1.0].map(|sgn| {
+        let dir = [0, 1, 2].map(|i| sol.a * sol.axis[i] + sgn * sol.b * side[i]);
+        let m = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+        let k = reach / m;
+        [
+            [0, 1, 2].map(|i| o[i] - k * dir[i]),
+            [0, 1, 2].map(|i| o[i] + k * dir[i]),
+        ]
+    })
+}
+
 fn points(p: &Protocol) -> Vec<P3> {
     p.args
         .iter()
@@ -2355,6 +2383,26 @@ impl App {
                 let d: Vec<f64> = [pts[0], pts[1], cursor].iter().flatten().copied().collect();
                 narwhal_pure_core::preview_primitives::sample(9, &d, CURVE_SAMPLES, flags).ok()
             }
+            // Reference help (Hyperbola ShowAsymptotes): at the end step the asymptotes
+            // are drawn as a construction guide; they are never added to the document.
+            Kind::Hyperbola if pts.len() == 2 && on_opt(&r.proto, "ShowAsymptotes") => {
+                let mut rows = vec![vec![pts[1], cursor]];
+                let num = |n: &str| match r.proto.option_value(n) {
+                    Some(Value::Number(v)) => *v,
+                    _ => 1.0,
+                };
+                if let Ok(sol) = narwhal_pure_core::conic_modes::solve_hyperbola_mode(
+                    r.hyperbola,
+                    pts[0],
+                    pts[1],
+                    cursor,
+                    num("A"),
+                    num("B"),
+                ) {
+                    rows.extend(hyperbola_asymptotes(&sol).map(|l| l.to_vec()));
+                }
+                Some(rows)
+            }
             // OURS: a rubber line from the last pick (no measured preview for these yet).
             Kind::Parabola3Pt | Kind::Hyperbola => Some(vec![vec![*pts.last()?, cursor]]),
             // MEASURED preview_handlecurve: the pick guide to the cursor and the live curve.
@@ -3179,6 +3227,34 @@ mod tests {
             &a,
             "Parabola3Pt: Mode must be set before picking points"
         ));
+    }
+
+    /// Hyperbola ShowAsymptotes (reference help): at the end step the preview holds
+    /// the two asymptotes, y = +-(b/a) x through the center; committing adds none.
+    #[test]
+    fn hyperbola_show_asymptotes_previews_both_lines() {
+        let mut a = four_views();
+        typed(&mut a, "Hyperbola\nShowAsymptotes=Yes\n0,0,0\n5,0,0\n");
+        let rows = a.curve3_preview([5.0, 5.333333333333333, 0.0]).unwrap();
+        assert_eq!(rows.len(), 3, "rubber line + two asymptotes: {rows:?}");
+        let mut slopes: Vec<f64> = rows[1..]
+            .iter()
+            .map(|l| {
+                let (p, q) = (l[0], l[1]);
+                assert!(p[0].hypot(p[1]) > 0.0);
+                // Through the center: p and q are opposite.
+                assert!((p[0] + q[0]).abs() < 1e-9 && (p[1] + q[1]).abs() < 1e-9);
+                (q[1] - p[1]) / (q[0] - p[0])
+            })
+            .collect();
+        slopes.sort_by(f64::total_cmp);
+        assert!((slopes[0] + 4.0 / 3.0).abs() < 1e-9, "{slopes:?}");
+        assert!((slopes[1] - 4.0 / 3.0).abs() < 1e-9, "{slopes:?}");
+        typed(&mut a, "5,5.333333333333333,0\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "the asymptotes are not added");
+        // Off: only the rubber line.
+        typed(&mut a, "Hyperbola\n0,0,0\n5,0,0\n");
+        assert_eq!(a.curve3_preview([5.0, 5.3, 0.0]).unwrap().len(), 1);
     }
 
     /// Hyperbola (center, focus, end) is one exact RATIONAL quadratic; BothBranches and

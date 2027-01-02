@@ -75,6 +75,7 @@ fn type_bit(g: &Geometry) -> u16 {
         Geometry::Brep { faces, .. } if faces.len() == 1 => 4,
         Geometry::Brep { .. } | Geometry::Solid(_) => 8,
         Geometry::Mesh { .. } => 16,
+        Geometry::SubD(_) => 256,
         Geometry::Annotation { .. } => 32,
         Geometry::Instance(_) => 128,
     }

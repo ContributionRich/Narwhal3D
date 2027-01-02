@@ -122,6 +122,15 @@ pub fn set_theme(t: ThemeId) {
 /// [`SEGMENTS_PER_RECORD`] segments each, in order: one record per segment ran into the
 /// draw list's record bound on a 200-object Gumball drag (4 panes of moved wires) and
 /// cost tens of ms per frame.
+/// OURS: a construction guide in the accent colour, one picked for removal as a selection.
+pub fn guide_color(picked: bool) -> [f64; 4] {
+    if picked {
+        crate::render::SELECTED.map(f64::from)
+    } else {
+        token("ACCENT")
+    }
+}
+
 fn segment_lines(
     l: &mut DrawList,
     segs: &[[(f64, f64); 2]],
@@ -565,6 +574,8 @@ pub struct Marks {
     pub polygon: Vec<([f64; 4], PolygonRun)>,
     /// Rubber-band segments of the running command.
     pub preview: Vec<[(f64, f64); 2]>,
+    /// Construction guides (AddGuide), and whether RemoveGuide has one picked.
+    pub guides: Vec<([(f64, f64); 2], bool)>,
     /// A Gumball move drag's moved wires, in the selection colour. MEASURED today's
     /// `_gumball_defer` (parity gum/drag 07-mid-drag): the moved object keeps its own
     /// selected (yellow) edges while it moves.
@@ -603,6 +614,9 @@ pub struct Marks {
     /// Each visible viewport's projection is parallel (orthogonal), in the same
     /// order as [`Marks::views`]: the pane controls' `PERSP`/`ORTHO` chip (#1617).
     pub parallel: Vec<bool>,
+    /// Each visible viewport is the Perspective pane by role
+    /// ([`crate::View::is_perspective_pane`]): only those show the projection chip.
+    pub perspective_pane: Vec<bool>,
     /// Index into `views` of the active viewport.
     pub active_view: Option<usize>,
     /// One pane fills the viewport area (its corner button shows Restore).
@@ -963,6 +977,8 @@ pub struct HostUi {
     pub follow_interface_scale: bool,
     /// The saved View > Interface Scale choice in percent (0 / None = Automatic).
     pub scale_percent: Option<i64>,
+    /// The saved View > Text Size and Icon Size choices in percent (#179).
+    pub size_percents: [i64; 2],
     /// View > Show Unavailable (ui.py `_show_unavailable`, saved `show_unavailable`).
     pub show_unavailable: bool,
     /// The last window size the interface scale was applied for.
@@ -1002,6 +1018,16 @@ pub fn interface_scale(env: Option<&str>, percent: Option<i64>, w: u32, h: u32) 
         return v;
     }
     theme::chosen_scale(percent.unwrap_or(0), true, w as f64, h as f64)
+}
+
+/// The largest scale Text Size and Icon Size reach together with the interface scale
+/// (OURS, #179): twice as large on a 4K screen, and the menus that set them stay usable.
+pub const MAX_SIZE_SCALE: f64 = 4.0;
+
+/// A Text Size or Icon Size choice as a factor of interface scale `scale`, kept under
+/// [`MAX_SIZE_SCALE`].
+fn size_factor(percent: i64, scale: f64) -> f64 {
+    (percent as f64 / 100.0).min((MAX_SIZE_SCALE / scale).max(1.0))
 }
 
 /// MEASURED today's status-pane tooltip text (Blender's default for the header buttons).
@@ -1244,6 +1270,7 @@ impl HostUi {
             sel_rect: None,
             follow_interface_scale: false,
             scale_percent: None,
+            size_percents: [100, 100],
             show_unavailable: true,
             scale_window: (1920, 1048),
         }
@@ -1256,8 +1283,11 @@ impl HostUi {
         self.sync_view_prefs();
         if self.follow_interface_scale {
             let env = std::env::var(UI_SCALE_ENV).ok();
-            self.chrome_state.scale =
-                interface_scale(env.as_deref(), self.scale_percent, width, height);
+            let scale = interface_scale(env.as_deref(), self.scale_percent, width, height);
+            let [text, icons] = self.size_percents.map(|p| size_factor(p, scale));
+            self.chrome_state.scale = scale * text;
+            self.chrome_state.text_size = text;
+            self.chrome_state.icon_size = icons;
         }
     }
 
@@ -1332,7 +1362,7 @@ impl HostUi {
         self.chrome_state.theme = t;
         let (pct, show) = (self.scale_percent.unwrap_or(0), self.show_unavailable);
         if let Some(c) = self.chrome.as_mut() {
-            c.set_view_prefs(t, pct, auto, show);
+            c.set_view_prefs(t, pct, auto, self.size_percents, show);
         }
     }
 
@@ -1406,10 +1436,7 @@ impl HostUi {
         }
         let cells = self.cells();
         let spans = if self.chrome.is_some() {
-            status_chip_spans(
-                &cells,
-                narwhal_host_chrome::bar_scale(self.chrome_state.scale),
-            )
+            status_chip_spans(&cells, self.chrome_state.bar_scale())
         } else {
             golden::statusbar_spans(&cells)
         };
@@ -1424,10 +1451,7 @@ impl HostUi {
     pub fn status_pane_span(&self, x: f64) -> Option<(f64, f64)> {
         let cells = self.cells();
         let spans = if self.chrome.is_some() {
-            status_chip_spans(
-                &cells,
-                narwhal_host_chrome::bar_scale(self.chrome_state.scale),
-            )
+            status_chip_spans(&cells, self.chrome_state.bar_scale())
         } else {
             golden::statusbar_spans(&cells)
         };
@@ -1465,7 +1489,7 @@ impl HostUi {
         let s = self.chrome_state.scale;
         let status_top = height as f64 - self.bands(width, height).status_h;
         let chip_s = if self.chrome.is_some() {
-            narwhal_host_chrome::bar_scale(s)
+            self.chrome_state.bar_scale()
         } else {
             1.0
         };
@@ -1829,7 +1853,10 @@ impl HostUi {
     /// beside its title -- the same geometry the controls are drawn and hit with.
     pub fn pane_controls(&self, i: usize) -> Option<crate::viewchrome::PaneControls> {
         let pc = self.view_chrome(i)?;
-        crate::viewchrome::pane_controls(pc.corner, pc.arrow[2], self.chrome_state.scale)
+        let mut c =
+            crate::viewchrome::pane_controls(pc.corner, pc.arrow[2], self.chrome_state.scale)?;
+        c.chip_shown = self.marks.perspective_pane.get(i).copied().unwrap_or(false);
+        Some(c)
     }
 
     /// The visible viewport whose pane controls are at window pixel `x, y`, and
@@ -2492,8 +2519,9 @@ impl HostUi {
         // CONTROL_POLYGON_DASH_PX / _GAP_PX and SNAP_MARKER_PX by the interface scale --
         // `uiscale.apply` -- and a 1 px line is `pixelsize` physical px).
         let s = self.chrome_state.scale;
-        // Baseline: every default-width line below is 1 logical px = s physical px.
-        l.line_width(s)?;
+        // Baseline: every default-width line below is 1 logical px at the interface scale.
+        let line = self.chrome_state.interface_scale();
+        l.line_width(line)?;
         // Frame rect (y down) -> list rect (y up).
         let flip = |r: [f64; 4]| [r[0], h - r[3], r[2], h - r[1]];
 
@@ -2514,8 +2542,8 @@ impl HostUi {
             for g in vc::pane_gaps(area, &panes) {
                 l.rect(flip(g), bg)?;
             }
-            let rad = vc::PANE_RADIUS * s;
-            let bw = vc::pane_border_w(s);
+            let rad = vc::PANE_RADIUS * line;
+            let bw = vc::pane_border_w(line);
             let to_list = |pts: &[[f64; 2]]| -> Vec<f32> {
                 pts.iter()
                     .flat_map(|p| [p[0] as f32, (h - p[1]) as f32])
@@ -2539,7 +2567,7 @@ impl HostUi {
                     .collect();
                 l.lines(&xy, frame)?;
             }
-            l.line_width(s)?;
+            l.line_width(line)?;
         }
 
         // Viewport titles, MEASURED ui.py `draw_viewport_label`: a filled chip (the
@@ -2665,59 +2693,36 @@ impl HostUi {
                     &tri_list(&crate::viewchrome::round_rect_tris(ctl.zoom, rad)),
                     token("TITLE_CHIP_BG"),
                 )?;
-                l.tris(
-                    &tri_list(&crate::viewchrome::round_rect_tris(ctl.chip, rad)),
-                    chip_fill,
-                )?;
-                // A filled, smooth magnifier (ring, handle and round cap) instead
-                // of 1 px strokes, centred in its square like the corner icon.
                 l.tris(&tri_list(&ctl.magnifier_tris()), token("CHIP_TEXT"))?;
-                let label = if self.marks.parallel.get(i).copied().unwrap_or(false) {
-                    "ORTHO"
-                } else {
-                    "PERSP"
-                };
-                let tw_key = format!("control:{label}");
-                let tw =
-                    *self.title_widths.entry(tw_key).or_insert_with(|| {
+                if ctl.chip_shown {
+                    l.tris(
+                        &tri_list(&crate::viewchrome::round_rect_tris(ctl.chip, rad)),
+                        chip_fill,
+                    )?;
+                    let label = if self.marks.parallel.get(i).copied().unwrap_or(false) {
+                        "ORTHO"
+                    } else {
+                        "PERSP"
+                    };
+                    let tw_key = format!("control:{label}");
+                    let tw = *self.title_widths.entry(tw_key).or_insert_with(|| {
                         measure(label, narwhal_host_chrome::metrics::TITLE_FONT)
                     }) * s;
-                let zone_w = ctl.menu[0] - ctl.chip[0];
-                let cy = (ctl.chip[1] + ctl.chip[3]) / 2.0;
-                l.text(
-                    ctl.chip[0] + (zone_w - tw) / 2.0,
-                    h - (cy + title_text_h(label, s) / 2.0),
-                    narwhal_host_chrome::metrics::TITLE_FONT * s,
-                    0,
-                    chip_text,
-                    label.as_bytes(),
-                )?;
-                // A hairline separates the projection toggle from its menu
-                // chevron, so the split between the chip's two zones is visible.
-                let hair = (1.0 * s).max(1.0);
-                let inset = 4.0 * s;
-                l.rect(
-                    flip([
-                        ctl.menu[0] - hair / 2.0,
-                        ctl.chip[1] + inset,
-                        ctl.menu[0] + hair / 2.0,
-                        ctl.chip[3] - inset,
-                    ]),
-                    [chip_text[0], chip_text[1], chip_text[2], 0.3],
-                )?;
-                l.tris(&tri_list(&ctl.chevron()), chip_text)?;
+                    let zone_w = ctl.chip[2] - ctl.chip[0];
+                    let cy = (ctl.chip[1] + ctl.chip[3]) / 2.0;
+                    l.text(
+                        ctl.chip[0] + (zone_w - tw) / 2.0,
+                        h - (cy + title_text_h(label, s) / 2.0),
+                        narwhal_host_chrome::metrics::TITLE_FONT * s,
+                        0,
+                        chip_text,
+                        label.as_bytes(),
+                    )?;
+                }
                 if let Some((_, hit)) = self.hover_pane_control.filter(|(hi, _)| *hi == i) {
-                    // Each half of the chip highlights in its own shape: left
-                    // corners rounded for the label, right for the chevron zone.
                     let (r, corners) = match hit {
                         crate::viewchrome::ControlHit::Zoom => (ctl.zoom, [true; 4]),
-                        crate::viewchrome::ControlHit::Projection => (
-                            [ctl.chip[0], ctl.chip[1], ctl.menu[0], ctl.chip[3]],
-                            [true, false, false, true],
-                        ),
-                        crate::viewchrome::ControlHit::Menu => {
-                            (ctl.menu, [false, true, true, false])
-                        }
+                        crate::viewchrome::ControlHit::Projection => (ctl.chip, [true; 4]),
                     };
                     l.tris(
                         &tri_list(&crate::viewchrome::round_rect_corners_tris(r, rad, corners)),
@@ -2772,7 +2777,8 @@ impl HostUi {
             }
         }
 
-        // Viewport marks.
+        // Viewport marks: they belong to the model, so the text size leaves them alone.
+        let s = self.chrome_state.interface_scale();
         // The control polygon first (dashed, MEASURED ui.py: CONTROL_POLYGON at alpha
         // 0.9, dash 4 / gap 4 px carried across segments), then the markers on top.
         use narwhal_pure_core::pointdisplay as pd;
@@ -2818,6 +2824,10 @@ impl HostUi {
         // band and ghost are 1 PHYSICAL px at every interface scale (parity
         // transform/scale_mouse/02 at scale 1.3: native drew them 1.3 px).
         l.line_width(1.0)?;
+        // Over the model (OURS).
+        for (line, picked) in &self.marks.guides {
+            segment_lines(&mut l, std::slice::from_ref(line), h, guide_color(*picked))?;
+        }
         // MEASURED today `draw_command_preview`: the ghost first, the band on top.
         segment_lines(
             &mut l,
@@ -2959,7 +2969,7 @@ impl HostUi {
 
         let b = self.bands(width, height);
         if self.chrome.is_some() {
-            let bs = narwhal_host_chrome::bar_scale(s);
+            let bs = self.chrome_state.bar_scale();
             draw_status_chips(&mut l, &self.cells(), w, b.status_h, bs, measure)?;
         } else if b.status_h > 0.0 {
             golden::draw_statusbar(&mut l, theme(), &self.cells(), w, 0.0, b.status_h)?;
@@ -3416,7 +3426,7 @@ impl HostUi {
         // Today's status-pane tooltip (MEASURED hover_tips 01 at 2560 x 1348, scale 1.3:
         // a white box starting 38 px left of the pointer).
         if let (Some((px, _)), true) = (self.status_tip, self.chrome.is_some()) {
-            let k = narwhal_host_chrome::bar_scale(s);
+            let k = self.chrome_state.bar_scale();
             let font = 12.0 * k;
             let tw = measure(STATUS_TIP, font);
             let x0 = (px - 29.0 * k).max(0.0);
@@ -4131,9 +4141,10 @@ mod tests {
         let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
         let mut overlay = Overlay::new(&gpu, crate::render::UI_FORMAT).unwrap();
         let (w, h) = (400u32, 400u32);
-        let mut render = |scale: f64| -> Vec<u8> {
+        let mut render = |scale: f64, text: f64| -> Vec<u8> {
             let mut ui = HostUi::new();
-            ui.chrome_state.scale = scale;
+            ui.chrome_state.scale = scale * text;
+            ui.chrome_state.text_size = text;
             // A solid red square marker (Style::Simple = 0), centre (200, 80).
             ui.marks.points = vec![((200.0, 80.0), [1.0, 0.0, 0.0, 1.0], 0)];
             // One dashed control-polygon run at y = 160, clipped to the whole frame.
@@ -4178,7 +4189,11 @@ mod tests {
         let sel = crate::render::SELECTED.map(|v| v as f64);
         let sel255: [f64; 3] = [sel[0] * 255.0, sel[1] * 255.0, sel[2] * 255.0];
         let red: [f64; 3] = [255.0, 0.0, 0.0];
-        let (px1, px2) = (render(1.0), render(2.0));
+        let (px1, px2) = (render(1.0, 1.0), render(2.0, 1.0));
+        assert!(
+            px1 == render(1.0, 2.0),
+            "marks follow the interface scale, not the text size (#179)"
+        );
         // The marker's square on row 80 (the run containing x = 200).
         let marker_width = |px: &Vec<u8>| {
             let rs = runs(w, &|x: u32| px_at(px, ((80 * w + x) as usize) * 4), red);

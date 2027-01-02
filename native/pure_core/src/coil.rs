@@ -356,6 +356,69 @@ pub(crate) fn solve_symmetric_catenary_parameter(half: f64, sag: f64) -> Option<
     Some(a)
 }
 
+/// Lowest-point offset `m` of the catenary `depth(u) = a (cosh((-h - m)/a) - cosh((u - m)/a))`
+/// whose ends sit at `u = -h` (depth 0) and `u = h` (depth `vertical`).
+fn general_catenary_shift(a: f64, half: f64, vertical: f64) -> f64 {
+    a * (vertical / (2.0 * a * (half / a).dsinh())).dasinh()
+}
+
+/// Depth along gravity, below the start, of the general catenary at `u`.
+fn general_catenary_depth(a: f64, shift: f64, half: f64, u: f64) -> f64 {
+    let left = (-half - shift) / a;
+    let here = (u - shift) / a;
+    if left.abs() > 700.0 || here.abs() > 700.0 {
+        return f64::INFINITY;
+    }
+    a * (left.dcosh() - here.dcosh())
+}
+
+/// Solve the catenary through both ends and the point `(through_x, depth)`.
+/// For a point strictly below the chord the depth there falls monotonically as
+/// `a` grows (the chord is the `a -> inf` limit), so a geometric bisection is exact
+/// to the last bit of its bracket.
+pub(crate) fn solve_general_catenary(
+    half: f64,
+    vertical: f64,
+    through_x: f64,
+    depth: f64,
+) -> Option<(f64, f64)> {
+    if !half.is_finite() || half <= 0.0 || !vertical.is_finite() || !depth.is_finite() {
+        return None;
+    }
+    let residual = |a: f64| {
+        let shift = general_catenary_shift(a, half, vertical);
+        general_catenary_depth(a, shift, half, through_x) - depth
+    };
+    let mut low = (half + vertical.abs()) / 700.0;
+    while residual(low) <= 0.0 {
+        low *= 0.5;
+        if low < f64::MIN_POSITIVE {
+            return None;
+        }
+    }
+    let mut high = half.max(depth.abs()).max(low * 2.0);
+    while residual(high) > 0.0 {
+        high *= 2.0;
+        if !high.is_finite() {
+            return None;
+        }
+    }
+    for _ in 0..200 {
+        let mid = (low * high).sqrt();
+        if mid <= low || mid >= high {
+            break;
+        }
+        if residual(mid) > 0.0 {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    let a = (low * high).sqrt();
+    let shift = general_catenary_shift(a, half, vertical);
+    (a.is_finite() && a > 0.0 && shift.is_finite()).then_some((a, shift))
+}
+
 /// Control points, openNURBS knots and the achieved deviation of a planned catenary.
 pub type CatenaryCurve = (Vec<[f64; 3]>, Vec<f64>, f64);
 
@@ -408,7 +471,7 @@ fn catenary_plan(
     if !length.is_finite() || !vertical.is_finite() {
         return Err(CatenaryReason::Arithmetic);
     }
-    if length <= 1.0e-12 || vertical.abs() > tolerance {
+    if length <= 1.0e-12 {
         return Err(CatenaryReason::Height);
     }
     let horizontal = horizontal_vector.scale(1.0 / length);
@@ -423,26 +486,64 @@ fn catenary_plan(
     if !through_x.is_finite() || !off_plane.is_finite() || !sag.is_finite() {
         return Err(CatenaryReason::Arithmetic);
     }
-    if through_x.abs() > tolerance || off_plane > tolerance || sag <= tolerance {
+    let half = length * 0.5;
+    // Reference help: the through point may be anywhere the curve can pass, and
+    // the ends need not be level. The symmetric case keeps its original
+    // arithmetic exactly; every other case solves the general catenary.
+    let symmetric = vertical.abs() <= tolerance && through_x.abs() <= tolerance;
+    if off_plane > tolerance {
         return Err(CatenaryReason::Through);
     }
-    let half = length * 0.5;
-    let a = solve_symmetric_catenary_parameter(half, sag).ok_or(CatenaryReason::Arithmetic)?;
-    let resolved_sag = catenary_value(a, half);
-    // A fixed bisection budget must not report success after huge finite inputs
-    // lose the requested sag to cancellation or an unresolved bracket.
-    if !resolved_sag.is_finite() {
-        return Err(CatenaryReason::Arithmetic);
-    }
-    if (resolved_sag - sag).abs() > tolerance {
-        return Err(CatenaryReason::Tolerance);
-    }
+    let (a, shift) = if symmetric {
+        if sag <= tolerance {
+            return Err(CatenaryReason::Through);
+        }
+        let a = solve_symmetric_catenary_parameter(half, sag).ok_or(CatenaryReason::Arithmetic)?;
+        let resolved_sag = catenary_value(a, half);
+        // A fixed bisection budget must not report success after huge finite inputs
+        // lose the requested sag to cancellation or an unresolved bracket.
+        if !resolved_sag.is_finite() {
+            return Err(CatenaryReason::Arithmetic);
+        }
+        if (resolved_sag - sag).abs() > tolerance {
+            return Err(CatenaryReason::Tolerance);
+        }
+        (a, 0.0)
+    } else {
+        // Depth below the start, along gravity, of the through point; the chord
+        // line is the limit of an infinitely taut curve, so the point must hang
+        // strictly below it and inside the span.
+        let depth = sag + vertical * 0.5;
+        let chord_depth = vertical * (through_x + half) / length;
+        if through_x.abs() >= half - tolerance || depth <= chord_depth + tolerance {
+            return Err(CatenaryReason::Through);
+        }
+        let (a, shift) = solve_general_catenary(half, vertical, through_x, depth)
+            .ok_or(CatenaryReason::Arithmetic)?;
+        let reached = general_catenary_depth(a, shift, half, through_x);
+        if !reached.is_finite() {
+            return Err(CatenaryReason::Arithmetic);
+        }
+        if (reached - depth).abs() > tolerance {
+            return Err(CatenaryReason::Tolerance);
+        }
+        (a, shift)
+    };
     let analytic = |x: f64| {
-        let point = middle
-            .add(horizontal.scale(x))
-            .add(gravity.scale(a * ((half / a).dcosh() - (x / a).dcosh())));
-        let derivative = horizontal.sub(gravity.scale((x / a).dsinh()));
-        (point, derivative)
+        if symmetric {
+            let point = middle
+                .add(horizontal.scale(x))
+                .add(gravity.scale(a * ((half / a).dcosh() - (x / a).dcosh())));
+            let derivative = horizontal.sub(gravity.scale((x / a).dsinh()));
+            (point, derivative)
+        } else {
+            let depth = general_catenary_depth(a, shift, half, x);
+            let point = middle
+                .add(horizontal.scale(x))
+                .add(gravity.scale(depth - vertical * 0.5));
+            let derivative = horizontal.sub(gravity.scale(((x - shift) / a).dsinh()));
+            (point, derivative)
+        }
     };
     let mut spans = 8usize;
     loop {
@@ -1829,6 +1930,65 @@ mod tests {
         assert!(result.max_deviation <= 0.001);
         let apex = result.poles[3 * (result.spans / 2)];
         assert!(apex.distance(V3([0.0, -2.0, 0.0])) < 1e-10);
+    }
+
+    fn assert_passes(poles: &[V3], spans: usize, target: V3, tolerance: f64) {
+        let mut best = f64::INFINITY;
+        for span in 0..spans {
+            let c = [
+                poles[3 * span],
+                poles[3 * span + 1],
+                poles[3 * span + 2],
+                poles[3 * span + 3],
+            ];
+            for i in 0..=400 {
+                best = best.min(bezier_point(c, i as f64 / 400.0).distance(target));
+            }
+        }
+        assert!(best < tolerance, "closest {best}");
+    }
+
+    #[test]
+    fn catenary_passes_through_an_off_centre_point() {
+        let r = catenary_plan(
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [5.0, 3.0, 0.0],
+            [2.0, 3.0, 0.0],
+            0.001,
+        )
+        .expect("off-centre catenary");
+        assert!(r.poles[0].distance(V3([0.0, 0.0, 0.0])) < 1e-12);
+        assert!(r.poles.last().unwrap().distance(V3([10.0, 0.0, 0.0])) < 1e-9);
+        assert_passes(&r.poles, r.spans, V3([2.0, 3.0, 0.0]), 0.01);
+    }
+
+    #[test]
+    fn catenary_joins_ends_at_different_heights() {
+        let r = catenary_plan(
+            [0.0, 0.0, 0.0],
+            [10.0, 2.0, 0.0],
+            [5.0, -5.0, 0.0],
+            [4.0, -3.0, 0.0],
+            0.001,
+        )
+        .expect("uneven catenary");
+        assert!(r.poles[0].distance(V3([0.0, 0.0, 0.0])) < 1e-12);
+        assert!(r.poles.last().unwrap().distance(V3([10.0, 2.0, 0.0])) < 1e-9);
+        assert!(r.max_deviation <= 0.001);
+        assert_passes(&r.poles, r.spans, V3([4.0, -3.0, 0.0]), 0.01);
+        // A point above the chord cannot be hung through.
+        assert_eq!(
+            catenary_plan(
+                [0.0, 0.0, 0.0],
+                [10.0, 2.0, 0.0],
+                [5.0, -5.0, 0.0],
+                [4.0, 3.0, 0.0],
+                0.001,
+            )
+            .err(),
+            Some(CatenaryReason::Through)
+        );
     }
 
     #[test]

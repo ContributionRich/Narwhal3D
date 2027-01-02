@@ -2212,10 +2212,12 @@ pub(crate) mod tests {
         );
     }
 
-    /// A revolved design is compiled by the session and staged like a batch: nothing
-    /// changes, and a refusal reaches the model as the session's receipt.
+    /// Without the exact kernel a revolved design is compiled by the session and staged
+    /// like a batch: nothing changes, and a refusal reaches the model as the session's
+    /// receipt.
+    #[cfg(not(feature = "exact"))]
     #[test]
-    fn a_revolved_design_is_staged_like_a_batch() {
+    fn a_revolved_design_is_refused_without_the_exact_kernel() {
         let mut doc = crate::authority::Authority::new().unwrap().doc;
         let facts = facts_for(&doc);
         let design = json!({"degree":3,
@@ -2234,8 +2236,8 @@ pub(crate) mod tests {
         settle(&mut a, &mut doc, &facts);
         assert_eq!(doc.object_ids().len(), 0);
         assert_eq!(doc.undo_count(), undos);
-        // The native host cannot revolve exactly yet: it says so by name, and the model
-        // gets the session's own receipt (anything else ends the turn).
+        // The default build cannot revolve exactly: it says so by name, and the model gets
+        // the session's own receipt (anything else ends the turn).
         assert!(
             a.lines
                 .iter()
@@ -2251,6 +2253,42 @@ pub(crate) mod tests {
                 .any(|l| l.role == "assistant" && l.text == "ok"),
             "the turn continued: {:?}",
             a.lines
+        );
+    }
+
+    /// A revolved design is compiled by the session and staged like a batch: it waits on
+    /// the approval card (the native host revolves exactly now) and nothing changes yet.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn a_revolved_design_is_staged_like_a_batch() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let facts = facts_for(&doc);
+        let design = json!({"degree":3,
+            "controls":[[[1,0],1],[[1.5,0.7],1],[[1.5,1.3],1],[[1,2],1]],
+            "knots":[0,0,0,1,1,1],
+            "axis_start":[0,0,0],"axis_end":[0,0,1],"start_degrees":0,"end_degrees":360,
+            "solid":false});
+        let (mut a, _fake) = asked(
+            "0000000000000000000000000000ai07",
+            vec![
+                wire("ok", &[]),
+                wire("", &[("r", "narwhal_revolved_profile_design", design)]),
+            ],
+        );
+        let undos = doc.undo_count();
+        settle(&mut a, &mut doc, &facts);
+        assert_eq!(doc.object_ids().len(), 0);
+        assert_eq!(doc.undo_count(), undos);
+        assert!(
+            a.lines
+                .iter()
+                .any(|l| l.text == "Waiting for your approval of the change"),
+            "{:?}",
+            a.lines
+        );
+        assert!(
+            a.auto.pending_review().is_some(),
+            "staged for the person to decide"
         );
     }
 

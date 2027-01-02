@@ -366,12 +366,30 @@ mod sys {
             output: *mut u8,
             capacity: usize,
         ) -> i64;
+        pub fn narwhal_geometry_core_silhouette_from_v1(
+            input: *const u8,
+            length: usize,
+            eye: *const f64,
+            format: u32,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
         pub fn narwhal_geometry_core_face_split_v1(
             input: *const u8,
             length: usize,
             face: u32,
             point: *const f64,
             direction: u32,
+            format: u32,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+        pub fn narwhal_geometry_core_face_split_polyline_v1(
+            input: *const u8,
+            length: usize,
+            face: u32,
+            points: *const f64,
+            count: usize,
             format: u32,
             output: *mut u8,
             capacity: usize,
@@ -1575,12 +1593,32 @@ pub fn edge_borders(_: &[u8], _: u32) -> Result<Vec<EdgeBorder>> {
 /// `silhouette_v1`, see `Document::silhouette_of`). Counted as a measure on this thread.
 #[cfg(has_geometry_core)]
 pub fn silhouette(bytes: &[u8], direction: [f64; 3], format: u32) -> Result<Vec<u8>> {
+    silhouette_call(bytes, direction, format, false)
+}
+
+/// As [`silhouette`] for a perspective view from `eye` (geometry_core `silhouette_from_v1`).
+#[cfg(has_geometry_core)]
+pub fn silhouette_from(bytes: &[u8], eye: [f64; 3], format: u32) -> Result<Vec<u8>> {
+    silhouette_call(bytes, eye, format, true)
+}
+#[cfg(not(has_geometry_core))]
+pub fn silhouette_from(_: &[u8], _: [f64; 3], _: u32) -> Result<Vec<u8>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+#[cfg(has_geometry_core)]
+fn silhouette_call(bytes: &[u8], v: [f64; 3], format: u32, eye: bool) -> Result<Vec<u8>> {
     count_measure();
     let call = |out: *mut u8, capacity: usize| unsafe {
-        sys::narwhal_geometry_core_silhouette_v1(
+        let f = if eye {
+            sys::narwhal_geometry_core_silhouette_from_v1
+        } else {
+            sys::narwhal_geometry_core_silhouette_v1
+        };
+        f(
             bytes.as_ptr(),
             bytes.len(),
-            direction.as_ptr(),
+            v.as_ptr(),
             format,
             out,
             capacity,
@@ -1592,8 +1630,8 @@ pub fn silhouette(bytes: &[u8], direction: [f64; 3], format: u32) -> Result<Vec<
     }
     if n == -8 {
         return Err(Error::new(
-            "not implemented yet: the outline of a torus seen off its axis or of a freeform \
-             face is no analytic curve",
+            "not implemented yet: the outline of a torus seen off its axis or in perspective, \
+             or of a freeform face, is no analytic curve",
         ));
     }
     if n < 0 {
@@ -1695,6 +1733,39 @@ pub fn face_split(
 }
 #[cfg(not(has_geometry_core))]
 pub fn face_split(_: &[u8], _: u32, _: [f64; 3], _: u32, _: u32) -> Result<Vec<u8>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// SplitFace: face `face` of a master split in place by the drawn polyline `points`
+/// (geometry_core `face_split_polyline_v1`, see `Document::face_split_polyline`).
+#[cfg(has_geometry_core)]
+pub fn face_split_polyline(
+    bytes: &[u8],
+    face: u32,
+    points: &[[f64; 3]],
+    format: u32,
+) -> Result<Vec<u8>> {
+    count_measure();
+    let flat: Vec<f64> = points.iter().flatten().copied().collect();
+    refusable_two_pass(
+        |out, capacity| unsafe {
+            sys::narwhal_geometry_core_face_split_polyline_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                face,
+                flat.as_ptr(),
+                points.len(),
+                format,
+                out,
+                capacity,
+            )
+        },
+        "the polyline does not divide that face (draw it across the face; it must lie on a \
+         planar face -- splitting a curved face by a polyline is not implemented yet)",
+    )
+}
+#[cfg(not(has_geometry_core))]
+pub fn face_split_polyline(_: &[u8], _: u32, _: &[[f64; 3]], _: u32) -> Result<Vec<u8>> {
     Err(Error::new(NOT_BUILT))
 }
 

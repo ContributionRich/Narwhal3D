@@ -20,9 +20,10 @@
 //! OURS (flagged): defaults XCount = YCount = 10, AroundFaces = VerticalFaces = 10,
 //! Solid = Yes, CapFaceStyle = Quad; a Tri cap is a fan to a centre vertex and a Quad
 //! cap pairs neighbouring fan triangles into planar quads about that centre. The height
-//! is always measured along the CPlane Z (DirectionConstraint=Vertical). The other
+//! is measured along the CPlane Z by default (DirectionConstraint=Vertical); with
+//! DirectionConstraint=None the end pick sets the axis direction too. The other
 //! rectangle and circle modes (3Point, EdgeMidpoint, Vertical, AroundCurve, 2Point,
-//! Tangent, FitPoints) and DirectionConstraint=None/AroundCurve say "not implemented yet".
+//! Tangent, FitPoints) and DirectionConstraint=AroundCurve say "not implemented yet".
 use super::{App, Changed, Kind, Running};
 use crate::document::Geometry;
 use crate::tess::P3;
@@ -253,6 +254,9 @@ pub(super) struct Session {
     /// The first corner / base centre.
     first: Option<P3>,
     radius: Option<f64>,
+    /// MeshPlane: a length typed at the second step (reference help: "Other corner or
+    /// length"); the width is asked next.
+    length: Option<f64>,
     counts: [u32; 2],
     around: u32,
     vertical: u32,
@@ -261,6 +265,9 @@ pub(super) struct Session {
     both_sides: bool,
     center: bool,
     diameter: bool,
+    /// DirectionConstraint=None (reference help): the end point sets the axis
+    /// direction as well as the height, so the solid leans toward it.
+    free_axis: bool,
 }
 
 impl Default for Session {
@@ -268,6 +275,7 @@ impl Default for Session {
         Self {
             first: None,
             radius: None,
+            length: None,
             counts: [10, 10],
             around: 10,
             vertical: 10,
@@ -276,6 +284,7 @@ impl Default for Session {
             both_sides: false,
             center: false,
             diameter: false,
+            free_axis: false,
         }
     }
 }
@@ -293,7 +302,6 @@ const NOT_YET: &[&str] = &[
     "2Point",
     "Tangent",
     "FitPoints",
-    "DirectionConstraint",
     "Deformable",
 ];
 
@@ -326,6 +334,10 @@ pub(super) fn options(r: &Running) -> Vec<String> {
                     if quad { "Quad" } else { "Tri" }
                 ));
             }
+            o.push(format!(
+                "DirectionConstraint={}",
+                if s.free_axis { "None" } else { "Vertical" }
+            ));
             if r.kind == Kind::MeshCylinder && s.radius.is_some() {
                 o.push(format!("BothSides={}", yn(s.both_sides)));
             }
@@ -339,6 +351,7 @@ pub(super) fn prompt(r: &Running) -> &'static str {
     match (r.kind, s.first.is_some(), s.radius.is_some()) {
         (Kind::MeshPlane, false, _) if s.center => "Center of plane:",
         (Kind::MeshPlane, false, _) => "First corner of plane:",
+        (Kind::MeshPlane, true, _) if s.length.is_some() => "Width. Press Enter to use length:",
         (Kind::MeshPlane, true, _) => "Other corner or length:",
         (_, false, _) => "Center of base:",
         (_, true, false) if s.diameter => "Diameter:",
@@ -375,6 +388,10 @@ impl App {
             return self.mesh_prim_option(&opt, value);
         }
         if text.is_empty() {
+            // Enter at the width step makes a square of the typed length.
+            if let (Kind::MeshPlane, Some(len)) = (kind, r.mesh_prim.length) {
+                return self.mesh_plane_sized(len, len);
+            }
             return self.curve_tool_cancel();
         }
         if let Some(q) = super::typed_point(text) {
@@ -400,9 +417,16 @@ impl App {
                     false,
                 ),
             },
-            (Kind::MeshPlane, Some(_)) => {
-                self.curve_tool_say(format!("{name}: pick or type the other corner"), false)
+            (Kind::MeshPlane, Some(_)) if !(v.is_finite() && v.abs() > 1e-9) => {
+                self.curve_tool_say(format!("{name}: the length must not be zero"), false)
             }
+            (Kind::MeshPlane, Some(_)) => match s.length {
+                None => {
+                    self.mesh_prim().length = Some(v);
+                    self.mesh_prim_ask()
+                }
+                Some(len) => self.mesh_plane_sized(len, v),
+            },
             (_, None) => {
                 self.curve_tool_say(format!("{name}: pick or type the base centre"), false)
             }
@@ -462,6 +486,26 @@ impl App {
                 }
                 Some(_) => Some("CapFaceStyle is Tri or Quad".into()),
             },
+            "DirectionConstraint" => {
+                match value.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                    Some("none") => {
+                        s.free_axis = true;
+                        None
+                    }
+                    Some("vertical") => {
+                        s.free_axis = false;
+                        None
+                    }
+                    Some("aroundcurve") => {
+                        Some("DirectionConstraint=AroundCurve is not implemented yet".into())
+                    }
+                    None => {
+                        s.free_axis = !s.free_axis;
+                        None
+                    }
+                    Some(_) => Some("DirectionConstraint is None or Vertical".into()),
+                }
+            }
             "Diameter" | "Radius" => {
                 s.diameter = opt == "Diameter";
                 None
@@ -502,6 +546,12 @@ impl App {
         let d: P3 = std::array::from_fn(|i| q[i] - first[i]);
         let along = d[0] * z[0] + d[1] * z[1] + d[2] * z[2];
         if kind == Kind::MeshPlane {
+            if let Some(len) = s.length {
+                // A picked width point after a typed length: its CPlane Y offset.
+                let [_, _, y, _] = self.scene.camera().cplane;
+                let w = d[0] * y[0] + d[1] * y[1] + d[2] * y[2];
+                return self.mesh_plane_sized(len, w);
+            }
             return self.mesh_plane_build(first, q);
         }
         if s.radius.is_none() {
@@ -514,7 +564,47 @@ impl App {
             self.mesh_prim().radius = Some(r);
             return self.mesh_prim_ask();
         }
+        if s.free_axis {
+            // DirectionConstraint=None: the axis runs from the base centre to the pick,
+            // and the base is perpendicular to it.
+            let h = d.iter().map(|v| v * v).sum::<f64>().sqrt();
+            if h <= 1e-9 {
+                let name = kind.name();
+                return self.curve_tool_say(format!("{name}: the height must not be zero"), false);
+            }
+            let fz: P3 = d.map(|v| v / h);
+            let [_, cx, cy, _] = self.scene.camera().cplane;
+            let dot = |a: P3, b: P3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+            let seed = if dot(cx, fz).abs() < 0.9 { cx } else { cy };
+            let k = dot(seed, fz);
+            let px: P3 = std::array::from_fn(|i| seed[i] - k * fz[i]);
+            let n = px.iter().map(|v| v * v).sum::<f64>().sqrt();
+            let fx: P3 = px.map(|v| v / n);
+            let fy: P3 = [
+                fz[1] * fx[2] - fz[2] * fx[1],
+                fz[2] * fx[0] - fz[0] * fx[2],
+                fz[0] * fx[1] - fz[1] * fx[0],
+            ];
+            return self.mesh_prim_build_in([fx, fy, fz], h);
+        }
         self.mesh_prim_build(along)
+    }
+
+    /// A typed length (along the CPlane X) and width (along Y), signed; with
+    /// `Center=Yes` they are the full sides about the centre.
+    fn mesh_plane_sized(&mut self, len: f64, width: f64) -> Changed {
+        let s = self.mesh_prim().clone();
+        let Some(first) = s.first else {
+            return super::quiet();
+        };
+        let [_, x, y, _] = self.scene.camera().cplane;
+        let (du, dv) = if s.center {
+            (len / 2.0, width / 2.0)
+        } else {
+            (len, width)
+        };
+        let q = std::array::from_fn(|i| first[i] + du * x[i] + dv * y[i]);
+        self.mesh_plane_build(first, q)
     }
 
     fn mesh_plane_build(&mut self, first: P3, q: P3) -> Changed {
@@ -547,12 +637,6 @@ impl App {
 
     /// The height step: `height` along the CPlane Z from the base centre.
     fn mesh_prim_build(&mut self, height: f64) -> Changed {
-        let r = self.crv_tool.as_ref().expect("running");
-        let (kind, s) = (r.kind, r.mesh_prim.clone());
-        let name = kind.name();
-        let (Some(c), Some(radius)) = (s.first, s.radius) else {
-            return self.curve_tool_say(format!("{name}: pick the base first"), false);
-        };
         let [_, x, y, z] = self.scene.camera().cplane;
         // A negative height runs down the CPlane Z: the frame turns over (x and y swap,
         // so it stays right-handed and the faces still point out).
@@ -561,7 +645,19 @@ impl App {
         } else {
             (x, y, z)
         };
-        let h = height.abs();
+        self.mesh_prim_build_in([fx, fy, fz], height.abs())
+    }
+
+    /// Builds the tube on axes `[x, y, z]` (right-handed, `z` the axis) at the base
+    /// centre, `h` along `z`.
+    fn mesh_prim_build_in(&mut self, axes: [P3; 3], h: f64) -> Changed {
+        let r = self.crv_tool.as_ref().expect("running");
+        let (kind, s) = (r.kind, r.mesh_prim.clone());
+        let name = kind.name();
+        let (Some(c), Some(radius)) = (s.first, s.radius) else {
+            return self.curve_tool_say(format!("{name}: pick the base first"), false);
+        };
+        let [fx, fy, fz] = axes;
         let both = kind == Kind::MeshCylinder && s.both_sides;
         let (base, h) = if both { (-h, 2.0 * h) } else { (0.0, h) };
         match mesh_tube(
@@ -781,7 +877,7 @@ mod flow_tests {
                 "MeshEllipsoid1",
             ),
             (
-                "MeshTruncatedCone\n0,0,0\n3\n0,0,4\n1\n2\n6\n",
+                "MeshTruncatedCone\nVerticalFaces=2\n0,0,0\n3\n0,0,4\n1\n",
                 "MeshTruncatedCone1",
             ),
         ] {
@@ -866,6 +962,21 @@ mod flow_tests {
     }
 
     #[test]
+    fn mesh_plane_typed_length_then_width() {
+        let mut a = app();
+        typed(&mut a, "MeshPlane\nXCount=1\nYCount=1\n0,0,0\n5\n");
+        assert!(a.scene.doc.objects.is_empty(), "{}", last(&a));
+        assert!(!last(&a).contains("other corner"), "{}", last(&a));
+        typed(&mut a, "2\n");
+        assert_eq!(last(&a), "Created MeshPlane");
+        let v = mesh(&a).0;
+        assert!(v.contains(&[5.0, 2.0, 0.0]), "{v:?}");
+        // Enter at the width step: a square of the length.
+        typed(&mut a, "MeshPlane\nXCount=1\nYCount=1\n0,0,0\n3\n\n");
+        assert!(mesh(&a).0.contains(&[3.0, 3.0, 0.0]), "{}", last(&a));
+    }
+
+    #[test]
     fn mesh_cylinder_and_cone_typed_flows() {
         let mut a = app();
         typed(
@@ -934,5 +1045,37 @@ mod flow_tests {
                 "outward {f:?}"
             );
         }
+    }
+
+    /// MeshCone DirectionConstraint=None (reference help): the end pick off the base
+    /// normal puts the apex there, and the base ring is perpendicular to the axis.
+    #[test]
+    fn mesh_cone_direction_none_follows_the_picked_axis() {
+        let mut a = app();
+        typed(
+            &mut a,
+            "MeshCone\nDirectionConstraint=None\nAroundFaces=8\nVerticalFaces=1\n0,0,0\n2\n3,0,4\n",
+        );
+        assert_eq!(last(&a), "Created MeshCone");
+        let (v, _) = mesh(&a);
+        assert!(
+            v.iter()
+                .any(|p| (0..3).all(|i| (p[i] - [3.0, 0.0, 4.0][i]).abs() < 1e-9)),
+            "apex at the pick: {v:?}"
+        );
+        let axis = [0.6, 0.0, 0.8];
+        let ring: Vec<&[f64; 3]> = v
+            .iter()
+            .filter(|p| (p[0].hypot(p[1]).hypot(p[2]) - 2.0).abs() < 1e-9)
+            .collect();
+        assert_eq!(ring.len(), 8, "{v:?}");
+        for p in ring {
+            let d = p[0] * axis[0] + p[1] * axis[1] + p[2] * axis[2];
+            assert!(d.abs() < 1e-9, "base ring perpendicular to the axis: {p:?}");
+        }
+        // Vertical (the default) still ignores the lean.
+        typed(&mut a, "MeshCone\nVerticalFaces=1\n0,0,0\n2\n3,0,4\n");
+        let (v, _) = mesh(&a);
+        assert!(v.contains(&[0.0, 0.0, 4.0]), "{v:?}");
     }
 }

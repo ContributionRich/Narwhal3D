@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Clipping plane and light commands (#1772-#1774, #1777, #1803-#1807): ClippingPlane,
 //! DisableClippingPlane, SelClippingPlane, SelLight, PointLight, DirectionalLight,
-//! Spotlight, SetViewToSpotlight and SetSpotlightToView. The objects are host_document's
+//! Spotlight, SetViewToSpotlight and SetSpotlightToView, and the two lights with an extent
+//! (#99): LinearLight and RectangularLight. The objects are host_document's
 //! (`special`); the stepped ones run inside `step_cmds` (its `Ask::Special` and
 //! `Ask::Light` steps). Every run that changes the document is ONE Undo record; Esc or a
 //! run that changes nothing records none. Selection and the camera are not Undo steps.
@@ -26,6 +27,12 @@
 //! beyond the depth point", Depth "The thickness of the visible portion" (saved in
 //! openNURBS ON_ClippingPlane Depth / DepthEnabled).
 //!
+//! MEASURED (help: commands/lights): LinearLight picks the start and the end of the light,
+//! RectangularLight its start point, length and width, and its `Target` "Aims the light at
+//! the specified location"; "In a rendered (openGL) viewport" both "are represented by
+//! point lights". MEASURED openNURBS ON_Light: the corners of a rectangular light are its
+//! location, location + length, location + width and location + length + width.
+//!
 //! OURS (flagged):
 //! * `Viewports=` is not in the help's option list: it takes `All` (the default, not
 //!   measured), `Active` or view names separated by commas.
@@ -42,6 +49,12 @@
 //! * PointLight: a location. Spotlight: the centre of the cone's base, its radius (a point
 //!   or a typed number), then the light's location (the cone's apex). New lights are
 //!   white, on, at full intensity.
+//! * RectangularLight: a typed length runs along the CPlane X; a width is taken square to
+//!   the length, a typed one in the CPlane. Without `Target` the light shines square to its
+//!   rectangle, away from the viewer; with it, from the rectangle's middle to the target.
+//!   `Target` is asked before the corner and holds for one run.
+//! * A linear light shines all around: its direction (openNURBS keeps one) is the CPlane
+//!   -Z and is not shown.
 //! * SetViewToSpotlight makes the active view perspective with the cone filling the
 //!   shorter side of the view (half angle = the spot angle).
 use super::step_cmds::{Ask, State, Sticky};
@@ -49,7 +62,8 @@ use super::{App, Changed};
 use crate::tess::P3;
 use narwhal_host_document as hd;
 use narwhal_host_document::display::{
-    ClippingPlane, Light, LIGHT_DIRECTIONAL, LIGHT_POINT, LIGHT_SPOT,
+    ClippingPlane, Light, LIGHT_DIRECTIONAL, LIGHT_LINEAR, LIGHT_POINT, LIGHT_RECTANGULAR,
+    LIGHT_SPOT,
 };
 
 /// The stepped commands (run in `step_cmds`).
@@ -58,6 +72,8 @@ pub(super) const STEPPED: &[&str] = &[
     "DisableClippingPlane",
     "PointLight",
     "DirectionalLight",
+    "LinearLight",
+    "RectangularLight",
     "Spotlight",
     "SetViewToSpotlight",
     "SetSpotlightToView",
@@ -83,13 +99,19 @@ pub(super) const NAMES: &[&str] = &[
     "ClippingPlane",
     "DisableClippingPlane",
     "SelClippingPlane",
+    "SelClippingPlaneInViewport",
     "SelLight",
     "PointLight",
     "DirectionalLight",
+    "LinearLight",
+    "RectangularLight",
     "Spotlight",
     "SetViewToSpotlight",
     "SetSpotlightToView",
 ];
+
+/// The step that asks RectangularLight's target (its picks are the steps 0 to 2).
+const TARGET: u8 = 9;
 
 /// ClippingPlane's `Viewports=` option.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -163,6 +185,12 @@ pub(super) fn prompt(name: &str, st: &State, s: &Sticky) -> String {
         // light" -- the target first.
         ("DirectionalLight", 0) => "Light target (where it shines to)".into(),
         ("DirectionalLight", _) => "Light location (where the light comes from)".into(),
+        ("LinearLight", 0) => "Start of light".into(),
+        ("LinearLight", _) => "End of light".into(),
+        ("RectangularLight", TARGET) => "Light target (where it shines to)".into(),
+        ("RectangularLight", 0) => "Corner of rectangular light ( Target )".into(),
+        ("RectangularLight", 1) => "Length".into(),
+        ("RectangularLight", _) => "Width".into(),
         ("Spotlight", 0) => "Base of cone".into(),
         ("Spotlight", 1) => "Radius".into(),
         ("Spotlight", _) => "End of cone (the light's location)".into(),
@@ -267,6 +295,55 @@ fn new_light(style: u32, location: P3, direction: P3, spot_angle: f64) -> Light 
         intensity: 1.0,
         name: String::new(),
     }
+}
+
+/// The width of a rectangular light whose length is `length`: `to` (from its corner) taken
+/// square to the length. `None` when nothing is left.
+fn square_width(length: P3, to: P3) -> Option<P3> {
+    let x = unit(length);
+    let t = dot(to, x);
+    let w = [0, 1, 2].map(|i| to[i] - x[i] * t);
+    (len(w) > 1e-9 * len(to).max(len(length))).then_some(w)
+}
+
+/// RectangularLight's light from its corner and sides, aimed at `target` or, without one,
+/// square to the rectangle on the side `forward` (the view direction) looks to.
+fn rectangular_light(
+    corner: P3,
+    length: P3,
+    width: P3,
+    target: Option<P3>,
+    cplane: [P3; 4],
+    forward: P3,
+) -> Result<Light, String> {
+    let n = unit(cross(length, width));
+    let size = len(length).max(len(width));
+    let direction = match target {
+        Some(t) => {
+            let d = [0, 1, 2].map(|i| t[i] - corner[i] - 0.5 * (length[i] + width[i]));
+            if dot(d, n).abs() <= 1e-9 * len(d).max(size) {
+                return Err(
+                    "the target lies in the plane of the rectangle; pick another width".into(),
+                );
+            }
+            d
+        }
+        None => {
+            // Seen from its edge the rectangle has no far side: the CPlane's -Z side then.
+            let ahead = dot(n, forward);
+            let ahead = if ahead.abs() > 1e-9 {
+                ahead
+            } else {
+                -dot(n, cplane[3])
+            };
+            n.map(|c| if ahead < 0.0 { -c * size } else { c * size })
+        }
+    };
+    Ok(Light {
+        length,
+        width,
+        ..new_light(LIGHT_RECTANGULAR, corner, direction, 0.0)
+    })
 }
 
 /// The ClippingPlane rectangle from two corners in `cplane` (origin, x, y, z).
@@ -427,7 +504,9 @@ impl App {
     /// Commands that run at once (the selections, DisableClippingPlane with a selection).
     pub(super) fn cliplight_begin(&mut self, name: &str, picked: &[String]) -> Option<Changed> {
         match name {
-            "SelClippingPlane" | "SelLight" => Some(self.select_specials(name)),
+            "SelClippingPlane" | "SelClippingPlaneInViewport" | "SelLight" => {
+                Some(self.select_specials(name))
+            }
             "DisableClippingPlane" if !picked.is_empty() => {
                 Some(self.disable_clipping_planes(picked.to_vec()))
             }
@@ -449,12 +528,19 @@ impl App {
         let Some(a) = self.history.authority.as_ref() else {
             return self.shapec_end(format!("{name}: no document"), false);
         };
-        let clip = name == "SelClippingPlane";
+        // SelClippingPlaneInViewport (#95): only those that are on and clip the active
+        // viewport, asked as the drawing asks.
+        let here = (name == "SelClippingPlaneInViewport")
+            .then(|| crate::special::planes_clipping(&self.scene.doc, self.scene.active));
+        let clip = here.is_some() || name == "SelClippingPlane";
         let mut added = 0;
         for (k, o) in self.scene.doc.objects.iter().enumerate() {
             let id = hd::Id(o.id);
             let hit = if clip {
-                a.doc.clipping_plane(id).is_some()
+                here.as_ref().map_or_else(
+                    || a.doc.clipping_plane(id).is_some(),
+                    |ids| ids.contains(&o.id),
+                )
             } else {
                 a.doc.light(id).is_some()
             };
@@ -468,7 +554,9 @@ impl App {
         }
         let what = if clip { "clipping plane" } else { "light" };
         let s = if added == 1 { "" } else { "s" };
-        let msg = if added == 0 {
+        let msg = if added == 0 && here.is_some() {
+            format!("{name}: no clipping planes to select in this viewport")
+        } else if added == 0 {
             format!("{name}: no {what}s to select")
         } else {
             format!("{added} {what}{s} added to selection")
@@ -972,6 +1060,35 @@ impl App {
             self.shapec_sticky.step.clip_mode = ClipMode::AroundCurve;
             return Some(self.step_say(String::new()));
         }
+        if name == "RectangularLight" {
+            let n = word.trim().parse::<f64>();
+            match st.ask {
+                Ask::Special(0) if word.trim().eq_ignore_ascii_case("Target") => {
+                    st.ask = Ask::Special(TARGET);
+                    return Some(self.step_say(String::new()));
+                }
+                Ask::Special(k @ (1 | 2)) => {
+                    let n = n.ok()?;
+                    let what = ["length", "width"][usize::from(k) - 1];
+                    if !(n.is_finite() && n > 0.0) {
+                        return Some(
+                            self.step_say(format!("RectangularLight: type a positive {what}")),
+                        );
+                    }
+                    let c = st.points[0];
+                    let along = (k == 2).then(|| sub(st.points[1], c));
+                    let [_, x, _, z] = self.scene.camera().cplane;
+                    let d = match along.map(|l| cross(z, unit(l))) {
+                        None => x,
+                        Some(w) if len(w) > 1e-9 => unit(w),
+                        // The length runs along the CPlane Z.
+                        Some(_) => x,
+                    };
+                    return Some(self.cliplight_point([0, 1, 2].map(|i| c[i] + d[i] * n)));
+                }
+                _ => return None,
+            }
+        }
         if name == "Spotlight" && st.ask == Ask::Special(1) {
             if let Ok(r) = word.trim().parse::<f64>() {
                 if !(r.is_finite() && r > 0.0) {
@@ -1008,6 +1125,12 @@ impl App {
                 Err(e) => self.step_say(format!("ClippingPlane: {e}")),
             };
         }
+        if name == "RectangularLight" && st.ask == Ask::Special(TARGET) {
+            st.light_target = Some(p);
+            st.ask = Ask::Special(0);
+            return self.step_say(String::new());
+        }
+        let target = st.light_target;
         st.points.push(p);
         let k = st.points.len();
         let mut pts = st.points.clone();
@@ -1053,6 +1176,31 @@ impl App {
                 let l = new_light(LIGHT_DIRECTIONAL, location, d, 0.0);
                 self.add_light_done("DirectionalLight", l, "directional")
             }
+            ("LinearLight", 2) => {
+                let length = sub(pts[1], pts[0]);
+                if len(length) < 1e-12 {
+                    return self.pick_again("LinearLight: pick a different end");
+                }
+                let l = Light {
+                    length,
+                    ..new_light(LIGHT_LINEAR, pts[0], cplane[3].map(|c| -c), 0.0)
+                };
+                self.add_light_done("LinearLight", l, "linear")
+            }
+            ("RectangularLight", 2) if len(sub(pts[1], pts[0])) < 1e-12 => {
+                self.pick_again("RectangularLight: the light needs a length; pick another")
+            }
+            ("RectangularLight", 3) => {
+                let length = sub(pts[1], pts[0]);
+                let Some(width) = square_width(length, sub(pts[2], pts[0])) else {
+                    return self
+                        .pick_again("RectangularLight: the light needs a width; pick another");
+                };
+                match rectangular_light(pts[0], length, width, target, cplane, forward) {
+                    Ok(l) => self.add_light_done("RectangularLight", l, "rectangular"),
+                    Err(e) => self.pick_again(&format!("RectangularLight: {e}")),
+                }
+            }
             ("Spotlight", 3) => {
                 let (base, apex) = (pts[0], pts[2]);
                 let r = len(sub(pts[1], base));
@@ -1073,6 +1221,30 @@ impl App {
                 st.ask = Ask::Special(k as u8);
                 self.step_say(String::new())
             }
+        }
+    }
+
+    /// The last point is given back and its step asked again.
+    fn pick_again(&mut self, why: &str) -> Changed {
+        self.special_state().expect("running").1.points.pop();
+        self.step_say(why.into())
+    }
+
+    /// The running LinearLight's or RectangularLight's outline to `cursor` (display only).
+    pub(super) fn light_preview(&self, cursor: P3) -> Option<Vec<Vec<P3>>> {
+        let r = self.shapec.as_ref()?;
+        let p = &r.step.points;
+        match (r.name, p.len()) {
+            ("LinearLight" | "RectangularLight", 1) => Some(vec![vec![p[0], cursor]]),
+            ("RectangularLight", 2) => {
+                let (a, b) = (p[0], p[1]);
+                let Some(w) = square_width(sub(b, a), sub(cursor, a)) else {
+                    return Some(vec![vec![a, b]]);
+                };
+                let far = |q: P3| [0, 1, 2].map(|i| q[i] + w[i]);
+                Some(vec![vec![a, b, far(b), far(a), a]])
+            }
+            _ => None,
         }
     }
 
@@ -1244,6 +1416,54 @@ mod tests {
         // Esc adds nothing.
         typed(&mut a, "ClippingPlane\n0,0,0\n\n");
         assert!(doc(&a).clipping_planes().is_empty());
+    }
+
+    /// #95: only the planes that are on and clip the active viewport; not those of other
+    /// viewports, turned off, locked or hidden. No Undo step.
+    #[test]
+    fn sel_clipping_plane_in_viewport_takes_those_that_clip_here() {
+        let mut a = crate::app::tests::four_views();
+        let pane = |a: &App, n: &str| a.scene.views.iter().position(|v| v.name == n).unwrap();
+        let (top, front, right) = (pane(&a, "Top"), pane(&a, "Front"), pane(&a, "Right"));
+        a.scene.active = top;
+        for views in ["Top", "Front", "All"] {
+            let text = format!("ClippingPlane\nViewports={views}\n-5,-5,0\n5,5,0\n");
+            typed(&mut a, &text);
+        }
+        typed(&mut a, "Line\n0,0,0\n1,0,0\n");
+        assert_eq!(doc(&a).clipping_planes().len(), 3);
+        let undos = doc(&a).undo_count();
+        let run = |a: &mut App, k: usize| {
+            a.scene.active = k;
+            a.scene.selected.clear();
+            typed(a, "SelClippingPlaneInViewport\n");
+            a.scene.selected.clone()
+        };
+        assert_eq!(run(&mut a, top), vec![0, 2]);
+        assert!(said(&a, "2 clipping planes added to selection"));
+        assert_eq!(run(&mut a, front), vec![1, 2]);
+        assert_eq!(run(&mut a, right), vec![2]);
+        assert_eq!(doc(&a).undo_count(), undos);
+        // What is selected already stays; only the new ones are counted.
+        a.scene.active = top;
+        a.scene.selected = vec![0, 3];
+        typed(&mut a, "SelClippingPlaneInViewport\n");
+        assert_eq!(a.scene.selected, vec![0, 2, 3]);
+        assert!(said(&a, "1 clipping plane added to selection"));
+        // Off: the plane of Top no longer clips.
+        a.scene.selected = vec![0];
+        typed(&mut a, "DisableClippingPlane\n");
+        assert_eq!(run(&mut a, top), vec![2]);
+        // Locked: left out, and said.
+        a.scene.selected = vec![2];
+        typed(&mut a, "Lock\n");
+        assert!(run(&mut a, top).is_empty());
+        assert!(said(&a, "no clipping planes to select in this viewport"));
+        typed(&mut a, "Unlock\n");
+        assert_eq!(run(&mut a, top), vec![2]);
+        // Hidden: it clips nothing, so it is not taken.
+        typed(&mut a, "Hide\n");
+        assert!(run(&mut a, top).is_empty());
     }
 
     /// AroundCurve: the centre snaps onto the curve, the rectangle stands perpendicular to
@@ -1918,5 +2138,148 @@ mod tests {
             doc(&a).light(lights[2].0).unwrap().location,
             [0.0, 0.0, 4.0]
         ));
+    }
+
+    /// LinearLight: its start and end, as one exact linear light in one Undo step.
+    #[test]
+    fn a_linear_light_runs_from_its_start_to_its_end() {
+        let mut a = app();
+        typed(&mut a, "LinearLight\n1,2,3\n1,2,3\n");
+        assert!(said(&a, "pick a different end"));
+        assert!(doc(&a).lights().is_empty());
+        typed(&mut a, "1,6,3\n");
+        let lights = doc(&a).lights();
+        assert_eq!(lights.len(), 1, "{:?}", a.hud.cmd.transcript());
+        let (id, l) = &lights[0];
+        assert_eq!(l.style, LIGHT_LINEAR);
+        assert!(l.on && l.color[..3] == [255; 3] && l.intensity == 1.0);
+        assert!(close(l.location, [1.0, 2.0, 3.0]) && close(l.length, [0.0, 4.0, 0.0]));
+        assert_eq!(doc(&a).undo_count(), 1);
+        // Rendered: a point light at the middle.
+        assert_eq!(a.scene.doc.lights.len(), 1);
+        assert!(close(a.scene.doc.lights[0].location, [1.0, 4.0, 3.0]));
+        // Properties: its length, no direction.
+        typed(&mut a, "SelLight\n");
+        a.sync();
+        let sel = &a.hud.chrome_state.selection[0];
+        assert_eq!(sel.type_name, "linear light");
+        let row = |k: &str| sel.geometry.iter().find(|r| r.0 == k).map(|r| r.1.clone());
+        assert_eq!(row("Length").as_deref(), Some("4"));
+        assert_eq!((row("Direction"), row("Width")), (None, None));
+        // Rotate carries the line exactly.
+        typed(&mut a, "Rotate\n1,2,3\n90\n");
+        let l = doc(&a).light(*id).unwrap();
+        assert!(close(l.location, [1.0, 2.0, 3.0]), "{l:?}");
+        assert!(close(l.length, [-4.0, 0.0, 0.0]), "{l:?}");
+        typed(&mut a, "Undo\nUndo\n");
+        assert!(doc(&a).lights().is_empty());
+    }
+
+    /// RectangularLight: a corner, the length and the width (picked or typed); without a
+    /// target it shines square to the rectangle, away from the viewer.
+    #[test]
+    fn a_rectangular_light_shines_away_from_the_viewer() {
+        let mut a = app();
+        typed(&mut a, "RectangularLight\n1,1,5\n1,1,5\n");
+        assert!(said(&a, "needs a length"));
+        typed(&mut a, "5,1,5\n9,1,5\n");
+        assert!(said(&a, "needs a width"));
+        assert!(doc(&a).lights().is_empty());
+        // The width is square to the length: the point's 3 along it is left out.
+        typed(&mut a, "4,3,5\n");
+        let lights = doc(&a).lights();
+        assert_eq!(lights.len(), 1, "{:?}", a.hud.cmd.transcript());
+        let (id, l) = &lights[0];
+        assert_eq!(l.style, LIGHT_RECTANGULAR);
+        assert!(close(l.location, [1.0, 1.0, 5.0]) && close(l.length, [4.0, 0.0, 0.0]));
+        assert!(close(l.width, [0.0, 2.0, 0.0]), "{l:?}");
+        assert!(close(l.direction, [0.0, 0.0, -4.0]), "{l:?}");
+        assert!(close(a.scene.doc.lights[0].location, [3.0, 2.0, 5.0]));
+        assert_eq!(doc(&a).undo_count(), 1);
+        typed(&mut a, "SelLight\n");
+        a.sync();
+        let sel = &a.hud.chrome_state.selection[0];
+        assert_eq!(sel.type_name, "rectangular light");
+        for (k, v) in [("Length", "4"), ("Width", "2")] {
+            assert!(
+                sel.geometry.contains(&(k.into(), v.into())),
+                "{:?}",
+                sel.geometry
+            );
+        }
+        // Rotate turns both sides.
+        typed(&mut a, "Rotate\n1,1,5\n90\n");
+        let l = doc(&a).light(*id).unwrap();
+        assert!(close(l.length, [0.0, 4.0, 0.0]) && close(l.width, [-2.0, 0.0, 0.0]));
+        typed(&mut a, "Undo\nUndo\n");
+        assert!(doc(&a).lights().is_empty());
+        // Typed sizes, and the other way round: still away from the viewer.
+        a.scene.selected.clear();
+        typed(&mut a, "RectangularLight\n0,0,0\n-1\n");
+        assert!(said(&a, "type a positive length"));
+        typed(&mut a, "3\n0\n");
+        assert!(said(&a, "type a positive width"));
+        typed(&mut a, "2\nRectangularLight\n0,0,0\n3,0,0\n0,-2,0\n");
+        let lights = doc(&a).lights();
+        assert_eq!(lights.len(), 2, "{:?}", a.hud.cmd.transcript());
+        assert!(close(lights[0].1.length, [3.0, 0.0, 0.0]));
+        assert!(close(lights[0].1.width, [0.0, 2.0, 0.0]));
+        assert!(close(lights[1].1.width, [0.0, -2.0, 0.0]));
+        for (_, l) in &lights {
+            assert!(close(l.direction, [0.0, 0.0, -3.0]), "{l:?}");
+        }
+    }
+
+    /// `Target` aims the light from the middle of its rectangle, for one run.
+    #[test]
+    fn a_rectangular_light_is_aimed_at_its_target() {
+        let mut a = app();
+        typed(&mut a, "RectangularLight\nTarget\n");
+        assert!(a.prompt().starts_with("Light target"), "{}", a.prompt());
+        typed(&mut a, "10,1,0\n0,0,0\n4,0,0\n0,2,0\n");
+        assert!(said(&a, "the target lies in the plane"));
+        assert!(doc(&a).lights().is_empty());
+        typed(&mut a, "0,0,2\n");
+        let lights = doc(&a).lights();
+        assert_eq!(lights.len(), 1, "{:?}", a.hud.cmd.transcript());
+        // From the middle (2,0,1) to the target.
+        assert!(close(lights[0].1.direction, [8.0, 1.0, -1.0]));
+        typed(&mut a, "RectangularLight\n0,0,0\n4,0,0\n0,2,0\n");
+        let l = doc(&a).lights().pop().unwrap().1;
+        assert!(close(l.direction, [0.0, 0.0, -4.0]), "one run only: {l:?}");
+    }
+
+    /// A rectangle seen from its edge shines to the CPlane's -Z side; a length along the
+    /// CPlane Z still takes a typed width.
+    #[test]
+    fn an_edge_on_rectangle_and_an_upright_length() {
+        let world = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        for w in [[0.0, 2.0, 0.0], [0.0, -2.0, 0.0]] {
+            let l = rectangular_light([0.0; 3], [3.0, 0.0, 0.0], w, None, world, [0.0, 1.0, 0.0])
+                .unwrap();
+            assert!(close(l.direction, [0.0, 0.0, -3.0]), "{l:?}");
+        }
+        let mut a = app();
+        typed(&mut a, "RectangularLight\n0,0,0\n0,0,3\n2\n");
+        let l = doc(&a).lights().pop().expect("a light").1;
+        assert!(close(l.length, [0.0, 0.0, 3.0]) && close(l.width, [2.0, 0.0, 0.0]));
+    }
+
+    /// The outline drawn while picking is the light's own rectangle.
+    #[test]
+    fn the_outline_follows_the_cursor() {
+        let mut a = app();
+        typed(&mut a, "RectangularLight\n");
+        assert!(a.light_preview([1.0; 3]).is_none());
+        typed(&mut a, "0,0,0\n");
+        assert_eq!(
+            a.light_preview([4.0, 0.0, 0.0]),
+            Some(vec![vec![[0.0; 3], [4.0, 0.0, 0.0]]])
+        );
+        typed(&mut a, "4,0,0\n");
+        let w = a.command_curve_preview([1.0, 2.0, 0.0]).unwrap();
+        assert_eq!(w[0].len(), 5);
+        assert!(close(w[0][2], [4.0, 2.0, 0.0]) && close(w[0][3], [0.0, 2.0, 0.0]));
+        assert!(doc(&a).lights().is_empty());
     }
 }

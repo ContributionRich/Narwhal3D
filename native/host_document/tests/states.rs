@@ -258,8 +258,31 @@ fn named_selections_save_restore_and_persist() {
         again.selection().iter().copied().collect::<Vec<_>>(),
         [oid(1)]
     );
+    // Reference help Replace=Off: the selection is added to the set of that name.
+    again.clear_selection();
+    again.select(oid(2), true);
+    let mut tx = again.begin("Add to selection");
+    tx.save_named_selection_as("Pair", false).unwrap();
+    tx.commit();
+    assert_eq!(
+        again.named_selections()[0].objects,
+        [oid(1), oid(2), oid(3)]
+    );
+    // Replace=On puts the selection in its place.
+    let mut tx = again.begin("Replace selection");
+    tx.save_named_selection_as("Pair", true).unwrap();
+    tx.commit();
+    assert_eq!(again.named_selections()[0].objects, [oid(2)]);
+    // Rename keeps the objects; a missing or taken name is refused.
+    let mut tx = again.begin("Rename selection");
+    tx.rename_named_selection("Pair", "Two").unwrap();
+    assert!(tx.rename_named_selection("Nope", "X").is_err());
+    tx.commit();
+    assert_eq!(again.named_selections().len(), 1);
+    assert_eq!(again.named_selections()[0].name, "Two");
+    assert_eq!(again.named_selections()[0].objects, [oid(2)]);
     let mut tx = again.begin("Delete selection");
-    tx.delete_named_selection("Pair").unwrap();
+    tx.delete_named_selection("Two").unwrap();
     tx.commit();
     assert!(again.named_selections().is_empty());
 }

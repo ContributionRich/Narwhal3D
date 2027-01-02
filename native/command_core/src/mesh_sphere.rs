@@ -1,14 +1,15 @@
 //! SPDX-License-Identifier: GPL-3.0-or-later
 //!
-//! `MeshSphere` (#1223): a mesh sphere from a centre and a radius, with typed
-//! vertical (latitude band) and around (longitude) counts. The session collects
-//! centre, radius and the two counts; the validated request's exact mesh is
+//! `MeshSphere` (#1223): a mesh sphere built with Sphere's construction modes (the
+//! primitives machine), in the reference help's Style=UV, Quads or Triangles. The counts
+//! are options; the validated request's exact mesh is
 //! built by `narwhal_pure_core::mesh_sphere` (every vertex on the typed
 //! sphere), never from a display tessellation.
 
-use crate::protocol::{Arg, CPlane, Descriptor, Protocol, StepKind};
-use narwhal_pure_core::mesh_sphere::{mesh_sphere, MeshSphere as MeshSphereData};
-use std::sync::{Arc, OnceLock};
+use crate::protocol::{OptionKind, OptionSpec, Protocol, Value};
+use narwhal_pure_core::mesh_sphere::{
+    mesh_icosphere, mesh_quad_sphere, mesh_sphere, MeshSphere as MeshSphereData, SphereStyle,
+};
 
 /// Validated `MeshSphere` effect request: centre, the active CPlane frame at
 /// the finishing input, the radius and the vertical/around counts.
@@ -21,10 +22,14 @@ pub struct MeshSphereRequest {
     pub radius: f64,
     pub vertical_count: u32,
     pub around_count: u32,
+    pub style: SphereStyle,
+    /// Quads and Triangles only.
+    pub subdivisions: u32,
 }
 
 impl MeshSphereRequest {
-    /// `nc_session_effect_points`: `{center, x, y, z, {radius, vertical, around}}`.
+    /// `nc_session_effect_points`: `{center, x, y, z, {radius, vertical, around},
+    /// {style (0 UV, 1 Quads, 2 Triangles), subdivisions, 0}}`.
     pub fn rows(&self) -> Vec<[f64; 3]> {
         vec![
             self.center,
@@ -36,96 +41,104 @@ impl MeshSphereRequest {
                 f64::from(self.vertical_count),
                 f64::from(self.around_count),
             ],
+            [
+                match self.style {
+                    SphereStyle::Uv => 0.0,
+                    SphereStyle::Quads => 1.0,
+                    SphereStyle::Triangles => 2.0,
+                },
+                f64::from(self.subdivisions),
+                0.0,
+            ],
         ]
     }
 
     /// The exact mesh (shared vertices, outward faces) for this request.
     pub fn mesh(&self) -> Result<MeshSphereData, String> {
-        mesh_sphere(
-            self.center,
-            self.x,
-            self.y,
-            self.z,
-            self.radius,
-            self.vertical_count,
-            self.around_count,
-        )
+        let (c, x, y, z, r) = (self.center, self.x, self.y, self.z, self.radius);
+        match self.style {
+            SphereStyle::Uv => mesh_sphere(c, x, y, z, r, self.vertical_count, self.around_count),
+            SphereStyle::Quads => mesh_quad_sphere(c, x, y, z, r, self.subdivisions),
+            SphereStyle::Triangles => mesh_icosphere(c, x, y, z, r, self.subdivisions),
+        }
         .map_err(|e| e.reason())
     }
 }
 
-/// Descriptor for `MeshSphere`: centre point, radius, then the two counts.
-pub fn descriptor() -> Arc<Descriptor> {
-    static DESC: OnceLock<Arc<Descriptor>> = OnceLock::new();
-    DESC.get_or_init(|| {
-        Arc::new(Descriptor {
-            name: "MeshSphere".into(),
-            steps: vec![
-                ("Center of mesh sphere:".into(), StepKind::Point),
-                ("Radius:".into(), StepKind::Distance),
-                ("Vertical count:".into(), StepKind::Number),
-                ("Around count:".into(), StepKind::Number),
-            ],
-            variable_points: false,
-            options: Vec::new(),
-            preselect_names: 0,
-            cancel_on_empty_set: false,
-            silent_empty_cancel: false,
-            mode_switches: Vec::new(),
-            step_options: Vec::new(),
-        })
-    })
-    .clone()
+/// The options MeshSphere adds to Sphere's construction modes (reference help "Styles").
+pub const STYLE_OPTIONS: [&str; 4] = ["Style", "VerticalFaces", "AroundFaces", "Subdivisions"];
+
+/// OURS: the counts each option starts at before one is typed.
+pub const DEFAULT_VERTICAL: f64 = 10.0;
+pub const DEFAULT_AROUND: f64 = 10.0;
+pub const DEFAULT_SUBDIVISIONS: f64 = 2.0;
+
+/// Reference help: Style=UV (VerticalFaces, AroundFaces), Quads or Triangles (Subdivisions).
+pub fn style_options() -> Vec<OptionSpec> {
+    let number = |name: &str, v: f64| OptionSpec {
+        name: name.into(),
+        kind: OptionKind::NumberValue,
+        default: Some(Value::Number(v)),
+    };
+    vec![
+        OptionSpec {
+            name: "Style".into(),
+            kind: OptionKind::Enum(vec!["UV".into(), "Quads".into(), "Triangles".into()]),
+            default: Some(Value::Text("UV".into())),
+        },
+        number("VerticalFaces", DEFAULT_VERTICAL),
+        number("AroundFaces", DEFAULT_AROUND),
+        number("Subdivisions", DEFAULT_SUBDIVISIONS),
+    ]
 }
 
-fn count_arg(protocol: &Protocol, index: usize, what: &str) -> Result<u32, String> {
-    let value = match protocol.args.get(index) {
-        Some(Arg::Number(v)) => *v,
-        _ => return Err(format!("MeshSphere: {what} was not given")),
+fn count_option(protocol: &Protocol, name: &str) -> Result<u32, String> {
+    let value = match protocol.option_value(name) {
+        Some(Value::Number(v)) => *v,
+        _ => return Err(format!("MeshSphere: {name} was not given")),
     };
     if !value.is_finite() || value.fract() != 0.0 {
-        return Err(format!("MeshSphere: {what} must be a whole number"));
+        return Err(format!("MeshSphere: {name} must be a whole number"));
     }
     if value < 0.0 || value > f64::from(u32::MAX) {
-        return Err(format!("MeshSphere: {what} is out of range"));
+        return Err(format!("MeshSphere: {name} is out of range"));
     }
     Ok(value as u32)
 }
 
-/// Build the validated `MeshSphere` request from the collected protocol args
-/// and the active CPlane frame. A zero radius and counts that cannot form a
-/// closed sphere are refused by name.
-pub fn build_request(protocol: &Protocol, cplane: &CPlane) -> Result<MeshSphereRequest, String> {
-    let center = match protocol.args.first() {
-        Some(Arg::Point(p)) if p.iter().all(|v| v.is_finite()) => *p,
-        _ => return Err("MeshSphere: pick a centre first".into()),
+/// The validated `MeshSphere` request from the sphere Sphere's modes solved (centre,
+/// frame, radius) and the Style options. What the generator refuses is refused by name.
+pub fn from_primitive(
+    sphere: &crate::primitives::PrimitiveRequest,
+    protocol: &Protocol,
+) -> Result<MeshSphereRequest, String> {
+    let crate::primitives::Shape::Sphere { radius, .. } = sphere.shape else {
+        return Err("MeshSphere: the construction did not give a sphere".into());
     };
-    let radius = match protocol.args.get(1) {
-        Some(Arg::Number(v)) => *v,
-        _ => return Err("MeshSphere: the radius was not given".into()),
+    let style = match protocol.option_value("Style") {
+        Some(Value::Text(t)) if t == "Quads" => SphereStyle::Quads,
+        Some(Value::Text(t)) if t == "Triangles" => SphereStyle::Triangles,
+        _ => SphereStyle::Uv,
     };
-    if !radius.is_finite() {
-        return Err("MeshSphere: the radius is not finite".into());
-    }
-    if radius == 0.0 {
-        return Err("MeshSphere: radius must be positive (got 0)".into());
-    }
-    if radius < 0.0 {
-        return Err("MeshSphere: radius must be positive".into());
-    }
-    let vertical_count = count_arg(protocol, 2, "vertical count")?;
-    let around_count = count_arg(protocol, 3, "around count")?;
+    let (vertical_count, around_count, subdivisions) = match style {
+        SphereStyle::Uv => (
+            count_option(protocol, "VerticalFaces")?,
+            count_option(protocol, "AroundFaces")?,
+            0,
+        ),
+        _ => (0, 0, count_option(protocol, "Subdivisions")?),
+    };
     let request = MeshSphereRequest {
-        center,
-        x: cplane.x,
-        y: cplane.y,
-        z: cplane.z,
+        center: sphere.center,
+        x: sphere.x,
+        y: sphere.y,
+        z: sphere.z,
         radius,
         vertical_count,
         around_count,
+        style,
+        subdivisions,
     };
-    // Refuse here, by name, what the generator refuses: too few bands/around
-    // or a count product past the limit. The host rebuilds the same mesh.
     request.mesh()?;
     Ok(request)
 }

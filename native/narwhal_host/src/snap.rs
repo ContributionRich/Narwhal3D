@@ -278,7 +278,8 @@ fn object_targets(
                 }
             }
             Geometry::Instance(parts) => stack.extend(parts.iter().rev().map(|(g, _)| g)),
-            Geometry::Annotation { .. } => {}
+            // Not implemented yet: SubD object snaps.
+            Geometry::SubD(_) | Geometry::Annotation { .. } => {}
         }
     }
     out
@@ -322,6 +323,8 @@ fn edge_key(o: &crate::document::Object, exact: &crate::exact::Cache) -> Vec<(us
 #[derive(Default)]
 pub struct SnapCache {
     objects: Vec<CachedObject>,
+    /// The construction guides (AddGuide), searched with the objects.
+    guides: Vec<narwhal_host_snaps::Guide>,
     snapper: narwhal_host_snaps::Snapper,
     /// How many times an object's targets were built (tests).
     pub built: usize,
@@ -336,6 +339,14 @@ struct CachedObject {
 }
 
 impl SnapCache {
+    /// The guides the next searches find, too.
+    pub fn set_guides(&mut self, guides: &[narwhal_host_snaps::Guide]) {
+        if self.guides != guides {
+            self.guides = guides.to_vec();
+            self.snapper.set_guides(guides);
+        }
+    }
+
     pub fn snapper(
         &mut self,
         doc: &Document,
@@ -381,7 +392,19 @@ impl SnapCache {
                 self.snapper.push(t.clone());
             }
         }
+        self.snapper.set_guides(&self.guides);
         &self.snapper
+    }
+}
+
+/// `camera` as the object snaps see it.
+pub fn snap_view(camera: &Camera) -> narwhal_host_snaps::View {
+    narwhal_host_snaps::View {
+        matrix: camera.view_projection(),
+        x0: camera.x0,
+        y0: camera.y0,
+        width: camera.width,
+        height: camera.height,
     }
 }
 
@@ -420,13 +443,7 @@ pub fn snap_cached(
     settings: &narwhal_host_snaps::Settings,
 ) -> Option<Snapped> {
     if modes.osnap {
-        let view = narwhal_host_snaps::View {
-            matrix: camera.view_projection(),
-            x0: camera.x0,
-            y0: camera.y0,
-            width: camera.width,
-            height: camera.height,
-        };
+        let view = snap_view(camera);
         let [o, cx, cy, _] = camera.cplane;
         let q = narwhal_host_snaps::Query {
             view: &view,
@@ -448,7 +465,8 @@ pub fn snap_cached(
                 .iter()
                 .position(|o| u128::from_le_bytes(o.id) == hit.object)
                 .map(|k| k as u32);
-            if snap_visible(camera, occluder, hit.on_object, owner) {
+            // A guide is drawn over the model, so nothing hides a place on it.
+            if hit.on_guide || snap_visible(camera, occluder, hit.on_object, owner) {
                 return Some(Snapped {
                     point: hit.point,
                     kind: Some(SnapKind::Osnap(hit.mode)),

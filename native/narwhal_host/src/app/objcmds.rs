@@ -87,6 +87,7 @@ fn class(g: &Geometry) -> ObjectClass {
         Geometry::Brep { .. } => ObjectClass::Polysurface,
         Geometry::Solid(_) => ObjectClass::Solid,
         Geometry::Mesh { .. } => ObjectClass::Mesh,
+        Geometry::Points(_) => ObjectClass::PointCloud,
         _ => ObjectClass::Other,
     }
 }
@@ -105,6 +106,7 @@ fn label(g: &Geometry) -> &'static str {
         Geometry::Points(_) => "PointCloud",
         Geometry::Curve(_) => "NurbsCurve",
         Geometry::Mesh { .. } => "Mesh",
+        Geometry::SubD(_) => "SubD",
     }
 }
 
@@ -348,6 +350,14 @@ impl App {
             _ => Vec::new(),
         };
         for n in &picked {
+            // An object whose control points are selected gives those points.
+            if matches!(request, Request::PlaneThroughPt { .. })
+                && self
+                    .objc_object(n)
+                    .is_some_and(|o| self.sel_points.iter().any(|(id, _)| id == &o.id))
+            {
+                continue;
+            }
             let c = self
                 .objc_object(n)
                 .map_or(ObjectClass::Missing, |o| class(&o.geometry));
@@ -447,13 +457,9 @@ impl App {
     }
 
     fn objc_plane_through(&mut self, names: &[String]) -> Result<String, String> {
-        let points: Vec<P3> = names
-            .iter()
-            .filter_map(|n| match self.objc_object(n).map(|o| &o.geometry) {
-                Some(Geometry::Point(p)) => Some(*p),
-                _ => None,
-            })
-            .collect();
+        let points = self
+            .fit_input_points(names)
+            .map_err(|e| format!("PlaneThroughPt: {e}"))?;
         let c = oc::plane_rectangle(&points).map_err(|e| format!("PlaneThroughPt: {e}"))?;
         let loop_ = json!([{"ctype": "polyline", "points": [c[0], c[1], c[2], c[3], c[0]]}]);
         let surface = super::exact_solid(
@@ -1217,6 +1223,72 @@ mod tests {
         assert_eq!(d.edges.len(), 4, "a rectangle");
         typed(&mut a, "Undo\n");
         assert_eq!(a.scene.doc.objects.len(), before, "one Undo step");
+    }
+
+    /// Reference help: "point objects, control points, mesh vertices, or a point cloud".
+    #[cfg(feature = "exact")]
+    #[test]
+    fn plane_through_pt_takes_point_clouds_mesh_vertices_and_control_points() {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        let cloud = vec![
+            [0.0, 0.0, 1.0],
+            [4.0, 0.0, 1.0],
+            [4.0, 3.0, 1.0],
+            [0.0, 3.0, 1.0],
+        ];
+        let archive = narwhal_host_document::build::point_cloud(&cloud, None, None).unwrap();
+        a.history.authority.as_mut().unwrap().pending_archives = vec![archive].into();
+        a.history
+            .replace(&mut a.scene.doc, &[], vec![Geometry::Points(cloud)], [0; 4])
+            .unwrap();
+        a.history
+            .authority
+            .as_mut()
+            .unwrap()
+            .pending_archives
+            .clear();
+        a.sync();
+        a.scene.selected = vec![0];
+        a.sync();
+        typed(&mut a, "PlaneThroughPt\n");
+        assert!(
+            last(&a).ends_with("(planar surface, area 12)"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        // Mesh vertices: a flat MeshPlane 5 x 2.
+        typed(&mut a, "MeshPlane\nXCount=2\nYCount=2\n0,0,0\n5,2,0\n");
+        let mesh = a.scene.doc.objects.len() - 1;
+        assert!(matches!(
+            a.scene.doc.objects[mesh].geometry,
+            Geometry::Mesh { .. }
+        ));
+        a.scene.selected = vec![mesh as u32];
+        a.sync();
+        typed(&mut a, "PlaneThroughPt\n");
+        assert!(
+            last(&a).ends_with("(planar surface, area 10)"),
+            "{}",
+            last(&a)
+        );
+        // Control points of a closed polyline 2 x 3.
+        typed(&mut a, "Polyline\n0,0,5\n2,0,5\n2,3,5\n0,3,5\nClose\n");
+        let k = a.scene.doc.objects.len() - 1;
+        let pid = a.scene.doc.objects[k].id;
+        a.scene.selected = vec![k as u32];
+        a.sync();
+        typed(&mut a, "PointsOn\n");
+        a.scene.selected.clear();
+        a.sel_points = (0..4).map(|i| (pid, i)).collect();
+        let n = a.scene.doc.objects.len();
+        typed(&mut a, "PlaneThroughPt\n");
+        assert!(
+            last(&a).ends_with("(planar surface, area 6)"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(a.scene.doc.objects.len(), n + 1);
     }
 
     /// MEASURED in today's app (mouse_qa geom_ptp_dist): points (0,0,0) (10,1,0)

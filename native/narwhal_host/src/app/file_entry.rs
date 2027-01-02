@@ -125,6 +125,25 @@ impl App {
         self.save_copy("SaveACopy", Some(secs))
     }
 
+    /// The whole document with its panes, taken for a copy: the document keeps its own
+    /// file, its Undo steps and its unsaved state.
+    pub(super) fn copy_snapshot(
+        &mut self,
+        label: &str,
+    ) -> Result<narwhal_host_document::NarwhalSnapshot, String> {
+        self.auto_cplane_lift();
+        let (layout, views) = (self.scene.layout_json(), self.scene.document_views());
+        self.sync_history_cplanes();
+        let a = self.history.authority.as_mut().expect("has a document");
+        a.doc.set_viewport_layout(&layout);
+        a.doc.set_viewport_views(views);
+        let (snapshot, _) = a
+            .doc
+            .narwhal_snapshot()
+            .map_err(|e| format!("{label}: {}", e.message()))?;
+        Ok(snapshot)
+    }
+
     fn save_copy(&mut self, label: &str, stamp: Option<u64>) -> Result<String, String> {
         let current = self.doc_file().ok_or(format!(
             "{label}: the model has no file yet -- save the model first"
@@ -164,16 +183,7 @@ impl App {
             .map_err(|e| format!("{label}: {e:?}"))
         };
         let first = next_name(&folder)?;
-        self.auto_cplane_lift();
-        let (layout, views) = (self.scene.layout_json(), self.scene.document_views());
-        self.sync_history_cplanes();
-        let a = self.history.authority.as_mut().expect("has a file");
-        a.doc.set_viewport_layout(&layout);
-        a.doc.set_viewport_views(views);
-        let (snapshot, _) = a
-            .doc
-            .narwhal_snapshot()
-            .map_err(|e| format!("{label}: {}", e.message()))?;
+        let snapshot = self.copy_snapshot(label)?;
         let temporary = folder.join(format!(
             ".narwhal-incremental-{}-{}.narwhal",
             std::process::id(),

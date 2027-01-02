@@ -949,7 +949,8 @@ fn mirror_and_array_make_exact_closed_copies() {
         true,
     );
     let objs = res["output"]["objects"].as_array().unwrap();
-    assert_eq!(objs.len(), 2, "{res}");
+    // The advertised contract: `count` NEW copies at k = 1..=count (the source stays).
+    assert_eq!(objs.len(), 3, "{res}");
     assert_eq!(objs[1]["bounds"][0], json!([11.0, 0.0, 0.0]));
     assert_eq!(
         r.doc.undo_count(),
@@ -957,8 +958,9 @@ fn mirror_and_array_make_exact_closed_copies() {
         "one Undo record for the whole array"
     );
     let res = r.model("a2", step("a", "Ring", true, Value::Null,
-        json!({"op":"array","source":id,"kind":"polar","count":2,"center":[0,0,0],"axis":[0,0,1],"angle_degrees":180})), true);
-    let b = &res["output"]["objects"][0]["bounds"];
+        json!({"op":"array","source":id,"kind":"polar","count":2,"axis_origin":[0,0,0],"axis_direction":[0,0,1],"angle_degrees":180})), true);
+    // 180 degrees in total over 2 copies: 90 and 180; the second is the half turn.
+    let b = &res["output"]["objects"][1]["bounds"];
     assert!(
         (b[0][0].as_f64().unwrap() + 3.0).abs() < 1e-9 && (b[1][1].as_f64().unwrap()).abs() < 1e-9,
         "{b}"
