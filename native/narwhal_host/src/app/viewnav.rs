@@ -30,6 +30,9 @@ impl App {
         if self.view_locked(self.scene.active) {
             return Changed::default();
         }
+        if let Some(c) = self.page_drag(dx, dy, mods) {
+            return c;
+        }
         let nav = self.nav_action(button, mods);
         let pivot = match nav {
             Nav::Rotate => self.rotate_pivot(),
@@ -106,7 +109,7 @@ impl App {
                 return c;
             }
         }
-        let Some(k) = self.scene.view_at(x, y) else {
+        let Some(k) = self.scene.pane_at(x, y) else {
             return Changed::default();
         };
         // MEASURED today (QA run6 views/viewport_menus 03, mouse/buttons_nav 05-07,
@@ -114,6 +117,12 @@ impl App {
         // cursor -- its title chip included -- and never makes it the active pane.
         if self.view_locked(k) {
             return Changed::default();
+        }
+        if self.page_wheel(k, x, y, notches) {
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
         }
         let cam = &mut self.scene.views[k].camera;
         match scroll_action(mods) {

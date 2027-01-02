@@ -206,6 +206,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **SetUserText and GetUserText:** text set with `AttachTo=Object` is now saved with the geometry in `.narwhal` and `.3dm` files (it was lost on reopening), and stays on the object when it is moved, copied or edited. GetUserText takes `AttachTo=Object` too, to read it (#68, #199).
 - **CPlane, more options:** `Surface` has `IgnoreTrims=Yes`, which takes the closest point on the whole surface, also outside its trims. `All=Yes` now works with every option and changes all viewports in one Undo step: Elevation moves each plane along its own normal, Rotate turns them about the same axis, View makes each parallel to its own view, the other options give every viewport the same plane, and Undo and Redo walk the last construction plane change of any viewport.
 - **SelBrush, SelClippingPlaneInViewport:** SelBrush selects what a brush touches while you drag it over objects (`Width` in pixels; a click takes what lies under the brush). SelClippingPlaneInViewport selects the clipping planes that are on and clip the active viewport.
+- **New command:** Detail puts a window on a layout page that shows the model through its own camera, from the top at a Scale (page length : model length) or in perspective, as one Undo step; it is saved in the .3dm file. `Layouts Show` shows a page with its details in the active viewport and `Layouts Hide` the model again, and `Layout InitialDetailCount=1` starts a page with a detail (#1778).
 
 ## Unreleased
 

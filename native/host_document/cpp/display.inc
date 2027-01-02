@@ -5,7 +5,7 @@
 // the renderer samples these for display only.
 namespace {
 
-enum DisplayKind : uint32_t { D_NONE = 0, D_CURVE = 1, D_BREP = 2, D_MESH = 3, D_POINT = 4, D_POINTS = 5, D_SURFACE = 6, D_ANNOTATION = 7, D_HATCH = 8, D_CLIPPING_PLANE = 9, D_LIGHT = 10 };
+enum DisplayKind : uint32_t { D_NONE = 0, D_CURVE = 1, D_BREP = 2, D_MESH = 3, D_POINT = 4, D_POINTS = 5, D_SURFACE = 6, D_ANNOTATION = 7, D_HATCH = 8, D_CLIPPING_PLANE = 9, D_LIGHT = 10, D_DETAIL = 11 };
 // Annotation kinds in a D_ANNOTATION record.
 enum AnnotationKind : uint8_t { A_TEXT = 1, A_LEADER = 2, A_LINEAR_DIMENSION = 3, A_OTHER_DIMENSION = 4, A_TEXT_DOT = 5 };
 
@@ -126,17 +126,50 @@ void put_light(Out& o, const ON_Light& l) {
     o.str(l.LightName());
 }
 
+// A layout's detail (#1778): its rectangle on the page (left, bottom, right, top, in the
+// page's unit), the page length : model length it is locked at (0: none) and its view.
+void put_detail(Out& o, const ON_DetailView& d) {
+    const ON_BoundingBox b = d.m_boundary.BoundingBox();
+    o.f64(b.m_min.x); o.f64(b.m_min.y); o.f64(b.m_max.x); o.f64(b.m_max.y);
+    o.f64(d.m_page_per_model_ratio);
+    put_view(o, d.m_view);
+}
+
+// Onto `d`: what the record does not carry is kept, and so is a border of the same size.
+void take_detail(In& in, ON_DetailView* d) {
+    const double l = in.f64(), b = in.f64(), r = in.f64(), t = in.f64();
+    d->m_page_per_model_ratio = in.f64();
+    const ON_UUID named = d->m_view.m_named_view_id;
+    take_view(in, d->m_view);
+    d->m_view.m_named_view_id = named;
+    d->m_view.m_display_mode_id = in.id();
+    d->m_view.m_view_type = ON::nested_view_type;
+    const ON_BoundingBox old = d->m_boundary.BoundingBox();
+    if (!old.IsValid() || old.m_min.x != l || old.m_min.y != b || old.m_max.x != r || old.m_max.y != t) {
+        const double x[5] = {l, r, r, l, l}, y[5] = {b, b, t, t, b};
+        d->m_boundary.Create(3, false, 2, 5);
+        for (int i = 0; i < 5; ++i) { d->m_boundary.SetCV(i, ON_3dPoint(x[i], y[i], 0.0)); d->m_boundary.SetKnot(i, i); }
+    }
+    ON_wString why; ON_TextLog log(why);
+    if (!(r > l) || !(t > b) || !d->IsValid(&log)) throw std::runtime_error("the detail is not valid: " + log_string(why));
+}
+
 }  // namespace
 
-// A clipping plane or light archive from its display record (the D_CLIPPING_PLANE /
-// D_LIGHT payload, without the kind), applied onto `base` (an archive of the same class)
+// A detail, clipping plane or light archive from its display record (the D_DETAIL /
+// D_CLIPPING_PLANE / D_LIGHT payload, without the kind), applied onto `base` (an archive of the same class)
 // when one is given so fields the record does not carry are kept.
 extern "C" uint8_t* nhd_special_make(uint32_t kind, const uint8_t* base, size_t nb,
                                      const uint8_t* rec, size_t n, size_t* size, char** error) {
     uint8_t* r = nullptr;
     guard(error, [&] {
         In in{rec, n};
-        if (kind == D_CLIPPING_PLANE) {
+        if (kind == D_DETAIL) {
+            const auto d = nb ? typed_from<ON_DetailView>(Bytes(base, base + nb), "detail") : std::make_unique<ON_DetailView>();
+            take_detail(in, d.get());
+            if (in.at != n) throw std::runtime_error("detail record has trailing bytes");
+            r = give(archive_of(*d), size);
+        } else if (kind == D_CLIPPING_PLANE) {
             std::unique_ptr<ON_ClippingPlaneSurface> s = nb
                 ? typed_from<ON_ClippingPlaneSurface>(Bytes(base, base + nb), "clipping plane")
                 : std::make_unique<ON_ClippingPlaneSurface>();
@@ -201,7 +234,10 @@ namespace {
 Bytes display_of(const ON_Geometry& g) {
     Out o;
     o.bytes("NHG1", 4);
-    if (const ON_ClippingPlaneSurface* cp = ON_ClippingPlaneSurface::Cast(&g)) {
+    if (const ON_DetailView* d = ON_DetailView::Cast(&g)) {
+        o.u32(D_DETAIL);
+        put_detail(o, *d);
+    } else if (const ON_ClippingPlaneSurface* cp = ON_ClippingPlaneSurface::Cast(&g)) {
         o.u32(D_CLIPPING_PLANE);
         put_clipping_plane(o, *cp);
     } else if (const ON_Light* light = ON_Light::Cast(&g)) {

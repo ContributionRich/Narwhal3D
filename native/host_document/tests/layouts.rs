@@ -10,6 +10,11 @@ fn pages(d: &Document) -> Vec<(String, [f64; 2])> {
     all.map(|p| (p.name.clone(), p.size_mm)).collect()
 }
 
+/// How many objects page `k` has.
+fn on(d: &Document, k: usize) -> usize {
+    d.objects_on(d.layouts()[k].id).len()
+}
+
 /// A page made here is a page view of the file, showing its whole size, and comes back.
 #[test]
 fn a_new_page_survives_save_and_reopen() {
@@ -53,7 +58,7 @@ fn the_pages_of_a_file_are_kept_and_changed() {
         ("Sheet B".to_string(), [297.0, 210.0]),
     );
     assert_eq!(pages(&doc), [a.clone(), b.clone()]);
-    assert_eq!((doc.layouts()[0].objects, doc.layouts()[1].objects), (1, 0));
+    assert_eq!((on(&doc, 0), on(&doc, 1)), (1, 0));
     assert_eq!(doc.viewport_views().len(), 1);
 
     // The panes of the app replace the model viewports only.
@@ -89,11 +94,7 @@ fn the_pages_of_a_file_are_kept_and_changed() {
         ]
     );
     let again = Document::open_3dm(&out).unwrap();
-    assert_eq!(
-        again.layouts()[2].objects,
-        1,
-        "the line is still on its page"
-    );
+    assert_eq!(on(&again, 2), 1, "the line is still on its page");
     assert_ne!(again.layouts()[0].id, again.layouts()[1].id);
     doc.undo().unwrap();
     assert_eq!(pages(&doc), [a, b]);

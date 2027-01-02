@@ -398,6 +398,8 @@ void put_attributes(Out& o, const ON_3dmObjectAttributes& a, const ONX_Model& m)
         o.f64(s.BoundaryWidthScale());
         o.u8(s.HatchIndex() >= 0 ? 1 : 0);
     }
+    // the layout page it is on (nil: it is in the model)
+    o.id(a.m_space == ON::page_space ? a.m_viewport_id : ON_nil_uuid);
 }
 
 // A component's index by id (-1 for nil); a missing component is refused with `what`.
@@ -489,6 +491,11 @@ void take_attributes(In& in, ON_3dmObjectAttributes& a, const ONX_Model& model) 
         s.SetBoundaryWidthScale(in.f64());
         if (in.u8() == 0) s.SetHatchIndex(ON_UNSET_INT_INDEX);
         a.SetCustomSectionStyle(s);
+    }
+    const ON_UUID page = in.id();
+    if (page != (a.m_space == ON::page_space ? a.m_viewport_id : ON_nil_uuid)) {
+        a.m_space = page == ON_nil_uuid ? ON::model_space : ON::page_space;
+        a.m_viewport_id = page;
     }
 }
 
@@ -628,28 +635,19 @@ Bytes export_model(const ONX_Model& m) {
     for (int i = 0; i < m.m_settings.m_named_cplanes.Count(); ++i) put_cplane(o, m.m_settings.m_named_cplanes[i]);
     o.u32(static_cast<uint32_t>(m.m_settings.m_named_views.Count()));
     for (int i = 0; i < m.m_settings.m_named_views.Count(); ++i) put_view(o, m.m_settings.m_named_views[i]);
-    // model viewports, then the layout pages: [index, id, name, width, height in mm, objects on it]
+    // model viewports, then the layout pages: [index, id, name, width, height in mm],
+    // and the length of the pages' unit in mm
     const auto& table = m.m_settings.m_views;
     const std::vector<int> pages = layout_pages(m);
     o.u32(static_cast<uint32_t>(table.Count()) - static_cast<uint32_t>(pages.size()));
     for (int i = 0; i < table.Count(); ++i) if (table[i].m_view_type != ON::page_view_type) put_view(o, table[i]);
-    std::map<std::string, uint32_t> on_page;
-    auto page_key = [](const ON_UUID& id) { return std::string(reinterpret_cast<const char*>(&id), 16); };
-    if (!pages.empty()) {
-        ONX_ModelComponentIterator gi(m, ON_ModelComponent::Type::ModelGeometry);
-        for (const ON_ModelComponent* c = gi.FirstComponent(); c; c = gi.NextComponent()) {
-            const auto* g = ON_ModelGeometryComponent::Cast(c);
-            const auto* a = g ? g->Attributes(nullptr) : nullptr;
-            if (a && a->m_space == ON::page_space) ++on_page[page_key(a->m_viewport_id)];
-        }
-    }
     o.u32(static_cast<uint32_t>(pages.size()));
     for (int i : pages) {
         const ON_3dmView& v = table[i];
         o.u32(static_cast<uint32_t>(i)); o.id(v.m_vp.ViewportId()); o.str(v.m_name);
         o.f64(v.m_page_settings.m_width_mm); o.f64(v.m_page_settings.m_height_mm);
-        o.u32(on_page[page_key(v.m_vp.ViewportId())]);
     }
+    o.f64(ON::UnitScale(m.m_settings.m_PageUnitsAndTolerances.m_unit_system.UnitSystem(), ON::LengthUnitSystem::Millimeters));
     // linetypes: id, name, segments [length, 1 line / 2 space], then AlwaysModelDistances
     // (1: the pattern is model units; 0: millimetres, ON_Linetype's print lengths)
     Out lts; uint32_t nlt = 0;

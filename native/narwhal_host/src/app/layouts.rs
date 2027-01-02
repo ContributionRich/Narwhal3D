@@ -4,8 +4,10 @@
 //! (`narwhal_host_document::layouts`) and are saved in the .3dm file.
 //!
 //! OURS: a new page is A4 landscape. `Units` keeps the page and shows its size in the new
-//! unit. A page is named by its name or its place in the list. Pages are not shown in a
-//! viewport yet, and details (#1778) are not implemented: `InitialDetailCount` is 0.
+//! unit. A page is named by its name or its place in the list. `Show` shows a page in the
+//! active viewport and `Hide` the model again (`crate::page_view`); neither is an Undo step.
+//! `InitialDetailCount` is 0 or 1; the one detail (#1778) leaves a tenth of the page's shorter
+//! side free around it and fits the model.
 use super::docstate::DocPrompt;
 use super::measure::fmt_g;
 use super::units_typed::{code_name, parse_unit, unit_code};
@@ -43,6 +45,7 @@ pub(super) struct NewPage {
     /// Width and height in `units`.
     size: [f64; 2],
     units: u32,
+    details: u32,
     field: Option<Field>,
 }
 
@@ -51,6 +54,7 @@ impl NewPage {
         NewPage {
             size: [297.0, 210.0],
             units: MILLIMETERS,
+            details: 0,
             field: None,
         }
     }
@@ -60,7 +64,7 @@ impl NewPage {
             Field::Width => fmt_g(self.size[0], 6),
             Field::Height => fmt_g(self.size[1], 6),
             Field::Units => code_name(self.units).to_string(),
-            Field::Details => "0".into(),
+            Field::Details => self.details.to_string(),
         }
     }
 
@@ -81,8 +85,8 @@ impl NewPage {
                 self.units = units;
             }
             Field::Details => match text.parse::<u32>() {
-                Ok(0) => {}
-                Ok(_) => return Err("details on a layout are not implemented yet".into()),
+                Ok(n @ 0..=1) => self.details = n,
+                Ok(_) => return Err("more than one detail is not implemented yet".into()),
                 Err(_) => return Err("InitialDetailCount is a whole number".into()),
             },
         }
@@ -98,10 +102,20 @@ pub(super) enum Act {
     Move,
     Copy,
     Delete,
+    Show,
+    Hide,
 }
 
 impl Act {
-    const ALL: [Act; 5] = [Act::List, Act::Rename, Act::Move, Act::Copy, Act::Delete];
+    const ALL: [Act; 7] = [
+        Act::List,
+        Act::Rename,
+        Act::Move,
+        Act::Copy,
+        Act::Delete,
+        Act::Show,
+        Act::Hide,
+    ];
     fn word(self) -> &'static str {
         match self {
             Act::List => "List",
@@ -109,6 +123,8 @@ impl Act {
             Act::Move => "Move",
             Act::Copy => "Copy",
             Act::Delete => "Delete",
+            Act::Show => "Show",
+            Act::Hide => "Hide",
         }
     }
 }
@@ -208,6 +224,9 @@ impl App {
     }
 
     fn add_layout(&mut self, page: &NewPage, name: &str) -> Result<String, String> {
+        let detail = (page.details == 1)
+            .then(|| self.page_detail(page))
+            .transpose()?;
         let a = self.history.authority.as_mut().ok_or("no document")?;
         let mm = hd::Document::unit_scale(page.units, MILLIMETERS)
             .map_err(|e| e.message().to_string())?;
@@ -215,9 +234,24 @@ impl App {
             "" => a.doc.next_layout_name(),
             n => n.to_string(),
         };
-        a.step(LAYOUT, |t| t.add_layout(&name, page.size.map(|s| s * mm)))?;
+        a.step(LAYOUT, |t| {
+            let id = t.add_layout(&name, page.size.map(|s| s * mm))?;
+            if let Some(d) = &detail {
+                t.add_detail(id, d, false, t.document().current_layer())?;
+            }
+            Ok(())
+        })?;
         let added = a.doc.layouts().last().map_or_else(String::new, shown);
         Ok(format!("added {added}"))
+    }
+
+    /// The detail that a new page starts with.
+    fn page_detail(&self, page: &NewPage) -> Result<hd::details::Detail, String> {
+        let mm = hd::Document::unit_scale(page.units, MILLIMETERS)
+            .map_err(|e| e.message().to_string())?;
+        let [w, h] = page.size.map(|s| s * mm);
+        let free = w.min(h) / 10.0;
+        self.new_detail([free, free, w - free, h - free], &Default::default())
     }
 
     fn layout_said(&mut self, command: &str, said: String) -> Changed {
@@ -277,6 +311,10 @@ impl App {
             m.act = acts.find(|a| a.word().eq_ignore_ascii_case(line));
             if m.act.is_none() {
                 self.hud.cmd.message(format!("Unknown option \"{line}\""));
+            }
+            if m.act == Some(Act::Hide) {
+                let said = self.hide_page();
+                return self.layout_said(LAYOUTS, said);
             }
             let pages = self.history.authority.as_ref();
             let pages: Vec<String> = pages.map_or_else(Vec::new, |a| {
@@ -339,6 +377,11 @@ impl App {
                 let new = free.next().expect("the numbers do not end");
                 a.step(LAYOUTS, |t| t.copy_layout(at, &new))?;
                 format!("\"{name}\" copied as \"{new}\"")
+            }
+            (Act::Show, _) => {
+                let id = a.doc.layouts()[at].id;
+                self.scene.views[self.scene.active].show_page(&a.doc, id);
+                format!("\"{name}\" is shown in the active viewport")
             }
             (Act::Delete, _) => {
                 a.step(LAYOUTS, |t| t.delete_layout(at))?;

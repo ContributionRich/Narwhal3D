@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Layout pages (#1779, #1780): the pages of the document, in order, each with a name and a
 //! size. In a `.3dm` file they are the page views of the viewport table; a page that was in
-//! the opened file keeps every other setting it has there. What is on a page (details, page
-//! objects) is not modelled: a page that has any is not copied or deleted.
-use crate::{Document, Error, Id, Result, Transaction};
+//! the opened file keeps every other setting it has there. What is on a page are objects of
+//! the document ([`crate::Attributes::page`]): a page that has any is not copied, and deleted
+//! only with its details (`details`).
+use crate::{Document, Error, Id, Object, Result, Transaction};
 
 /// One layout page.
 #[derive(Clone, Debug, PartialEq)]
@@ -12,8 +13,6 @@ pub struct LayoutPage {
     pub name: String,
     /// Width and height in millimetres.
     pub size_mm: [f64; 2],
-    /// How many objects the opened file has on this page.
-    pub objects: u32,
     /// The view of the opened file this page comes from (index in its table).
     pub(crate) source: Option<u32>,
 }
@@ -40,12 +39,11 @@ fn free_name(pages: &[LayoutPage], name: &str, but: Option<usize>) -> Result<Str
     Ok(name.to_string())
 }
 
-fn bare(page: &LayoutPage, what: &str) -> Result<()> {
-    match page.objects {
+fn bare(page: &str, objects: usize, what: &str) -> Result<()> {
+    match objects {
         0 => Ok(()),
         n => Err(Error::new(format!(
-            "refused: {what} a layout with objects on it is not implemented yet, and \"{}\" has {n}",
-            page.name
+            "refused: {what} a layout with objects on it is not implemented yet, and \"{page}\" has {n}"
         ))),
     }
 }
@@ -61,6 +59,19 @@ impl Document {
         self.layouts
             .iter()
             .position(|p| same_name(&p.name, name.trim()))
+    }
+
+    /// The objects on `page`, in document order.
+    pub fn objects_on(&self, page: Id) -> Vec<Id> {
+        let on = |id: &Id| self.object(*id).is_some_and(|o| o.attributes.page == page);
+        self.object_ids().iter().copied().filter(on).collect()
+    }
+
+    /// The layout page `o` is on. One the document does not have is none.
+    pub fn page_of(&self, o: &Object) -> Option<Id> {
+        let page = o.attributes.page;
+        let known = page != Id::NIL && self.layouts.iter().any(|p| p.id == page);
+        known.then_some(page)
     }
 
     /// "Page 1", or the first number after it that is free.
@@ -92,7 +103,6 @@ impl Transaction<'_> {
                 id,
                 name: free_name(pages, name, None)?,
                 size_mm,
-                objects: 0,
                 source: None,
             });
             Ok(())
@@ -123,9 +133,10 @@ impl Transaction<'_> {
     /// Copies page `at` with its settings; the copy comes right after it.
     pub fn copy_layout(&mut self, at: usize, name: &str) -> Result<Id> {
         let id = Id::new_random();
+        let on = self.objects_of_layout(at)?.len();
         self.change_layouts(|pages| {
             let mut copy = page(pages, at)?.clone();
-            bare(&copy, "copying")?;
+            bare(&copy.name, on, "copying")?;
             copy.id = id;
             copy.name = free_name(pages, name, None)?;
             pages.insert(at + 1, copy);
@@ -134,12 +145,28 @@ impl Transaction<'_> {
         Ok(id)
     }
 
+    /// Deletes page `at` with its details. One that has anything else stays.
     pub fn delete_layout(&mut self, at: usize) -> Result<()> {
+        let on = self.objects_of_layout(at)?;
+        let doc = self.document();
+        let (details, rest): (Vec<Id>, Vec<Id>) = on.into_iter().partition(|id| doc.is_detail(*id));
+        bare(&doc.layouts[at].name, rest.len(), "deleting")?;
+        for id in details {
+            self.delete_object(id)?;
+        }
         self.change_layouts(|pages| {
-            bare(page(pages, at)?, "deleting")?;
             pages.remove(at);
             Ok(())
         })
+    }
+
+    fn objects_of_layout(&self, at: usize) -> Result<Vec<Id>> {
+        let doc = self.document();
+        let page = doc
+            .layouts
+            .get(at)
+            .ok_or_else(|| Error::new("no such layout"))?;
+        Ok(doc.objects_on(page.id))
     }
 }
 

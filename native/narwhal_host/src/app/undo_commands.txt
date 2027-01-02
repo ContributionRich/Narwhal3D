@@ -155,6 +155,10 @@ edit Layout;Plan >> Layouts;Rename;Plan;Roof
 edit Layout;Plan;Layout;Roof >> Layouts;Move;Roof;1
 edit Layout;Plan >> Layouts;Copy;Plan
 edit Layout;Plan >> Layouts;Delete;Plan
+edit Layout;InitialDetailCount=1;Plan
+edit Line;0,0,0;10,0,0;Layout;Plan;Layouts;Show;Plan >> Detail;20,20;120,100
+edit Layout;Plan;Layouts;Show;Plan >> Detail;Projection=Perspective;20,20;120,100
+edit Layout;InitialDetailCount=1;Plan >> Layouts;Delete;Plan
 edit LayerStateManager;Save;One;-Layer;L2;OneLayerOn;L2 >> LayerStateManager;Restore;One
 edit +Point1;NamedSelections;Save;One
 edit +Line1;SetUserText;Key;Value

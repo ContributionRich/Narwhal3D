@@ -32,6 +32,8 @@ pub(super) enum DocPrompt {
     ImportStyles { overwrite: bool },
     /// `Layout`: its options and the page's name (`layouts`).
     Layout(super::layouts::NewPage),
+    /// `Detail`: its corners and options (`detail`).
+    Detail(super::detail::Asked),
     /// `Layouts`: what to do, to which page, and what it becomes (`layouts`).
     Layouts(super::layouts::Manage),
     /// Typed `Units`: the unit prompt or the scale question (`units_typed`).
@@ -115,6 +117,9 @@ impl App {
         if word.eq_ignore_ascii_case(super::import_styles::NAME) {
             return Some(self.import_styles_command(typed));
         }
+        if word.eq_ignore_ascii_case(super::detail::NAME) {
+            return Some(self.detail_command(typed));
+        }
         if word.eq_ignore_ascii_case(super::layouts::LAYOUT) {
             return Some(self.layout_command(typed));
         }
@@ -176,6 +181,7 @@ impl App {
             Some(DocPrompt::Workspace(c)) => App::workspace_question(*c),
             Some(DocPrompt::ImportStyles { overwrite }) => App::import_styles_question(*overwrite),
             Some(DocPrompt::Layout(p)) => self.layout_question(p),
+            Some(DocPrompt::Detail(d)) => d.question(),
             Some(DocPrompt::Layouts(m)) => self.layouts_question(m),
             Some(DocPrompt::NamedSel(NamedAsk::Exists(n))) => {
                 format!("Selection set \"{n}\" exists. Replace or Add? (Replace/Add):")
@@ -205,6 +211,7 @@ impl App {
             Some(DocPrompt::Revert(_)) => "Revert cancelled".into(),
             Some(DocPrompt::ImportStyles { .. }) => "ImportAnnotationStyles cancelled".into(),
             Some(DocPrompt::Layout(_)) => "Layout cancelled".into(),
+            Some(DocPrompt::Detail(_)) => "Detail cancelled".into(),
             Some(DocPrompt::Layouts(_)) => "Layouts cancelled".into(),
             _ => "Cancelled".into(),
         };
@@ -226,6 +233,7 @@ impl App {
             DocPrompt::Workspace(c) => self.workspace_input(c, line),
             DocPrompt::ImportStyles { overwrite } => self.import_styles_input(overwrite, line),
             DocPrompt::Layout(p) => self.layout_input(p, line),
+            DocPrompt::Detail(d) => self.detail_input(d, line),
             DocPrompt::Layouts(m) => self.layouts_input(m, line),
             DocPrompt::NamedSel(ask) => self.named_sel_input(ask, line),
             DocPrompt::Recover(r) => {

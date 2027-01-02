@@ -199,6 +199,7 @@ pub(crate) struct Export {
     pub views: Vec<NamedView>,
     pub viewport_views: Vec<NamedView>,
     pub layouts: Vec<LayoutPage>,
+    pub page_unit_mm: f64,
     pub linetypes: Vec<Linetype>,
     pub layer_linetypes: HashMap<Id, Id>,
     pub linetype_scale: f64,
@@ -290,6 +291,7 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
             clip_label: r.u8()?,
             section_source: r.u8()?,
             section_style: r.section_style()?,
+            page: r.id()?,
             base: Payload::Source,
         };
         let user_strings = r.strings()?;
@@ -365,10 +367,10 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
                 id: r.id()?,
                 name: r.str()?,
                 size_mm: [r.f64()?, r.f64()?],
-                objects: r.u32()?,
             })
         })
         .collect::<Result<Vec<_>>>()?;
+    let page_unit_mm = r.f64()?;
     let mut linetypes = Vec::new();
     for _ in 0..r.u32()? {
         let id = r.id()?;
@@ -455,6 +457,7 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
         views,
         viewport_views,
         layouts,
+        page_unit_mm,
         linetypes,
         layer_linetypes,
         linetype_scale,
@@ -791,6 +794,7 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
             w.u8(a.clip_label);
             w.u8(a.section_source);
             w.section_style(a.section_style.as_ref());
+            w.id(a.page);
         }
     }
     // the hatch scaling is saved in the annotation settings (below), never as document text

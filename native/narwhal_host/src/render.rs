@@ -1135,6 +1135,25 @@ pub struct PaneMode {
     pub view: u64,
 }
 
+/// The part of a view that is drawn when it is a detail of a layout page (#1778): `rect` in
+/// target pixels (x, y, width, height), and where the camera's clip coordinates go in it
+/// (x scale and offset, then y). The rest of the target keeps its pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PageWindow {
+    pub rect: [f64; 4],
+    pub clip: [[f64; 2]; 2],
+}
+
+/// The paper of a layout page: white. OURS: darker than the viewport in a dark theme, where
+/// black objects are drawn light.
+pub fn paper() -> [f64; 4] {
+    let [r, g, b, _] = background();
+    match r + g + b > 1.5 {
+        true => [1.0; 4],
+        false => [r / 2.0, g / 2.0, b / 2.0, 1.0],
+    }
+}
+
 /// A view that is no viewport of the document (0): only the modes set for all apply.
 impl From<Mode> for PaneMode {
     fn from(mode: Mode) -> Self {
@@ -1467,6 +1486,8 @@ pub struct Renderer {
     /// Draw over this grey (0 black, 1 white) instead of the pane's background, paper and
     /// grid (a capture with a transparent background).
     pub backdrop: std::cell::Cell<Option<f64>>,
+    /// The next views are drawn on a layout page, through this window (None: a pane).
+    pub window: std::cell::Cell<Option<PageWindow>>,
     /// GradientView (#1868): the top and bottom colours of the next panes drawn.
     pub gradient: std::cell::Cell<Option<[[f32; 4]; 2]>>,
     /// ShowZBuffer (#1863): the next pane drawn shows its depth buffer as greys.
@@ -2217,6 +2238,7 @@ impl Renderer {
             flat_shade: Default::default(),
             shade_selected: Default::default(),
             backdrop: Default::default(),
+            window: Default::default(),
             gradient: Default::default(),
             z_buffer: Default::default(),
             depth_image: Default::default(),
@@ -2867,6 +2889,122 @@ impl Renderer {
         u.counts[1] = e.1.len().min(MAX_LIGHTS) as f32;
     }
 
+    /// `color` as this renderer's target stores it.
+    fn encoded(&self, color: [f64; 4]) -> [f64; 4] {
+        if !self.format.is_srgb() {
+            return color;
+        }
+        let lin = |c: f64| {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let [r, g, b, a] = color;
+        [lin(r), lin(g), lin(b), a]
+    }
+
+    /// Multisampled targets for the target's size (the passed depth is single-sampled
+    /// and not used): every view draws into them and resolves into `target`.
+    fn msaa_for(
+        &self,
+        graphics: &Gpu,
+        target: &wgpu::TextureView,
+    ) -> std::cell::Ref<'_, Option<(wgpu::Extent3d, wgpu::TextureView, wgpu::TextureView)>> {
+        let size = target.texture().size();
+        let mut msaa = self.msaa.borrow_mut();
+        if msaa.as_ref().is_none_or(|(s, _, _)| *s != size) {
+            let make = |format, label| {
+                graphics
+                    .device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: Some(label),
+                        size,
+                        mip_level_count: 1,
+                        sample_count: SAMPLES,
+                        dimension: wgpu::TextureDimension::D2,
+                        format,
+                        // TEXTURE_BINDING: [`Renderer::read_depth`] samples the depth.
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                            | wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                    })
+                    .create_view(&Default::default())
+            };
+            *msaa = Some((
+                size,
+                make(self.format, "msaa colour"),
+                make(DEPTH, "msaa depth"),
+            ));
+        }
+        drop(msaa);
+        self.msaa.borrow()
+    }
+
+    /// Fills `rect` of the target (x, y, width, height in pixels) with `color` at the far
+    /// depth; `clear` clears the whole target to the background first. A layout page is
+    /// drawn with it ([`crate::page_view`]).
+    pub fn fill_rect(
+        &self,
+        graphics: &Gpu,
+        rect: [f64; 4],
+        color: [f64; 4],
+        target: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        clear: bool,
+    ) {
+        let msaa = self.msaa_for(graphics, target);
+        let (_, msaa_color, msaa_depth) = msaa.as_ref().expect("made above");
+        let (view, resolve_target, depth) = if SAMPLES > 1 {
+            (msaa_color, Some(target), msaa_depth)
+        } else {
+            (target, None, depth)
+        };
+        let of = |[r, g, b, a]: [f64; 4]| wgpu::Color { r, g, b, a };
+        let mut enc = graphics.device.create_command_encoder(&Default::default());
+        {
+            let [back, fill] = [of(self.encoded(background())), of(self.encoded(color))];
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("page fill"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target,
+                    ops: wgpu::Operations {
+                        load: match clear {
+                            true => wgpu::LoadOp::Clear(back),
+                            false => wgpu::LoadOp::Load,
+                        },
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: match clear {
+                            true => wgpu::LoadOp::Clear(1.0),
+                            false => wgpu::LoadOp::Load,
+                        },
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            let [x, y, w, h] = rect;
+            pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0.0, 1.0);
+            pass.set_scissor_rect(x as u32, y as u32, w as u32, h as u32);
+            pass.set_bind_group(0, &self.bind, &[]);
+            pass.set_pipeline(&self.pane_clear);
+            pass.set_blend_constant(fill);
+            pass.draw(0..3, 0..1);
+        }
+        graphics.queue.submit([enc.finish()]);
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_view_in(
         &self,
@@ -2890,7 +3028,16 @@ impl Renderer {
         let shift = [
             1.0, 0.0, 0.0, o[0], 0.0, 1.0, 0.0, o[1], 0.0, 0.0, 1.0, o[2], 0.0, 0.0, 0.0, 1.0,
         ];
-        let m: M4 = mul(&cam.view_projection(), &shift);
+        let mut m: M4 = mul(&cam.view_projection(), &shift);
+        let window = self.window.get();
+        for (row, [scale, offset]) in window.iter().flat_map(|w| w.clip).enumerate() {
+            for c in 0..4 {
+                m[row * 4 + c] = m[row * 4 + c] * scale + m[12 + c] * offset;
+            }
+        }
+        // Where the view is drawn.
+        let [x0, y0, width, height] =
+            window.map_or([cam.x0, cam.y0, cam.width, cam.height], |w| w.rect);
         let mut cols = [0f32; 16];
         for r in 0..4 {
             for c in 0..4 {
@@ -2930,8 +3077,8 @@ impl Renderer {
                 if self.format.is_srgb() { 0.0 } else { 1.0 },
             ],
             viewport: [
-                cam.width as f32,
-                cam.height as f32,
+                width as f32,
+                height as f32,
                 0.5 * WIRE_WIDTH_PX,
                 cam.pixels_per_unit() as f32,
             ],
@@ -3117,34 +3264,7 @@ impl Renderer {
                     .write_buffer(b, 0, bytemuck::cast_slice(&vertices));
             }
         }
-        // Multisampled targets for the target's size (the passed depth is single-sampled
-        // and not used): every view draws into them and resolves into `target`.
-        let size = target.texture().size();
-        let mut msaa = self.msaa.borrow_mut();
-        if msaa.as_ref().is_none_or(|(s, _, _)| *s != size) {
-            let make = |format, label| {
-                graphics
-                    .device
-                    .create_texture(&wgpu::TextureDescriptor {
-                        label: Some(label),
-                        size,
-                        mip_level_count: 1,
-                        sample_count: SAMPLES,
-                        dimension: wgpu::TextureDimension::D2,
-                        format,
-                        // TEXTURE_BINDING: [`Renderer::read_depth`] samples the depth.
-                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                            | wgpu::TextureUsages::TEXTURE_BINDING,
-                        view_formats: &[],
-                    })
-                    .create_view(&Default::default())
-            };
-            *msaa = Some((
-                size,
-                make(self.format, "msaa colour"),
-                make(DEPTH, "msaa depth"),
-            ));
-        }
+        let msaa = self.msaa_for(graphics, target);
         let (_, msaa_color, msaa_depth) = msaa.as_ref().expect("made above");
         // Single-sampled (SAMPLES = 1): straight into the target and its depth.
         let (color_view, resolve, depth_view) = if SAMPLES > 1 {
@@ -3282,12 +3402,7 @@ impl Renderer {
                 (pass.through, buffer)
             })
             .collect();
-        let view = [
-            cam.x0 as f32,
-            cam.y0 as f32,
-            cam.width as f32,
-            cam.height as f32,
-        ];
+        let view = [x0 as f32, y0 as f32, width as f32, height as f32];
         // MEASURED ui.py `grid_shown_in`: no grid in a Rendered pane. OURS: none on
         // a paper line mode either.
         let backdrop = self.backdrop.get();
@@ -3297,20 +3412,10 @@ impl Renderer {
                 .flatten();
         let mut enc = graphics.device.create_command_encoder(&Default::default());
         {
-            let [r, g, b, a] = if let Some(grey) = backdrop {
-                [grey, grey, grey, 1.0]
-            } else if self.format.is_srgb() {
-                let lin = |c: f64| {
-                    if c <= 0.04045 {
-                        c / 12.92
-                    } else {
-                        ((c + 0.055) / 1.055).powf(2.4)
-                    }
-                };
-                let [r, g, b, a] = background();
-                [lin(r), lin(g), lin(b), a]
-            } else {
-                background()
+            let [r, g, b, a] = match (backdrop, window) {
+                (Some(grey), _) => [grey, grey, grey, 1.0],
+                (None, Some(_)) => self.encoded(paper()),
+                (None, None) => self.encoded(background()),
             };
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
@@ -3345,21 +3450,9 @@ impl Renderer {
             });
             // The camera's rect is its viewport; views never overlap, so sharing the
             // depth buffer is safe. The rest of the target is left for the overlay.
-            pass.set_viewport(
-                cam.x0 as f32,
-                cam.y0 as f32,
-                cam.width as f32,
-                cam.height as f32,
-                0.0,
-                1.0,
-            );
-            let (sx, sy) = (cam.x0.max(0.0) as u32, cam.y0.max(0.0) as u32);
-            pass.set_scissor_rect(
-                sx,
-                sy,
-                (cam.width as u32).max(1),
-                (cam.height as u32).max(1),
-            );
+            pass.set_viewport(view[0], view[1], view[2], view[3], 0.0, 1.0);
+            let (sx, sy) = (x0.max(0.0) as u32, y0.max(0.0) as u32);
+            pass.set_scissor_rect(sx, sy, (width as u32).max(1), (height as u32).max(1));
             pass.set_bind_group(0, &self.bind, &[]);
             if clear_rect {
                 pass.set_pipeline(&self.pane_clear);
@@ -3662,10 +3755,10 @@ impl Renderer {
         if self.z_buffer.get() {
             let pane = crate::depth_image::DepthPane {
                 rect: [
-                    cam.x0.max(0.0) as u32,
-                    cam.y0.max(0.0) as u32,
-                    (cam.width as u32).max(1),
-                    (cam.height as u32).max(1),
+                    x0.max(0.0) as u32,
+                    y0.max(0.0) as u32,
+                    (width as u32).max(1),
+                    (height as u32).max(1),
                 ],
                 clip: (!cam.parallel).then(|| cam.clip()),
             };

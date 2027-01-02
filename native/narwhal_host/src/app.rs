@@ -40,6 +40,7 @@ mod curve_boolean;
 mod curve_cmds;
 mod curves1;
 mod curves3;
+mod detail;
 mod dialogs;
 mod dir;
 mod docstate;
@@ -173,7 +174,7 @@ mod meshcmds;
 mod moments;
 mod move_bg;
 mod move_hole;
-mod named_view;
+pub(crate) mod named_view;
 mod netsrf;
 mod nzcmds;
 mod objcmds;
@@ -1583,6 +1584,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "Hatch",
     "ImportAnnotationStyles",
     "LayerStateManager",
+    "Detail",
     "Layout",
     "Layouts",
     "NamedSelections",
@@ -2422,6 +2424,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "layerstatemanager",
     "layout",
     "layouts",
+    "detail",
     "leader",
     "balloon",
     "length",
@@ -4889,7 +4892,7 @@ impl App {
     }
 
     pub fn activate_at(&mut self, x: f64, y: f64) -> bool {
-        let changed = match self.scene.view_at(x, y) {
+        let changed = match self.scene.pane_at(x, y) {
             Some(k) if k != self.scene.active => {
                 self.scene.active = k;
                 true
@@ -5302,6 +5305,9 @@ impl App {
             (None, Some(_)) => self.popup_still = None,
             _ => {}
         }
+        if let Some(a) = self.history.authority.as_ref() {
+            self.scene.refresh_pages(&a.doc);
+        }
         self.sync_history_cplanes();
         self.sync_grips();
         self.note_object_alignment_fallback();
@@ -5430,25 +5436,30 @@ impl App {
         let occluder = occluder.as_deref();
         let mut marks = Marks::default();
 
+        // A pane that shows a layout page has no marks of the model.
         let cams: Vec<&crate::camera::Camera> = self
             .scene
-            .visible_views()
+            .model_views()
             .into_iter()
             .map(|k| &self.scene.views[k].camera)
             .collect();
+        for k in self.scene.visible_views() {
+            let v = &self.scene.views[k];
+            let cam = &v.camera;
+            let rect = [cam.x0, cam.y0, cam.width, cam.height];
+            marks.views.push((rect, String::new()));
+            marks.parallel.push(cam.parallel || v.page().is_some());
+        }
         marks.perspective_pane = self
             .scene
             .visible_views()
             .into_iter()
-            .map(|k| self.scene.views[k].is_perspective_pane())
+            .map(|k| &self.scene.views[k])
+            .map(|v| v.is_perspective_pane() && v.page().is_none())
             .collect();
         // A projected mark belongs to a view only inside that view's rect.
         let inside = |cam: &crate::camera::Camera, s: (f64, f64)| cam.contains(s.0, s.1);
         for cam in &cams {
-            marks
-                .views
-                .push(([cam.x0, cam.y0, cam.width, cam.height], String::new()));
-            marks.parallel.push(cam.parallel);
             for o in &self.scene.doc.objects {
                 // A point cloud: each of its points a simple dot in the object's colour,
                 // in every display mode (OURS: the Point style, not a control-point grip).
@@ -5607,11 +5618,14 @@ impl App {
             if self.walking(k) {
                 slot.1 = walkabout::NAME.to_string();
             }
+            if let Some(page) = v.page() {
+                slot.1.clone_from(&page.name);
+            }
             if v.locked {
                 // LockViewport (#1527): the title says so.
                 slot.1.push_str(" (Locked)");
             }
-            if v.z_buffer {
+            if v.z_buffer && v.page().is_none() {
                 // ShowZBuffer (#1863): so do the greys.
                 slot.1.push_str(" (Z-Buffer)");
             }
@@ -5834,6 +5848,7 @@ impl App {
         self.guide_marks(&mut marks, &cams, snapped.map(|s| s.point));
         self.part_marks(&mut marks, &cams);
         self.gumball_marks(&mut marks);
+        self.detail_marks(&mut marks);
         self.hover_marks(&mut marks);
         // The open property / Osnap / layer popup's keyboard row (drawn highlighted).
         marks.popup_row = self.popup_key_row();
@@ -10442,6 +10457,9 @@ impl App {
         }
         let click = self.hud.click(x, y, self.width, self.height);
         if matches!(click, Click::Viewport) {
+            if let Some(c) = self.page_press(x, y) {
+                return c;
+            }
             if let Some(c) = self.gizmo_press(x, y) {
                 return c;
             }
@@ -12072,7 +12090,7 @@ impl App {
     fn hover_marks(&self, marks: &mut Marks) {
         let cams: Vec<&crate::camera::Camera> = self
             .scene
-            .visible_views()
+            .model_views()
             .into_iter()
             .map(|k| &self.scene.views[k].camera)
             .collect();
@@ -12205,7 +12223,7 @@ impl App {
             let i = crate::gumball::pick(cam, &w, [x, y])?;
             Some((w.handles[i].kind, w.handles[i].axis))
         });
-        for k in self.scene.visible_views() {
+        for k in self.scene.model_views() {
             let cam = &self.scene.views[k].camera;
             let widget = match shown {
                 Some(g) => {

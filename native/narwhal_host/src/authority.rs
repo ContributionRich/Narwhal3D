@@ -1981,6 +1981,8 @@ pub(crate) fn from_display(d: hd::display::DisplayGeometry) -> Option<Geometry> 
     match d {
         D::Curve(c) => Some(Geometry::Curve(curve(&c))),
         D::Point(p) => Some(Geometry::Point(p)),
+        // Drawn on its page (`crate::page_view`).
+        D::Detail(_) => None,
         D::Mesh {
             vertices,
             triangles,
@@ -2387,8 +2389,14 @@ fn display_object_swapped(
     {
         return Ok(None);
     }
+    // What is on a layout page is not in the model: a detail is drawn on its page.
+    let on_page = doc.page_of(o).is_some();
+    if on_page && o.geometry.class == "ON_DetailView" {
+        return Ok(None);
+    }
     DECODED.with(|n| n.set(n.get() + 1));
-    let Some(geometry) = display_of(doc, id)? else {
+    let geometry = if on_page { None } else { display_of(doc, id)? };
+    let Some(geometry) = geometry else {
         let name = if o.attributes.name.is_empty() {
             id.to_uuid_string()
         } else {
@@ -2396,7 +2404,10 @@ fn display_object_swapped(
         };
         UNDRAWN.with(|u| {
             u.borrow_mut()
-                .entry(o.geometry.class.clone())
+                .entry(match on_page {
+                    true => "object on a layout page".to_string(),
+                    false => o.geometry.class.clone(),
+                })
                 .or_default()
                 .push(name)
         });
