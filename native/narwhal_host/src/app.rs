@@ -240,6 +240,9 @@ mod view_tools;
 mod viewcmds;
 mod viewhist;
 mod viewport_cmds;
+mod viewport_props;
+#[cfg(test)]
+mod viewport_props_tests;
 mod walkabout;
 mod zoom_edges;
 pub use ai_panel::service_ai_capture;
@@ -1750,6 +1753,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "PerspectiveAngle",
     // CameraLens (#1825): `viewport_cmds`.
     "CameraLens",
+    // ViewportProperties (#99): `viewport_props`.
+    "ViewportProperties",
     "Isometric",
     "SynchronizeCPlanes",
     "AutoAlignCPlane",
@@ -2479,6 +2484,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "swapview",
     "perspectiveangle",
     "cameralens",
+    "viewportproperties",
     // Isometric (#1515), SynchronizeCPlanes (#1516), RotateCamera (#1519): `viewport_cmds`.
     "isometric",
     "synchronizecplanes",

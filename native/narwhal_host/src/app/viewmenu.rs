@@ -94,7 +94,7 @@ pub(super) const TAIL: &[Row] = &[
     Row::Todo("Clipping plane"),
     Row::Todo("Refresh Shade"),
     Row::Todo("Display Options..."),
-    Row::Todo("Viewport Properties..."),
+    Row::Command("Viewport Properties...", "ViewportProperties"),
 ];
 
 /// MEASURED viewport_menu_data.py: "Pan, Zoom, and Rotate" holds one row.

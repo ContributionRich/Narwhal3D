@@ -4,6 +4,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **ViewportProperties:** a window for the active viewport with its projection, lens length, camera location and target location, from the View menu, the viewport title menu, the toolbar or the command line; `-ViewportProperties` asks for the same on the command line. `UndoView` takes it back in one step.
 - **Viewport PERSP/ORTHO toggle:** a plain toggle button, only on the Perspective viewport, that switches its look between perspective and orthographic without changing the view: the title and tab stay Perspective, the camera stays where it is, a right drag still orbits and the axis gizmo stays. The chip no longer has a drop-down arrow or menu; the other viewports keep only the Zoom Extents button. The axis gizmo now sits as far below the viewport buttons as it is from the viewport edge.
 - **Cone preview:** after the base circle is picked with the mouse, the height step keeps the base radius fixed and only the apex follows the cursor; the preview no longer scales the whole cone. The created cone is unchanged.
 - **Catenary ThroughPoint:** the ends can now be at different heights and the through point can be anywhere between them below the line joining them, not only at mid-span; the curve passes through it exactly (within tolerance). A point above that line is refused by name.

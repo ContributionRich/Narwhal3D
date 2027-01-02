@@ -53,6 +53,7 @@ pub(super) const LOCK_REFUSED: &[&str] = &[
     "TiltView",
     "PerspectiveAngle",
     "CameraLens",
+    "ViewportProperties",
     "SwapView",
 ];
 

@@ -91,6 +91,8 @@ pub enum Outcome {
     Keymap(Box<narwhal_ui_core::user_keymap::KeymapDocument>),
     /// A one-field value dialog's OK: the field's text.
     Value(String),
+    /// The Viewport Properties dialog's OK.
+    Viewport(super::viewport_dialog::ViewportEdit),
     /// The Units, Rebuild or Print dialog was cancelled.
     Cancelled,
 }
@@ -153,6 +155,7 @@ pub enum Dialog {
     Options(super::options_dialog::OptionsDialog),
     Keyboard(Box<super::keyboard_dialog::KeyboardDialog>),
     Value(ValueDialog),
+    Viewport(Box<super::viewport_dialog::ViewportDialog>),
 }
 
 /// A one-field dialog (Blender `invoke_props_dialog` with a label and one property, as
@@ -265,7 +268,8 @@ impl Dialog {
             | Dialog::Color(_)
             | Dialog::Options(_)
             | Dialog::Keyboard(_)
-            | Dialog::Value(_) => None,
+            | Dialog::Value(_)
+            | Dialog::Viewport(_) => None,
         }
     }
 
@@ -280,6 +284,7 @@ impl Dialog {
             Dialog::Options(_) => "Options",
             Dialog::Keyboard(_) => "Keyboard shortcuts",
             Dialog::Value(v) => &v.heading,
+            Dialog::Viewport(_) => "Viewport properties",
         }
     }
 
@@ -320,6 +325,7 @@ impl Dialog {
             Dialog::Options(o) => o.paint(l, w, h, theme, scale, measure),
             Dialog::Keyboard(k) => k.paint(l, w, h, theme, scale, measure),
             Dialog::Value(v) => v.paint(l, w, h, theme, scale, measure),
+            Dialog::Viewport(v) => v.paint(l, w, h, theme, scale, measure),
         }
     }
 
@@ -334,6 +340,7 @@ impl Dialog {
             Dialog::Options(o) => o.event(input, height),
             Dialog::Keyboard(k) => k.event(input, height),
             Dialog::Value(v) => v.event(input, height),
+            Dialog::Viewport(v) => v.event(input, height),
         }
     }
 }

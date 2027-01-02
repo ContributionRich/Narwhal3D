@@ -38,6 +38,8 @@ pub(super) enum Purpose {
     StatusTolerance,
     /// Library "Import library — replace": Yes replaces the catalogue from this file.
     LibraryReplace(std::path::PathBuf),
+    /// ViewportProperties of this viewport.
+    Viewport(usize),
 }
 
 fn redraw() -> Changed {
@@ -239,6 +241,11 @@ impl App {
             self.print_preview_refresh();
             return redraw();
         }
+        if let (Some(Purpose::Viewport(k)), Outcome::Viewport(edit)) =
+            (&self.dialog_purpose, &outcome)
+        {
+            return self.viewport_props_ok(*k, edit);
+        }
         // The Print dialog's settings as they stand: closing remembers them too
         // (ui.close_print_dialog saves 'print_settings' on every close).
         let print_state = match self.hud.dialog.as_ref() {
@@ -326,6 +333,10 @@ impl App {
             }
             (Some(Purpose::Options), Outcome::Keyboard) => self.keyboard_open(),
             (Some(Purpose::Keyboard), Outcome::Keymap(k)) => self.apply_keymap(*k),
+            (Some(Purpose::Viewport(_)), _) => {
+                self.hud.cmd.message("ViewportProperties: cancelled");
+                redraw()
+            }
             (Some(Purpose::Units), _) => {
                 self.hud.cmd.message("Units: cancelled");
                 redraw()

@@ -385,6 +385,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Paraboloid", "Draw an exact paraboloid surface (or Solid) by focus, direction and end, or vertex, focus and end."),
     ("Paste", "Paste a Narwhal3D document fragment from the clipboard."),
     ("PerspectiveAngle", "Set half the angle of view across the shorter side of the active perspective view."),
+    ("ViewportProperties", "Show and set the active viewport's projection, lens length, camera and target (-ViewportProperties asks on the command line)."),
     ("CameraLens", "Set the lens length in mm of the active perspective view."),
     ("Picture", "Place an image on an exact rectangular planar surface."),
     ("Pipe", "Build an exact constant- or variable-radius pipe along a curve."),

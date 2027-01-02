@@ -37,6 +37,7 @@
 use super::{App, Changed};
 use crate::tess::P3;
 use narwhal_command_core::text::format_num;
+use narwhal_host_chrome::panels::viewport_dialog::ViewportEdit;
 
 /// The command waiting for its input.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -68,6 +69,9 @@ pub(super) enum Running {
     Capture(super::view_capture::Ask),
     /// AutoAlignCPlane (#1801, `auto_cplane`): its settings at the start (for Esc).
     AutoCPlane(super::auto_cplane::Settings),
+    /// ViewportProperties (#99, `viewport_props`): the viewport, what was changed so far and
+    /// what is asked for.
+    Properties(usize, ViewportEdit, super::viewport_props::Ask),
 }
 
 /// A camera's target and rotation (RotateCamera's start, for Esc).
@@ -194,11 +198,12 @@ impl Running {
             Running::SetView(_) => "SetView",
             Running::Capture(_) => "ViewCaptureToFile",
             Running::AutoCPlane(_) => "AutoAlignCPlane",
+            Running::Properties(..) => super::viewport_props::NAME,
         }
     }
 }
 
-pub(super) fn names() -> [&'static str; 14] {
+pub(super) fn names() -> [&'static str; 15] {
     [
         "NextViewport",
         "ViewCaptureToFile",
@@ -214,6 +219,7 @@ pub(super) fn names() -> [&'static str; 14] {
         "SynchronizeCPlanes",
         "RotateCamera",
         "AutoAlignCPlane",
+        super::viewport_props::NAME,
     ]
 }
 
@@ -228,6 +234,7 @@ impl App {
     /// One of [`names`] typed, with its input on the same line or not.
     pub(super) fn vpc_command(&mut self, line: &str) -> Option<Changed> {
         let (word, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
+        let typed = word;
         let word = word.trim_start_matches(['_', '-', '!', '\'']);
         let name = names().into_iter().find(|n| n.eq_ignore_ascii_case(word))?;
         self.hud.cmd.set_last(name);
@@ -236,6 +243,10 @@ impl App {
         }
         if name == "ViewCaptureToFile" {
             return Some(self.view_capture(rest));
+        }
+        if name == super::viewport_props::NAME {
+            let dashed = typed[..typed.len() - word.len()].contains('-');
+            return Some(self.viewport_props_command(rest, dashed));
         }
         let run = match name {
             "SetActiveViewport" => Running::Active,
@@ -363,6 +374,7 @@ impl App {
             Some(Running::Orient(o)) => self.orient_prompt(o),
             Some(Running::Capture(ask)) => self.capture_prompt(ask),
             Some(Running::AutoCPlane(_)) => self.auto_cplane_prompt(),
+            Some(Running::Properties(k, edit, ask)) => self.viewport_props_prompt(k, &edit, ask),
             // MEASURED live (LIVE-20261229 Session 3): the two SetView prompts.
             Some(Running::SetView(None)) => {
                 "Choose coordinate system ( CPlane  World ):".to_string()
@@ -456,6 +468,9 @@ impl App {
         }
         if let Running::AutoCPlane(start) = run {
             return self.auto_cplane_input(start, text, false);
+        }
+        if let Running::Properties(k, edit, ask) = run {
+            return self.viewport_props_input(k, edit, ask, text);
         }
         if let Running::SetView(system) = run {
             return self.vpc_set_view(system, text);
@@ -1019,7 +1034,7 @@ impl App {
     }
 }
 
-fn round6(x: f64) -> f64 {
+pub(super) fn round6(x: f64) -> f64 {
     (x * 1e6).round() / 1e6
 }
 
