@@ -2298,11 +2298,16 @@ impl PrimState {
                 sph::compute_sphere_preview(&data, n, u32::from(r != 0.0 && is_num(1)))
             }
             CommandId::Cone => {
-                let explicit = a.len() >= 2 && is_num(1);
-                let r = if explicit { num(1)? } else { 0.0 };
-                let data = cat(&[&c, &x, &y, &z, &cursor, &[r]]);
+                // A PICKED base radius stays fixed at the height step (Python's DISTANCE
+                // step holds it as a float): only the apex follows the cursor.
                 let st = if a.len() == 1 { 1 } else { 2 };
-                cone::compute_cone(&data, n, st, u32::from(explicit && st == 2))
+                let r = if st == 2 {
+                    self.radius_from(num(1)?)
+                } else {
+                    0.0
+                };
+                let data = cat(&[&c, &x, &y, &z, &cursor, &[r]]);
+                cone::compute_cone(&data, n, st, u32::from(st == 2))
             }
             // A construction mode previews its picks so far (the default flow's sampler
             // assumes a centre first).
