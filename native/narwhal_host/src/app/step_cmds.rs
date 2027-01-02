@@ -1357,6 +1357,7 @@ impl App {
         }
     }
 
+    /// Typed text at a MeshPatch or MoveUntrimmed* step (options are taken before).
     fn feat39_input(&mut self, name: &'static str, word: &str) -> Changed {
         if name != super::mesh_patch::CMD {
             if word.is_empty() {
