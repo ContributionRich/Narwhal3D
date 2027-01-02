@@ -153,6 +153,7 @@ pub mod mesh_match;
 pub mod mesh_merge;
 pub mod mesh_offset;
 pub mod mesh_orient;
+pub mod mesh_patch;
 pub mod mesh_path;
 pub mod mesh_pieces;
 pub mod mesh_polyline;

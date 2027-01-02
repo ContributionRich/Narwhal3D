@@ -109,6 +109,9 @@ mod exactcmds;
 mod face_edges;
 mod fixed_length;
 mod place_hole;
+// MeshPatch (#1903), MoveUntrimmedFace (#1872), MoveUntrimmedEdge (#1871): `step_cmds`.
+mod mesh_patch;
+mod move_untrimmed;
 mod show_knots;
 mod split_refit;
 mod splop;
@@ -1703,6 +1706,10 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ZoomTarget",
     "ShowEnds",
     "MeshPolyline",
+    // MeshPatch (#1903), MoveUntrimmedFace (#1872), MoveUntrimmedEdge (#1871): `step_cmds`.
+    "MeshPatch",
+    "MoveUntrimmedFace",
+    "MoveUntrimmedEdge",
     "PlanarMesh",
     "DivideAlongCreases",
     "MeshOutline",
@@ -2385,6 +2392,9 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "zoomtarget",
     "showends",
     "meshpolyline",
+    "meshpatch",
+    "moveuntrimmedface",
+    "moveuntrimmededge",
     // MeshFromLines (#1506), RevCloud (#1507), 3DFace (#1509).
     "meshfromlines",
     "revcloud",

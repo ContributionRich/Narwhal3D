@@ -62,7 +62,7 @@ mod ffi {
 /// `occt_backend.part_distances`: the exact distance from `p` to every unique face (`kind`
 /// 0) or edge (1), in `unique_faces` / `_unique_edges` order.
 #[cfg(feature = "exact")]
-fn part_distances(bytes: &[u8], kind: u32, p: P3) -> Result<Vec<f64>, String> {
+pub(super) fn part_distances(bytes: &[u8], kind: u32, p: P3) -> Result<Vec<f64>, String> {
     let call = |out: *mut f64, cap: usize| unsafe {
         ffi::narwhal_geometry_core_subshape_distances_v1(
             bytes.as_ptr(),
@@ -87,7 +87,7 @@ fn part_distances(bytes: &[u8], kind: u32, p: P3) -> Result<Vec<f64>, String> {
 
 /// `occt_backend.unique_faces` (`kind` 1) / `_unique_edges` (2): each part's BinTools bytes.
 #[cfg(feature = "exact")]
-fn subshapes(bytes: &[u8], kind: u32) -> Result<Vec<Vec<u8>>, String> {
+pub(super) fn subshapes(bytes: &[u8], kind: u32) -> Result<Vec<Vec<u8>>, String> {
     let call = |out: *mut u8, cap: usize| unsafe {
         ffi::narwhal_geometry_core_subshapes_v1(bytes.as_ptr(), bytes.len(), kind, out, cap)
     };
@@ -115,7 +115,7 @@ fn subshapes(bytes: &[u8], kind: u32) -> Result<Vec<Vec<u8>>, String> {
 
 /// `occt_backend.face_plane`: the OUTWARD unit normal of a planar face, None when curved.
 #[cfg(feature = "exact")]
-fn face_plane(face: &[u8]) -> Result<Option<(P3, P3)>, String> {
+pub(super) fn face_plane(face: &[u8]) -> Result<Option<(P3, P3)>, String> {
     let mut out = [0f64; 12];
     let status = unsafe {
         ffi::narwhal_geometry_core_face_plane_v1(face.as_ptr(), face.len(), out.as_mut_ptr())
@@ -130,7 +130,7 @@ fn face_plane(face: &[u8]) -> Result<Option<(P3, P3)>, String> {
 /// `occt_backend.local_subobject_signature` (component 1 face, 2 edge) or, component 5,
 /// `edge_adjacent_face_indices` (1-based, ascending).
 #[cfg(feature = "exact")]
-fn signature(bytes: &[u8], component: u32, index: u32) -> Result<Value, String> {
+pub(super) fn signature(bytes: &[u8], component: u32, index: u32) -> Result<Value, String> {
     let mut detail = [0u8; 1024];
     let mut call = |out: *mut u8, cap: usize| unsafe {
         ffi::narwhal_geometry_core_subobject_signature_v1(
@@ -163,19 +163,19 @@ fn signature(bytes: &[u8], component: u32, index: u32) -> Result<Value, String> 
 }
 
 #[cfg(not(feature = "exact"))]
-fn part_distances(_: &[u8], _: u32, _: P3) -> Result<Vec<f64>, String> {
+pub(super) fn part_distances(_: &[u8], _: u32, _: P3) -> Result<Vec<f64>, String> {
     Err("moving faces and edges needs the exact (OCCT) build".into())
 }
 #[cfg(not(feature = "exact"))]
-fn subshapes(_: &[u8], _: u32) -> Result<Vec<Vec<u8>>, String> {
+pub(super) fn subshapes(_: &[u8], _: u32) -> Result<Vec<Vec<u8>>, String> {
     Err("moving faces and edges needs the exact (OCCT) build".into())
 }
 #[cfg(not(feature = "exact"))]
-fn face_plane(_: &[u8]) -> Result<Option<(P3, P3)>, String> {
+pub(super) fn face_plane(_: &[u8]) -> Result<Option<(P3, P3)>, String> {
     Err("moving faces and edges needs the exact (OCCT) build".into())
 }
 #[cfg(not(feature = "exact"))]
-fn signature(_: &[u8], _: u32, _: u32) -> Result<Value, String> {
+pub(super) fn signature(_: &[u8], _: u32, _: u32) -> Result<Value, String> {
     Err("moving faces and edges needs the exact (OCCT) build".into())
 }
 
@@ -198,7 +198,7 @@ fn rounded(p: P3) -> String {
 }
 
 /// MEASURED `bridge.faces_at_points` for one pick: the face the point lies on.
-fn face_at_point(bytes: &[u8], p: P3) -> Result<u32, String> {
+pub(super) fn face_at_point(bytes: &[u8], p: P3) -> Result<u32, String> {
     let rows = part_distances(bytes, 0, p)?;
     let mut d: Vec<(f64, u32)> = rows.iter().zip(1..).map(|(v, i)| (*v, i)).collect();
     d.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -218,7 +218,7 @@ fn face_at_point(bytes: &[u8], p: P3) -> Result<u32, String> {
 
 /// MEASURED `solid_commands._edge_at`: within the document tolerance of an edge, then
 /// `edgepick.pick` (pure_core `pick_from_ranked`, on the exact distances).
-fn edge_at_point(bytes: &[u8], p: P3) -> Result<u32, String> {
+pub(super) fn edge_at_point(bytes: &[u8], p: P3) -> Result<u32, String> {
     use narwhal_pure_core::edgepick as ep;
     let rows = part_distances(bytes, 1, p)?;
     let near = rows.iter().copied().fold(f64::INFINITY, f64::min);
@@ -263,6 +263,37 @@ fn g6(v: f64) -> String {
 
 fn dot(a: P3, b: P3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// The solid with its face (`face`) or edge `id` (1-based) moved by `v`, exactly: a
+/// recipe-backed solid becomes the `local_move` recipe, a master-only one is moved on its
+/// master (MoveFace, MoveEdge, MoveUntrimmedFace, MoveUntrimmedEdge).
+pub(super) fn moved_part(
+    cmd: &str,
+    source: &Source,
+    bytes: &[u8],
+    face: bool,
+    id: u32,
+    v: P3,
+) -> Result<Geometry, String> {
+    let (kind, component) = if face {
+        ("face", exact::COMPONENT_FACE)
+    } else {
+        ("edge", exact::COMPONENT_EDGE)
+    };
+    Ok(match source {
+        // MEASURED `bridge._move_modified_box_subobject`: the `local_move` recipe.
+        Source::Recipe(j) => {
+            let a: Value = serde_json::from_str(j).map_err(|e| e.to_string())?;
+            let target = signature(bytes, component, id)?;
+            super::exact_solid(
+                cmd,
+                json!({"kind": "local_move", "a": a, "component": kind, "index": id,
+                    "vector": v, "target": target}),
+            )?
+        }
+        Source::Master(_) => Geometry::Solid(exact::move_component(source, component, id - 1, v)?),
+    })
 }
 
 impl App {
@@ -415,22 +446,7 @@ impl App {
         if v.iter().all(|c| c.abs() <= 0.0) {
             return Err(format!("{cmd}: the move is zero -- nothing changed"));
         }
-        let moved = match &source {
-            // MEASURED `bridge._move_modified_box_subobject`: the `local_move` recipe.
-            Source::Recipe(j) => {
-                let a: Value = serde_json::from_str(j).map_err(|e| fail(e.to_string()))?;
-                let target = signature(&bytes, component, id).map_err(fail)?;
-                super::exact_solid(
-                    cmd,
-                    json!({"kind": "local_move", "a": a, "component": kind, "index": id,
-                        "vector": v, "target": target}),
-                )
-                .map_err(fail)?
-            }
-            Source::Master(_) => {
-                Geometry::Solid(exact::move_component(&source, component, id - 1, v).map_err(fail)?)
-            }
-        };
+        let moved = moved_part(cmd, &source, &bytes, face, id, v).map_err(fail)?;
         self.history
             .modify(&mut self.scene.doc, std::slice::from_ref(&name), |g| {
                 *g = moved.clone();
