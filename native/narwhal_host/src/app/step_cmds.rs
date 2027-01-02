@@ -20,6 +20,11 @@ use narwhal_command_core::protocol::StepKind;
 use narwhal_host_document as hd;
 
 pub(super) const NAMES: &[&str] = &[
+    // MeshPatch (#1903), MoveUntrimmedFace (#1872), MoveUntrimmedEdge (#1871): `mesh_patch`,
+    // `move_untrimmed` (their steps run there, `feat39_*`).
+    "MeshPatch",
+    "MoveUntrimmedFace",
+    "MoveUntrimmedEdge",
     "ApplyCrv",
     "FitCurveToSurface",
     "ArraySrf",
@@ -49,6 +54,15 @@ pub(super) fn takes_objects(name: &str) -> bool {
         name,
         "ArraySrf" | "Bounce" | "ApplyCrv" | "FitCurveToSurface" | "DisableClippingPlane"
     ) || name == super::cliplight::CLIP_OBJECTS
+        || name == super::mesh_patch::CMD
+}
+
+/// MeshPatch, MoveUntrimmedFace and MoveUntrimmedEdge: their steps run in their modules.
+fn feat39(name: &str) -> bool {
+    matches!(
+        name,
+        super::mesh_patch::CMD | super::move_untrimmed::FACE | super::move_untrimmed::EDGE
+    )
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -90,6 +104,9 @@ pub(super) enum Ask {
 #[derive(Clone, Debug)]
 pub(super) struct State {
     pub ask: Ask,
+    /// MeshPatch: the hole curves picked; MoveUntrimmed*: the solid and its part (1-based).
+    pub(super) patch_holes: Vec<String>,
+    pub(super) untrimmed: Option<(String, u32)>,
     base: P3,
     up: Option<P3>,
     pub(super) surface: Option<String>,
@@ -119,6 +136,8 @@ impl Default for State {
     fn default() -> Self {
         Self {
             ask: Ask::Base,
+            patch_holes: Vec::new(),
+            untrimmed: None,
             base: [0.0; 3],
             up: None,
             surface: None,
@@ -152,6 +171,9 @@ enum Close {
 /// Sticky options between runs.
 #[derive(Clone, Debug)]
 pub(super) struct Sticky {
+    /// MeshPatch AngleTolerance; MoveUntrimmed* Copy.
+    pub(super) mesh_patch: super::mesh_patch::Sticky,
+    pub(super) untrimmed: super::move_untrimmed::Sticky,
     /// ClippingPlane Viewports=; SetSpotlightToView NewSpotlight (`cliplight`).
     pub(super) clip_views: super::cliplight::Views,
     /// ClippingPlane 3Point, EdgeMidpoint, Vertical or Center (one run).
@@ -193,6 +215,8 @@ impl Default for Sticky {
     fn default() -> Self {
         // OURS: the first values offered.
         Self {
+            mesh_patch: Default::default(),
+            untrimmed: Default::default(),
             count_u: 3,
             count_v: 3,
             // OURS: Mode=UV and no Preview step at first.
@@ -248,6 +272,9 @@ fn py_g(v: f64) -> String {
 
 /// The first step after the objects (`takes_objects`) or at the start (the others).
 pub(super) fn first_ask(name: &str) -> Ask {
+    if name == super::move_untrimmed::FACE || name == super::move_untrimmed::EDGE {
+        return super::move_untrimmed::first_ask(name);
+    }
     if super::cliplight::STEPPED.contains(&name) {
         return super::cliplight::first_ask(name);
     }
@@ -261,6 +288,7 @@ pub(super) fn first_ask(name: &str) -> Ask {
 
 pub(super) fn objects_prompt(name: &str, s: &Sticky) -> String {
     match name {
+        super::mesh_patch::CMD => super::mesh_patch::objects_prompt(&s.mesh_patch),
         "DisableClippingPlane" => super::cliplight::objects_prompt(),
         n if n == super::cliplight::CLIP_OBJECTS => {
             "Select objects for custom clipping. Press Enter when done".into()
@@ -279,6 +307,12 @@ pub(super) fn objects_prompt(name: &str, s: &Sticky) -> String {
 }
 
 pub(super) fn prompt(name: &str, st: &State, s: &Sticky) -> String {
+    if name == super::mesh_patch::CMD {
+        return super::mesh_patch::prompt(st, &s.mesh_patch);
+    }
+    if feat39(name) {
+        return super::move_untrimmed::prompt(name, st, &s.untrimmed);
+    }
     if super::cliplight::STEPPED.contains(&name) {
         return super::cliplight::prompt(name, st, s);
     }
@@ -433,6 +467,12 @@ fn split_option(word: &str) -> (&str, Option<&str>) {
 
 /// An option word of `name`'s current step: `Ok(true)` handled, `Ok(false)` not an option.
 pub(super) fn option(name: &str, ask: &Ask, word: &str, s: &mut Sticky) -> Result<bool, String> {
+    if name == super::mesh_patch::CMD {
+        return super::mesh_patch::option(word, &mut s.mesh_patch);
+    }
+    if feat39(name) {
+        return super::move_untrimmed::option(name, word, &mut s.untrimmed);
+    }
     if super::cliplight::STEPPED.contains(&name) {
         return super::cliplight::option(name, ask, word, s);
     }
@@ -573,7 +613,7 @@ fn typed_point(word: &str) -> Option<P3> {
 }
 
 impl App {
-    fn step_state(&mut self) -> Option<(&'static str, &mut State)> {
+    pub(super) fn step_state(&mut self) -> Option<(&'static str, &mut State)> {
         let r = self.shapec.as_mut()?;
         Some((r.name, &mut r.step))
     }
@@ -625,6 +665,9 @@ impl App {
                 Ok(false) => {}
                 Err(e) => return self.step_say(e),
             }
+        }
+        if feat39(name) {
+            return self.feat39_input(name, word);
         }
         match ask {
             Ask::Up if word.is_empty() => {
@@ -783,6 +826,9 @@ impl App {
         let Some(ask) = self.shapec.as_ref().map(|r| r.step.ask.clone()) else {
             return Changed::default();
         };
+        if let Some(name) = (self.shapec.as_ref().map(|r| r.name)).filter(|n| feat39(n)) {
+            return self.feat39_click(name, x, y);
+        }
         match ask {
             Ask::Surface
             | Ask::Curve
@@ -1122,7 +1168,36 @@ impl App {
         self.revolved_hole_run(solid, (curve, profile), face, points, delete)
     }
 
-    fn step_finish(&mut self, made: Result<String, String>) -> Changed {
+    /// Typed text at a MeshPatch or MoveUntrimmed* step (options are taken before).
+    fn feat39_input(&mut self, name: &'static str, word: &str) -> Changed {
+        if name != super::mesh_patch::CMD {
+            if word.is_empty() {
+                return self.shapec_end(format!("{name} cancelled"), false);
+            }
+            return self.untrimmed_typed(name, word);
+        }
+        if word.is_empty() {
+            return self.mesh_patch_finish();
+        }
+        let id = word.split_whitespace().next().unwrap_or(word);
+        if !self.scene.doc.objects.iter().any(|o| o.id_string() == id) {
+            return self.step_say(format!("{name}: pick a closed curve, or type its name"));
+        }
+        self.mesh_patch_hole(id.to_string())
+    }
+
+    fn feat39_click(&mut self, name: &'static str, x: f64, y: f64) -> Changed {
+        if name != super::mesh_patch::CMD {
+            return self.untrimmed_click(name, x, y);
+        }
+        let Some(k) = self.pick_object(x, y) else {
+            return Changed::default();
+        };
+        let id = self.scene.doc.objects[k as usize].id_string();
+        self.mesh_patch_hole(id)
+    }
+
+    pub(super) fn step_finish(&mut self, made: Result<String, String>) -> Changed {
         match made {
             Ok(msg) => {
                 self.scene.rebuild();

@@ -4,6 +4,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **New commands:** MeshPatch makes a mesh from curves and points -- the input vertices kept exactly, the largest closed curve as its boundary, closed inner curves you pick next as holes, other curves kept as mesh edges (StartingSurface and TrimBack=No are not implemented yet); MoveUntrimmedFace and MoveUntrimmedEdge move a face or an edge of a polysurface by two points with the planar faces around it adjusted exactly, as one Undo step, with a Copy option (stretching curved faces is not implemented yet).
 - **RefitTrim:** a `Degree` below the surface's own degree is now refused by name, saying the surface's degree, instead of being silently raised.
 - **MatchAnnotation:** its select prompts only take texts, leaders and dimensions; other objects cannot be picked while it runs.
 - Delete or Backspace with a curve control point selected now removes only that point and rebuilds the curve, as one Undo step; it no longer deletes the whole curve. Surface and mesh points are refused by name.

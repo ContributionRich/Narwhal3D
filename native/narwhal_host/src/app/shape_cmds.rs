@@ -37,6 +37,9 @@ use narwhal_command_core::protocol::StepKind;
 use narwhal_host_document as hd;
 
 pub(super) const NAMES: &[&str] = &[
+    "MeshPatch",
+    "MoveUntrimmedFace",
+    "MoveUntrimmedEdge",
     "ApplyCrv",
     "FitCurveToSurface",
     "Crv2View",
