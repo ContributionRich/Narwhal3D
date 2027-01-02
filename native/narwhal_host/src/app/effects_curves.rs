@@ -56,7 +56,7 @@ pub(super) type CloseSegment = (String, NurbsCurve, [f64; 3], [f64; 3], Option<h
 /// A new object for one Undo record: what the display draws, and its exact archive
 /// (a curve's own NURBS, or a polycurve of exact segments).
 pub(super) struct Made {
-    shown: Geometry,
+    pub(super) shown: Geometry,
     archive: Arc<[u8]>,
 }
 
@@ -1276,6 +1276,13 @@ impl App {
     /// its pick (or why nothing is there), CrvDeviation's two curves, Curvature's target.
     pub(super) fn session_feeds(&mut self) -> Vec<crate::commands::Step> {
         let mut steps = Vec::new();
+        self.runner.pipe_rail = match self.runner.pipe_rail_name() {
+            None => None,
+            Some(_) if self.runner.pipe_rail.is_some() => self.runner.pipe_rail.take(),
+            Some(name) => {
+                super::effects_sweeps::curve(&self.scene.doc, &name, &self.picked_edge_curves).ok()
+            }
+        };
         if let Some(pick) = self.runner.wanted_target() {
             steps.push(
                 match self.curve_under(pick).or_else(|| self.surface_under(pick)) {

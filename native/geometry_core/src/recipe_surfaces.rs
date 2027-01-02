@@ -39,6 +39,15 @@ extern "C" {
         blend: u32,
         cap_mode: u32,
     ) -> i32;
+    fn narwhal_occt_adapter_replay_pipe_thick_stations(
+        context: *mut c_void,
+        params: *const f64,
+        outer: *const f64,
+        inner: *const f64,
+        count: usize,
+        blend: u32,
+        cap_mode: u32,
+    ) -> i32;
     fn narwhal_occt_adapter_replay_pipe_stations(
         context: *mut c_void,
         params: *const f64,
@@ -259,6 +268,14 @@ fn pipe_stations(value: Option<&Value>) -> Result<Vec<(f64, f64)>, Refusal> {
     Ok(stations)
 }
 
+/// The positions and radii of a pipe's knots: its start, its stations and its end.
+fn station_knots(start: f64, stations: &[(f64, f64)], end: f64) -> (Vec<f64>, Vec<f64>) {
+    std::iter::once((0.0, start))
+        .chain(stations.iter().copied())
+        .chain(std::iter::once((1.0, end)))
+        .unzip()
+}
+
 fn pipe(replay: &Replay, kind: &str, recipe: &Map<String, Value>) -> Result<(), Refusal> {
     let need = |key: &str| {
         recipe.get(key).ok_or_else(|| {
@@ -284,6 +301,7 @@ fn pipe(replay: &Replay, kind: &str, recipe: &Map<String, Value>) -> Result<(), 
     let cap = pipe_cap_mode(recipe.get("cap"))?;
     let blend = pipe_blend_mode(recipe.get("blend"));
     let stations = pipe_stations(recipe.get("stations"))?;
+    let inner_stations = pipe_stations(recipe.get("inner_stations"))?;
 
     if inner_radius.is_none() && inner_end_radius.is_some() {
         return Err(refuse(
@@ -291,9 +309,17 @@ fn pipe(replay: &Replay, kind: &str, recipe: &Map<String, Value>) -> Result<(), 
         ));
     }
 
-    if !stations.is_empty() && inner_radius.is_some() {
+    // Both walls of a thick pipe are given at every station, and only there.
+    let paired = stations.len() == inner_stations.len()
+        && stations
+            .iter()
+            .zip(&inner_stations)
+            .all(|(o, i)| (o.0 - i.0).abs() <= f64::EPSILON);
+    if (inner_radius.is_some() && !paired) || (inner_radius.is_none() && !inner_stations.is_empty())
+    {
         return Err(refuse(
-            "Thick pipe with intermediate radius stations is not implemented yet",
+            "a thick pipe's 'stations' and 'inner_stations' must be at the same positions, \
+             and only a thick pipe has 'inner_stations'",
         ));
     }
 
@@ -306,8 +332,34 @@ fn pipe(replay: &Replay, kind: &str, recipe: &Map<String, Value>) -> Result<(), 
                 "a thick pipe needs 0 < inner < outer at both ends (got start {ri0}/{ro0}, end {ri1}/{ro1})"
             )));
         }
+        if let Some((o, i)) = stations
+            .iter()
+            .zip(&inner_stations)
+            .find(|(o, i)| i.1 >= o.1)
+        {
+            return Err(refuse(format!(
+                "a thick pipe needs inner < outer at every station (got {}/{} at {})",
+                i.1, o.1, o.0
+            )));
+        }
         let cap_mode = cap.unwrap_or(PIPE_CAP_FLAT);
         push_curve(replay, rail)?;
+        if !stations.is_empty() {
+            let (params, outer) = station_knots(ro0, &stations, ro1);
+            let (_, inner) = station_knots(ri0, &inner_stations, ri1);
+            let status = unsafe {
+                narwhal_occt_adapter_replay_pipe_thick_stations(
+                    replay.context(),
+                    params.as_ptr(),
+                    outer.as_ptr(),
+                    inner.as_ptr(),
+                    params.len(),
+                    blend,
+                    cap_mode,
+                )
+            };
+            return replay.check(status, kind);
+        }
         let status = unsafe {
             narwhal_occt_adapter_replay_pipe_thick(
                 replay.context(),
@@ -330,16 +382,7 @@ fn pipe(replay: &Replay, kind: &str, recipe: &Map<String, Value>) -> Result<(), 
     }
 
     if !stations.is_empty() {
-        let mut params = Vec::with_capacity(stations.len() + 2);
-        let mut radii = Vec::with_capacity(stations.len() + 2);
-        params.push(0.0);
-        radii.push(radius);
-        for (p, r) in stations {
-            params.push(p);
-            radii.push(r);
-        }
-        params.push(1.0);
-        radii.push(r1);
+        let (params, radii) = station_knots(radius, &stations, r1);
         let cap_mode = cap.unwrap_or(PIPE_CAP_NONE);
         push_curve(replay, rail)?;
         let status = unsafe {
@@ -1361,7 +1404,19 @@ mod tests {
             ),
             (
                 format!(r#"{{"kind":"pipe","rail":{circle},"radius":2,"inner_radius":1,"stations":[[0.5,3]]}}"#),
-                "Thick pipe with intermediate radius stations",
+                "must be at the same positions",
+            ),
+            (
+                format!(r#"{{"kind":"pipe","rail":{circle},"radius":2,"inner_radius":1,"stations":[[0.5,3]],"inner_stations":[[0.4,2]]}}"#),
+                "must be at the same positions",
+            ),
+            (
+                format!(r#"{{"kind":"pipe","rail":{circle},"radius":2,"stations":[[0.5,3]],"inner_stations":[[0.5,2]]}}"#),
+                "only a thick pipe has 'inner_stations'",
+            ),
+            (
+                format!(r#"{{"kind":"pipe","rail":{circle},"radius":2,"inner_radius":1,"stations":[[0.5,3]],"inner_stations":[[0.5,3]]}}"#),
+                "inner < outer at every station",
             ),
             (r#"{"kind":"pipe","radius":1}"#.into(), "missing 'rail'"),
             (
@@ -1657,6 +1712,184 @@ mod tests {
                 (props[1] - 5.0).abs() < 5e-2,
                 "unequal polyline {blend}: centroid_x {} != 5.0",
                 props[1]
+            );
+        }
+    }
+
+    /// #60: each wall of a thick pipe follows its own radii through the same stations. The
+    /// volumes are the integrals of pi (outer^2 - inner^2) along a straight 10-unit rail.
+    /// Mitred corners: a pipe's volume is its section's area times the length of its rail.
+    #[test]
+    fn pipes_keep_their_section_round_a_corner() {
+        use std::f64::consts::PI;
+        let (flat, open) = ("[0,0,0],[10,0,0],[10,10,0]", "[0,0,0],[10,0,0],[18,6,0]");
+        let closed = "[0,0,0],[8,0,0],[8,6,0],[0,6,0],[0,0,0]";
+        let space = "[0,0,0],[10,0,0],[10,10,0],[10,10,10]";
+        for (points, length, faces) in [
+            (flat, 20.0, 4),
+            (open, 20.0, 4),
+            (space, 30.0, 5),
+            (closed, 28.0, 4),
+        ] {
+            for (extra, area) in [("", 0.25), (r#","inner_radius":0.25"#, 0.1875)] {
+                let json = format!(
+                    r#"{{"kind":"pipe","rail":{{"ctype":"polyline","points":[{points}]}},"radius":0.5,"cap":"Flat"{extra}}}"#
+                );
+                let brep = crate::recipe::replay_recipe(json.as_bytes(), 0)
+                    .unwrap_or_else(|e| panic!("{json}: {}", e.detail));
+                let report = loft_inspect(&brep);
+                assert_eq!((report.valid, report.airtight), (1, 1), "{json}");
+                if extra.is_empty() {
+                    assert_eq!(report.face_count, faces, "{json}");
+                }
+                let (got, want) = (loft_volume(&brep), area * PI * length);
+                assert!(
+                    (got - want).abs() < 1e-9 * want,
+                    "{json}: {got}, not {want}"
+                );
+            }
+        }
+        // A drop: its only corner is where the closed rail starts and ends.
+        let (x, y) = (4.5, 1.5 * 3.0_f64.sqrt());
+        let json = format!(
+            r#"{{"kind":"pipe","radius":0.5,"cap":"Flat","rail":{{"ctype":"polycurve","segments":[
+                {{"ctype":"line","a":[0,0,0],"b":[{x},{},0]}},
+                {{"ctype":"arc","center":[6,0,0],"normal":[0,0,1],"xaxis":[1,0,0],"radius":3,"start":{},"end":{}}},
+                {{"ctype":"line","a":[{x},{y},0],"b":[0,0,0]}}]}}}}"#,
+            -y,
+            -2.0 * PI / 3.0,
+            2.0 * PI / 3.0
+        );
+        let brep = crate::recipe::replay_recipe(json.as_bytes(), 0)
+            .unwrap_or_else(|e| panic!("{json}: {}", e.detail));
+        let (got, want) = (
+            loft_volume(&brep),
+            0.25 * PI * (2.0 * 27.0_f64.sqrt() + 4.0 * PI),
+        );
+        assert!((got - want).abs() < 1e-7 * want, "{got}, not {want}");
+        // A recipe without caps is another path; round a closed rail it encloses the same volume.
+        let json = format!(
+            r#"{{"kind":"pipe","rail":{{"ctype":"polyline","points":[{closed}]}},"radius":0.5}}"#
+        );
+        let brep = crate::recipe::replay_recipe(json.as_bytes(), 0).unwrap();
+        let (got, want) = (loft_volume(&brep), 0.25 * PI * 28.0);
+        assert!((got - want).abs() < 1e-9 * want, "{got}, not {want}");
+    }
+
+    #[test]
+    fn thick_pipe_walls_follow_their_own_stations() {
+        use std::f64::consts::PI;
+        let volume = |json: &str| {
+            let brep = crate::recipe::replay_recipe(json.as_bytes(), 0)
+                .unwrap_or_else(|e| panic!("{json}: {}", e.detail));
+            let report = loft_inspect(&brep);
+            assert_eq!((report.valid, report.airtight), (1, 1), "{json}");
+            let mut props = [0.0_f64; 5];
+            let status = unsafe {
+                crate::narwhal_geometry_core_volume_properties_v1(
+                    brep.as_ptr(),
+                    brep.len(),
+                    1e-9,
+                    1,
+                    props.as_mut_ptr(),
+                )
+            };
+            assert_eq!(status, 0, "{json}");
+            props[0]
+        };
+        let pipe = |blend: &str, cap: &str| {
+            format!(
+                r#"{{"kind":"pipe","rail":{{"ctype":"line","a":[0,0,0],"b":[10,0,0]}},"radius":2,"inner_radius":1,"stations":[[0.5,3]],"inner_stations":[[0.5,2.5]],"blend":"{blend}","cap":"{cap}"}}"#
+            )
+        };
+        // Global: frustums, mean square (a^2 + ab + b^2) / 3 per half.
+        let global = 10.0 * PI * ((4.0 + 6.0 + 9.0) / 3.0 - (1.0 + 2.5 + 6.25) / 3.0);
+        // Local: the S-curve w has mean 1/2 and mean square 13/35.
+        let w2 = 13.0 / 35.0;
+        let local = 10.0 * PI * ((4.0 + 2.0 + w2) - (1.0 + 1.5 + 2.25 * w2));
+        for (blend, want) in [("Global", global), ("Local", local)] {
+            let v = volume(&pipe(blend, "Flat"));
+            assert!((v - want).abs() < 1e-2, "{blend}: {v}, not {want}");
+            // Round caps add a half sphere of each wall's end radius at both ends.
+            let v = volume(&pipe(blend, "Round"));
+            let want = want + 4.0 / 3.0 * PI * (8.0 - 1.0);
+            assert!((v - want).abs() < 1e-2, "{blend} Round: {v}, not {want}");
+        }
+        // No caps: the two open walls.
+        let open = crate::recipe::replay_recipe(pipe("Local", "None").as_bytes(), 0).unwrap();
+        let report = loft_inspect(&open);
+        assert_eq!((report.valid, report.airtight), (1, 0));
+    }
+
+    /// #60: flat caps close a pipe along a freeform curve, whose tube OCCT only approximates:
+    /// plain, hollow and hollow with a station. A tube that does not meet itself holds pi r^2
+    /// times its rail's length (Pappus), here the length of the cubic summed from 20000 chords.
+    #[test]
+    fn flat_caps_close_pipes_along_a_freeform_rail() {
+        use std::f64::consts::PI;
+        let poles = [
+            [0.0_f64, 0.0, 0.0],
+            [5.0, 8.0, 0.0],
+            [10.0, -8.0, 6.0],
+            [15.0, 4.0, 0.0],
+        ];
+        let at = |t: f64| {
+            let s = 1.0 - t;
+            let w = [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t];
+            [0, 1, 2].map(|k| (0..4).map(|i| w[i] * poles[i][k]).sum::<f64>())
+        };
+        let n = 20_000;
+        let length: f64 = (0..n)
+            .map(|i| {
+                let (a, b) = (
+                    at(f64::from(i) / f64::from(n)),
+                    at(f64::from(i + 1) / f64::from(n)),
+                );
+                (0..3)
+                    .map(|k| (b[k] - a[k]) * (b[k] - a[k]))
+                    .sum::<f64>()
+                    .sqrt()
+            })
+            .sum();
+        let rail = serde_json::json!({"ctype": "nurbs", "degree": 3, "poles": poles,
+            "weights": [1, 1, 1, 1], "knots": [0, 0, 0, 1, 1, 1]});
+        for (extra, want, faces) in [
+            (serde_json::json!({}), Some(1.0), 3),
+            (serde_json::json!({"inner_radius": 0.5}), Some(0.75), 4),
+            (
+                serde_json::json!({"inner_radius": 0.5, "blend": "Local", "stations": [[0.5, 1.25]],
+                    "inner_stations": [[0.5, 0.75]]}),
+                None,
+                4,
+            ),
+        ] {
+            let mut json = serde_json::json!({"kind": "pipe", "rail": rail, "radius": 1,
+                "cap": "Flat"});
+            for (k, v) in extra.as_object().unwrap() {
+                json[k] = v.clone();
+            }
+            let brep = crate::recipe::replay_recipe(json.to_string().as_bytes(), 0)
+                .unwrap_or_else(|e| panic!("{extra}: {}", e.detail));
+            let report = loft_inspect(&brep);
+            assert_eq!((report.valid, report.airtight), (1, 1), "{extra}");
+            assert_eq!(report.face_count, faces, "{extra}");
+            let Some(area) = want else { continue };
+            let mut props = [0.0_f64; 5];
+            let status = unsafe {
+                crate::narwhal_geometry_core_volume_properties_v1(
+                    brep.as_ptr(),
+                    brep.len(),
+                    1e-9,
+                    1,
+                    props.as_mut_ptr(),
+                )
+            };
+            assert_eq!(status, 0, "{extra}");
+            let want = area * PI * length;
+            assert!(
+                (props[0] - want).abs() < 1e-3 * want,
+                "{extra}: {} not {want}",
+                props[0]
             );
         }
     }

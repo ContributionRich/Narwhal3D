@@ -102,7 +102,7 @@ pub(super) struct Side {
 }
 
 /// The two ends of the rail, if it is straight.
-fn straight(c: &NurbsCurve) -> Option<[P3; 2]> {
+pub(super) fn straight(c: &NurbsCurve) -> Option<[P3; 2]> {
     let p: Vec<P3> = c
         .cvs
         .chunks_exact(4)

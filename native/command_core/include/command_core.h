@@ -267,7 +267,8 @@ extern "C" {
 #define NC_EFFECT_CREATE_PLANAR_SURFACE 29u
 /* Exact pipes (#231): nc_session_effect_names = the rails in order; nc_session_effect_points =
  * {cap, blend, NC_PIPE_EFFECT_*}, {outer_start, outer_end, inner_start},
- * {inner_end, station_count, 0}, then {t, radius, 0} per station (t: normalized arc length).
+ * {inner_end, station_count, 0}, then {t, outer radius, inner radius} per station (t: normalized
+ * arc length; inner 0 without THICK). FIT_RAIL: fit each rail to one smooth curve first.
  * APPLIED revision > effect_revision, text = the created display names joined by ", " (one per
  * rail). The host answers one query with NC_INPUT_CURVE_POINT at a radius or station step:
  * point = the closest point on the first rail, text = "t,d,0" (t its normalized arc-length
@@ -275,6 +276,7 @@ extern "C" {
 #define NC_EFFECT_CREATE_PIPE 30u
 #define NC_PIPE_EFFECT_THICK 1u
 #define NC_PIPE_EFFECT_TAPERED 2u
+#define NC_PIPE_EFFECT_FIT_RAIL 4u
 #define NC_PIPE_CAP_NONE 0u
 #define NC_PIPE_CAP_FLAT 1u
 #define NC_PIPE_CAP_ROUND 2u
@@ -670,7 +672,7 @@ typedef struct {
 } NcLoftState;
 
 /* Pipe (#231). role: 0 rails, 1 start, 2 second start, 3 end, 4 second end, 5 station point,
- * 6 station size. */
+ * 6 station size, 7 the station's second wall size (Thick). */
 typedef struct {
     uint32_t version, size;
     uint32_t role, step_index, step_count;

@@ -299,6 +299,8 @@ pub struct Protocol {
     pending_multi: Vec<String>,
     /// The last step's kind after an implemented mode switch.
     last_step_kind: Option<StepKind>,
+    /// This instance's shown options, in place of `desc.step_options`.
+    shown: Option<Vec<usize>>,
 }
 
 /// Python `str.strip()` whitespace: Unicode White_Space plus U+001C..U+001F.
@@ -399,7 +401,13 @@ impl Protocol {
             mode: None,
             pending_multi: Vec::new(),
             last_step_kind: None,
+            shown: None,
         }
+    }
+
+    /// Show only these options from now on, whatever the steps are.
+    pub(crate) fn show_options(&mut self, shown: Vec<usize>) {
+        self.shown = Some(shown);
     }
 
     pub fn descriptor(&self) -> &Descriptor {
@@ -555,6 +563,9 @@ impl Protocol {
 
     /// The option indices shown at the current step, in prompt order.
     fn visible_options(&self) -> Vec<usize> {
+        if let Some(shown) = &self.shown {
+            return shown.clone();
+        }
         // MEASURED (`CircleCmd._visible_options`): per-step narrowing applies only while
         // the instance still uses the command's default steps.
         if self.steps.is_some() {

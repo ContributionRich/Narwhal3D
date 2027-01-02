@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! ChainEdges of Sweep1 and Sweep2 (#55): a rail made of several edges of one object. A
+//! ChainEdges of Sweep1 and Sweep2 (#55) and of Pipe (#60): a rail made of several edges of one object. A
 //! click takes the edge and those that go on from it (`narwhal_pure_core::curve_chain::path`),
-//! Enter ends the rail. The edges are joined exactly into one curve for the sweep only; no
+//! Enter ends the rail. The edges are joined exactly into one curve for that command only; no
 //! curve is added to the document.
 //!
 //! OURS: where several edges go on the rail takes the straightest, and it ends where two are
@@ -285,6 +285,110 @@ mod tests {
         typed(&mut a, &format!("\n{section}\n\n"));
         assert!(last(&a).contains("do not form one chain"), "{}", said(&a));
         assert_eq!((a.scene.doc.objects.len(), undo_steps(&a)), (7, steps));
+    }
+
+    #[test]
+    fn pipe_follows_a_chain_of_edges() {
+        let mut a = wall();
+        let (objects, steps) = (a.scene.doc.objects.len(), undo_steps(&a));
+        // The smooth part of the top edge: a line of 8, a quarter circle of 4, a line of 6.
+        let length = 14.0 + 2.0 * std::f64::consts::PI;
+        typed(&mut a, "Pipe\nChainEdges\n");
+        click(&mut a, [-3.0, 0.0, 3.0]);
+        assert_eq!(edges(&a), 3, "{}", said(&a));
+        // A radius halfway along the first line: the chain is the rail points are measured on.
+        typed(&mut a, "\n0.5\n0.5\n-4,0,3\n0.6\n\n");
+        assert!(last(&a).starts_with("Created "), "{}", said(&a));
+        let recipe = |a: &App| -> serde_json::Value {
+            match &a.scene.doc.objects.last().unwrap().geometry {
+                Geometry::Solid(crate::exact::Source::Recipe(j)) => {
+                    serde_json::from_str(j).unwrap()
+                }
+                _ => panic!("{}", said(a)),
+            }
+        };
+        let at = recipe(&a)["stations"][0][0].as_f64().unwrap();
+        // The chain may run either way along the edges.
+        let (near, far) = (4.0 / length, 1.0 - 4.0 / length);
+        assert!((at - near).abs().min((at - far).abs()) < 1e-9, "{at}");
+        typed(&mut a, "Undo\n");
+        a.scene.selected.clear();
+        typed(&mut a, "Pipe\nChainEdges\n");
+        click(&mut a, [-3.0, 0.0, 3.0]);
+        typed(&mut a, "\n0.5\n0.5\n\n");
+        assert!(off(&a, &tube()) < 1e-6, "{}", off(&a, &tube()));
+        // Each edge gives its exact face, no curve is left behind, and it is one Undo step.
+        let segments = recipe(&a)["rail"]["segments"].clone();
+        let types: Vec<&str> = segments
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["ctype"].as_str().unwrap())
+            .collect();
+        assert_eq!(types, ["polyline", "arc", "polyline"]);
+        assert_eq!(
+            (a.scene.doc.objects.len(), undo_steps(&a)),
+            (objects + 1, steps + 1)
+        );
+    }
+
+    /// Reference help (Pipe): a closed curve takes one radius, and so does a closed chain.
+    #[test]
+    fn pipe_asks_one_radius_on_a_closed_chain_of_edges() {
+        let mut a = app();
+        typed(&mut a, "Box\n0,0,0\n8,6,0\n2\nPipe\nChainEdges\n");
+        for p in [[4.0, 0.0, 2.0], [8.0, 3.0, 2.0], [4.0, 6.0, 2.0]] {
+            click(&mut a, p);
+        }
+        assert_eq!(edges(&a), 3, "{}", said(&a));
+        typed(&mut a, "\n");
+        assert!(a.prompt().starts_with("Start radius"), "{}", a.prompt());
+        typed(&mut a, "\u{1b}");
+        a.scene.selected.clear();
+        typed(&mut a, "Pipe\nChainEdges\n");
+        for p in [
+            [4.0, 0.0, 2.0],
+            [8.0, 3.0, 2.0],
+            [4.0, 6.0, 2.0],
+            [0.0, 3.0, 2.0],
+        ] {
+            click(&mut a, p);
+        }
+        assert_eq!(edges(&a), 4, "{}", said(&a));
+        typed(&mut a, "\n");
+        assert!(a.prompt().starts_with("Radius <1.000>"), "{}", a.prompt());
+        typed(&mut a, "0.5\n");
+        let asked = a.prompt().to_string();
+        assert!(asked.starts_with("Point for next radius"), "{asked}");
+        typed(&mut a, "\n");
+        assert!(last(&a).starts_with("Created "), "{}", said(&a));
+        // Tubes round the middle of each edge.
+        let round = [
+            [4.0, 0.0, 2.5],
+            [8.5, 3.0, 2.0],
+            [4.0, 6.0, 1.5],
+            [-0.5, 3.0, 2.0],
+        ];
+        assert!(off(&a, &round) < 1e-6, "{}", off(&a, &round));
+    }
+
+    #[test]
+    fn pipe_takes_no_edge_without_chain_edges() {
+        let mut a = wall();
+        typed(&mut a, "Pipe\n");
+        click(&mut a, [-3.0, 0.0, 3.0]);
+        // The click takes the whole wall, as everywhere else.
+        assert_eq!(edges(&a), 0, "{}", said(&a));
+        let taken = format!("> {}", id(&a, 4));
+        assert!(a.hud.cmd.transcript().contains(&taken), "{}", said(&a));
+        assert!(a.picked_edge_curves.is_empty());
+        typed(&mut a, "\u{1b}");
+        a.scene.selected.clear();
+        typed(&mut a, "Pipe\nChainEdges\nDirection=Forward\n");
+        // The edge after the picked one, and no other.
+        let m = 4.0 * std::f64::consts::FRAC_1_SQRT_2;
+        click(&mut a, [m, 4.0 - m, 3.0]);
+        assert_eq!(edges(&a), 2, "{}", said(&a));
     }
 
     #[test]

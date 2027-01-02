@@ -320,7 +320,7 @@ pub(super) fn frames_error(code: i32) -> String {
 /// (`rebuild_curve::rebuild_curve` -- exact NURBS in, exact NURBS out, never a mesh),
 /// and the doubling search (`sweep_options::refit_step`) until the deviation is within
 /// `tolerance`, capped at 16 rebuilds like the Python twin's defensive bound.
-fn refit_rail(c: &NurbsCurve, tolerance: f64) -> Result<NurbsCurve, String> {
+pub(super) fn refit_rail(c: &NurbsCurve, tolerance: f64) -> Result<NurbsCurve, String> {
     use narwhal_pure_core::{arclength, rebuild_curve, sweep_options};
     let length = arclength::nurbs_curve_length(c.order, &c.knots, &c.cvs, c.rational)
         .map_err(|e| format!("could not measure a rail ({e:?})"))?;

@@ -6243,10 +6243,12 @@ impl Session {
         }
     }
 
-    /// Sweep1 / Sweep2 while ChainEdges collects a rail: tangent edges only, and whether the
+    /// Sweep1, Sweep2 or Pipe while ChainEdges collects a rail: tangent edges only, and whether the
     /// chain leaves the picked edge at its start and at its end.
     pub fn sweep_chain(&self) -> Option<(bool, [bool; 2])> {
-        self.surface.chain_for?;
+        if self.surface.chain_for.is_none() && !self.pipe.chaining() {
+            return None;
+        }
         let word = |name: &str| match self.protocol.option_value(name) {
             Some(Value::Text(t)) => t.as_str(),
             _ => "",

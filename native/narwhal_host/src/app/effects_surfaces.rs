@@ -74,7 +74,7 @@ fn recipe_named(doc: &Document, name: &str) -> Result<Value, String> {
     }
 }
 
-fn closed(c: &NurbsCurve) -> bool {
+pub(super) fn closed(c: &NurbsCurve) -> bool {
     let p = crate::tess::sample_curve(c, 0.0);
     p.len() > 2 && {
         let d = sub(p[0], p[p.len() - 1]);
