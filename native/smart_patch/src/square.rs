@@ -1639,7 +1639,7 @@ pub fn loft_sections(sides: &[Side]) -> SquareResult<LoftSolution> {
     })
 }
 
-/// Duration between the rails (Rhino BlendSrf): at each end, fit circles
+/// Duration between the rails: at each end, fit circles
 /// to the neighbours' cross-sections (tangent = cross direction, curvature
 /// vector `K*N`), intersect them in the end's profile plane, and sum the
 /// arc lengths from the rails to the intersection. Averaged over the two
@@ -1739,8 +1739,8 @@ fn blend_duration(
 /// 1 (G1) or 2 (G2) per side (ignored without a neighbour surface).
 /// The tangent length `lam` per side is `bulge * duration`, where the
 /// duration is the arc length from one rail to the other along the two
-/// neighbours' cross-section circles through their intersection (Rhino's
-/// BlendSrf construction, whose default bulge is 1); when the circles do
+/// neighbours' cross-section circles through their intersection; when the
+/// circles do
 /// not intersect it falls back to the straight rail distance.
 pub fn blend_loft(
     a_in: &Side,
@@ -1751,15 +1751,15 @@ pub fn blend_loft(
     blend_loft_bulge(a_in, b_in, cont_a, cont_b, 1.0, 1.0)
 }
 
-/// Rhino BlendSrf's curvature factor, MEASURED against
-/// `Brep.CreateBlendSurface` (Curvature) on two cylinder-rail geometries at
-/// two surface resolutions: the blend cross-curve's curvature at each rail
-/// is exactly 0.2500x the neighbour's, at both ends, both geometries. This
-/// is Rhino's algorithm constant, not true Hermite G2 (Protonurbs/STEP uses
-/// factor 1.0 and reproduces true curvature continuity). Narwhal's two-edge
-/// blend follows Rhino (its main reference); the four-edge Square/loop-fill
-/// solvers keep the true factor.
-const RHINO_G2_CURVATURE_FACTOR: f64 = 0.25;
+/// Two-edge blend curvature factor, MEASURED against a reference blend
+/// surface (Curvature mode) on two cylinder-rail geometries at two surface
+/// resolutions: the blend cross-curve's curvature at each rail is exactly
+/// 0.2500x the neighbour's, at both ends, both geometries. This is the
+/// reference construction's constant, not true Hermite G2 (true curvature
+/// continuity uses factor 1.0). Narwhal's two-edge blend follows the
+/// reference construction; the four-edge Square/loop-fill solvers keep the
+/// true factor.
+const REFERENCE_G2_CURVATURE_FACTOR: f64 = 0.25;
 
 /// `blend_loft` with per-side bulge (tangent-length) factors.
 pub fn blend_loft_bulge(
@@ -1844,8 +1844,8 @@ pub fn blend_loft_bulge(
     let ka = if a_in.has_surface() { cont_a.min(2) } else { 0 };
     let kb = if b_in.has_surface() { cont_b.min(2) } else { 0 };
     let n_deg = 1 + ka + kb;
-    // Tangent length per side: bulge * duration (Rhino's BlendSrf
-    // "duration" — the arc length between the rails along the neighbours'
+    // Tangent length per side: bulge * duration (the blend
+    // duration — the arc length between the rails along the neighbours'
     // cross-section circles through their intersection; see
     // blend_duration). Falls back to the mean rail distance.
     let chord: f64 = pa
@@ -1880,14 +1880,14 @@ pub fn blend_loft_bulge(
         rows.push(p1.clone());
         if k >= 2 {
             // S''(0) = lam^2 * (K * N) (normal part; arc-length cross curve),
-            // scaled by RHINO_G2_CURVATURE_FACTOR (see below).
+            // scaled by REFERENCE_G2_CURVATURE_FACTOR (see below).
             let p2: Vec<Vec3> = pts
                 .iter()
                 .zip(&p1)
                 .zip(normals)
                 .zip(curv)
                 .map(|(((p, p1), nn), kv)| {
-                    let s2 = *nn * (kv * lam * lam * RHINO_G2_CURVATURE_FACTOR);
+                    let s2 = *nn * (kv * lam * lam * REFERENCE_G2_CURVATURE_FACTOR);
                     *p1 * 2.0 - *p + (s2 / (n_deg as f64 * (n_deg - 1) as f64))
                 })
                 .collect();
@@ -2263,11 +2263,11 @@ mod tests {
         assert_eq!(g2.degree_u, 5);
         assert!(g2.gap < 1e-6, "G2 gap {}", g2.gap);
         assert!(g2.angle_deg < 0.05, "G2 angle {}", g2.angle_deg);
-        // Rhino factor: cross-curve curvature is 0.25x the neighbour's, i.e.
+        // Reference factor: cross-curve curvature is 0.25x the neighbour's, i.e.
         // a 0.75 relative mismatch measured against the neighbour itself.
         assert!(
             (g2.curv_rel - 0.75).abs() < 0.05,
-            "G2 curv_rel {} (Rhino 0.25 factor)",
+            "G2 curv_rel {} (0.25 reference factor)",
             g2.curv_rel
         );
         // Per-edge settings: G2 on A, G0 on B (degree across = 1 + 2 + 0).
@@ -2277,13 +2277,13 @@ mod tests {
         assert!(mixed.angle_deg < 0.05, "mixed angle {}", mixed.angle_deg);
         assert!(
             (mixed.curv_rel - 0.75).abs() < 0.05,
-            "mixed curv_rel {} (Rhino 0.25 factor)",
+            "mixed curv_rel {} (0.25 reference factor)",
             mixed.curv_rel
         );
     }
 
-    /// Harness for tuning against reference blends (STEP files from
-    /// NURBS Proto's Loft): reads NW_BLEND_JSON {sides:[{points,normals,
+    /// Harness for tuning against reference blends (reference STEP files):
+    /// reads NW_BLEND_JSON {sides:[{points,normals,
     /// cross,curv} x2], cont_a, cont_b}, runs blend_loft, writes
     /// NW_BLEND_OUT {cvs,knots_u,knots_v,degree_u,degree_v,gap,angle_deg,
     /// curv_rel}. Skipped unless NW_BLEND_JSON is set.

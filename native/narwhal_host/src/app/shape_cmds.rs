@@ -776,7 +776,7 @@ impl App {
     pub(super) fn shapec_command(&mut self, word: &str) -> Option<Changed> {
         let name = *NAMES.iter().find(|n| n.eq_ignore_ascii_case(word))?;
         self.hud.cmd.set_last(name);
-        // BlendSrf (Rhino's blend command) runs the Patch flow in LoopFill
+        // BlendSrf runs the Patch flow in LoopFill
         // mode with its own prompts; a plain Patch run clears the flag.
         let name = if name == "BlendSrf" {
             self.shapec_sticky.patch.method = 1;

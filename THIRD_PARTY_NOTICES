@@ -147,8 +147,8 @@ covers the CV-row boolean-sum net with its least-squares refinement
 matched-neighbour layout path and planar re-trim.
 Source: https://github.com/cekuhnen/blender-nurbs/tree/v0.21.1
 License: GNU General Public License v3.0 or later (GPL-3.0-or-later), the
-same license as Narwhal 3D. Upstream states: "NURBS Proto is
-GPL-3.0-or-later."
+same license as Narwhal 3D (GPL-3.0-or-later throughout the
+upstream project).
 
 Trademarks
 ----------

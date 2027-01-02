@@ -56,7 +56,7 @@ pub(super) struct Sticky {
     /// Bulge (tangent-length) factors for the two-edge blend (None = 1).
     pub bulge_a: Option<f64>,
     pub bulge_b: Option<f64>,
-    /// Running as the BlendSrf command (Rhino's prompts/behaviour).
+    /// Running as the BlendSrf command (first/second-edge prompts).
     pub blend_srf: bool,
     /// The pop-out tool window (floating-palette style) shows while Patch or
     /// BlendSrf runs. `ToolWindow=On/Off` (or the window's close button).
@@ -1382,7 +1382,7 @@ mod tests {
         assert_eq!(a.scene.doc.objects.len(), 2);
     }
 
-    /// BlendSrf (Rhino's blend command) with two preselected box edges:
+    /// BlendSrf with two preselected box edges:
     /// first/second-edge prompts, then one lofted surface on Enter.
     #[cfg(feature = "exact")]
     #[test]

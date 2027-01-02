@@ -2749,7 +2749,7 @@ mod tests {
     }
 
     #[test]
-    fn g2_is_flagged_and_solved_as_g1() {
+    fn g2_holds_curvature_against_coplanar_neighbours() {
         let sides = square_sides(true);
         let sol = solve_quad(&sides, &[Continuity::G2; 4], &small_opts()).unwrap();
         for fit in &sol.side_fits {
