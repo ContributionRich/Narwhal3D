@@ -1647,7 +1647,7 @@ mod tests {
         let lines: Vec<_> = e.iter().filter(|(d, _, _)| *d == 1).collect();
         assert_eq!(lines.len(), 1, "{e:?}");
         let (_, a, b) = lines[0];
-        let len = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
+        let len = narwhal_detmath::DetMath::dhypot(a[0] - b[0], a[1] - b[1]);
         assert!((len - tau).abs() < 1e-9, "arc length {len}");
         assert!(a[2].abs() < 1e-12 && b[2].abs() < 1e-12);
         assert!(
@@ -1700,7 +1700,7 @@ mod tests {
         }
         let mut lens: Vec<f64> = ends(&lines)
             .iter()
-            .map(|(_, a, b)| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt())
+            .map(|(_, a, b)| narwhal_detmath::DetMath::dhypot(a[0] - b[0], a[1] - b[1]))
             .collect();
         lens.sort_by(f64::total_cmp);
         for (got, want) in lens.iter().zip([2.0, 2.0, 3.0, 3.0]) {

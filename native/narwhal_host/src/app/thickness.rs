@@ -273,11 +273,19 @@ mod tests {
         a.scene.selected = vec![0];
         typed(&mut a, "EMap\n");
         assert!(a.draft_angle.emap && !a.draft_angle.thickness);
-        assert!(a.scene.draft.as_ref().is_some_and(|d| d.emap && !d.thickness));
+        assert!(a
+            .scene
+            .draft
+            .as_ref()
+            .is_some_and(|d| d.emap && !d.thickness));
         a.scene.selected = vec![0];
         typed(&mut a, "ThicknessAnalysis\n");
         assert!(a.draft_angle.thickness && !a.draft_angle.emap);
-        assert!(a.scene.draft.as_ref().is_some_and(|d| d.thickness && !d.emap));
+        assert!(a
+            .scene
+            .draft
+            .as_ref()
+            .is_some_and(|d| d.thickness && !d.emap));
     }
 
     /// An open surface is refused by name, with nothing shown or changed.

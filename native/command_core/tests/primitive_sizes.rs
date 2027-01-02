@@ -741,8 +741,9 @@ fn torus_and_tube_bases_refuse_by_name() {
 #[test]
 fn what_is_still_missing_says_so() {
     // Tube WallThickness is built (tests/tube_options.rs).
-    for (cmd, option) in [(CommandId::Torus, "FixInnerDimension")] {
-        let r = run(cmd, &[option]);
+    {
+        let option = "FixInnerDimension";
+        let r = run(CommandId::Torus, &[option]);
         let want = format!("the {option} option is not implemented yet");
         assert!(r.last.message.contains(&want), "{}", r.last.message);
     }

@@ -107,12 +107,12 @@ mod edge_continuity;
 mod exact_bg_tests;
 mod exactcmds;
 mod face_edges;
-mod place_hole;
 mod fixed_length;
+mod place_hole;
 mod show_knots;
-mod thickness;
 mod split_refit;
 mod splop;
+mod thickness;
 // FilletEdge FromTwoPoints (#1704).
 mod cliplight;
 mod face_colors;

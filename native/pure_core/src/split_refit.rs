@@ -17,8 +17,8 @@
 //! OURS: a curve that is not an isocurve (the case the reference refits approximately) is
 //! refused by the caller as not implemented yet; [`classify`] only tells the two apart.
 
-use crate::detmath::DetMath;
 use crate::crease_split::{divide, Rows};
+use crate::detmath::DetMath;
 use crate::srf_seam::Surface;
 
 type P3 = [f64; 3];

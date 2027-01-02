@@ -970,7 +970,10 @@ mod tests {
         );
         assert_eq!(o.geometry.user_string("Part"), Some("A1"));
         a.scene.selected.clear();
-        typed(&mut a, &format!("GetUserText\nAttachTo=Object\n{name}\nPart\n"));
+        typed(
+            &mut a,
+            &format!("GetUserText\nAttachTo=Object\n{name}\nPart\n"),
+        );
         assert_eq!(last(&a), "GetUserText: Part = A1");
         a.scene.selected.clear();
         typed(&mut a, &format!("GetUserText\nAttachTo=Object\n{name}\n\n"));

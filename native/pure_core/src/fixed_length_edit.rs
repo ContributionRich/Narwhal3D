@@ -19,8 +19,8 @@
 //! The result is measured (length and the point at `t`) and refused when either is off by
 //! more than the tolerance; rational and periodic curves are refused as not implemented yet.
 
-use crate::detmath::DetMath;
 use crate::arclength::nurbs_curve_length;
+use crate::detmath::DetMath;
 use crate::nearest::Nurbs;
 
 type P3 = [f64; 3];

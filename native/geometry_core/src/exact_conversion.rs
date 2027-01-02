@@ -2359,7 +2359,7 @@ mod tests {
                 let mut z: Vec<f64> = poles.iter().map(|p| p[2]).collect();
                 z.sort_by(f64::total_cmp);
                 assert!((z[0]).abs() < 1e-9 && (z[z.len() - 1] - 2.0).abs() < 1e-9);
-                let r = poles[0][0].hypot(poles[0][1]);
+                let r = narwhal_detmath::DetMath::dhypot(poles[0][0], poles[0][1]);
                 assert!((r - 1.0).abs() < 1e-9, "on the wall: {poles:?}");
             } else {
                 circles += 1;
