@@ -326,7 +326,7 @@ impl ObjectTypeCounts {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ObjectCategory {
+pub(crate) enum ObjectCategory {
     Point,
     Curve,
     Surface,
@@ -534,16 +534,16 @@ impl Audit3dmReport {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Chunk {
-    tcode: u32,
-    start: usize,
-    data: usize,
-    end: usize,
-    is_long: bool,
+pub(crate) struct Chunk {
+    pub(crate) tcode: u32,
+    pub(crate) start: usize,
+    pub(crate) data: usize,
+    pub(crate) end: usize,
+    pub(crate) is_long: bool,
     short_value: i64,
 }
 
-enum ChunkReadError {
+pub(crate) enum ChunkReadError {
     TruncatedHeader {
         offset: usize,
         typecode: Option<u32>,
@@ -566,7 +566,7 @@ enum ChunkReadError {
     },
 }
 
-fn read_u32_le(bytes: &[u8], offset: usize) -> Option<u32> {
+pub(crate) fn read_u32_le(bytes: &[u8], offset: usize) -> Option<u32> {
     let end = offset.checked_add(4)?;
     let slice = bytes.get(offset..end)?;
     let arr: [u8; 4] = slice.try_into().ok()?;
@@ -601,7 +601,7 @@ fn read_f64_le(bytes: &[u8], offset: usize) -> Option<f64> {
     Some(f64::from_le_bytes(arr))
 }
 
-fn read_chunk(
+pub(crate) fn read_chunk(
     bytes: &[u8],
     length_size: usize,
     start: usize,
@@ -753,7 +753,7 @@ fn record_chunk_read_error(report: &mut Audit3dmReport, err: ChunkReadError, con
     }
 }
 
-fn verify_chunk_crc(bytes: &[u8], chunk: Chunk, report: &mut Audit3dmReport) -> bool {
+pub(crate) fn verify_chunk_crc(bytes: &[u8], chunk: Chunk, report: &mut Audit3dmReport) -> bool {
     let Some(payload) = bytes.get(chunk.data..chunk.end) else {
         report.push_error(
             chunk.start,
@@ -1164,7 +1164,7 @@ fn classify_class_uuid(uuid: &[u8; 16]) -> Option<ObjectCategory> {
     }
 }
 
-fn scan_opennurbs_class(
+pub(crate) fn scan_opennurbs_class(
     bytes: &[u8],
     length_size: usize,
     class_chunk: Chunk,
@@ -1263,7 +1263,7 @@ fn scan_opennurbs_class(
     uuid_category
 }
 
-fn scan_object_record(
+pub(crate) fn scan_object_record(
     bytes: &[u8],
     length_size: usize,
     record: Chunk,

@@ -718,6 +718,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/offset_shell.rs",
             "native/pure_core/src/options_coerce.rs",
             "native/pure_core/src/preview_compute_revolve.rs",
+            "native/pure_core/src/rescue_3dm.rs",
             "native/pure_core/src/revolve_options.rs",
             "native/pure_core/src/show_edges.rs",
             "native/pure_core/tests/show_edges.rs",

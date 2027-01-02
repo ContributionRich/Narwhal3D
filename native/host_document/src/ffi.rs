@@ -219,6 +219,26 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_layer_archive(
+            version: c_int,
+            name: *const c_char,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_archive_opens(
+            bytes: *const u8,
+            n: usize,
+            opens: *mut c_int,
+            error: *mut *mut c_char,
+        ) -> c_int;
+        pub fn nhd_check_objects(
+            bytes: *const u8,
+            n: usize,
+            starts: *const u64,
+            count: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_geometry_validity(
             bytes: *const u8,
             n: usize,
@@ -1114,6 +1134,32 @@ mod imp {
             .to_string_lossy()
             .into_owned())
     }
+    /// A model with one layer (`nhd_layer_archive`).
+    pub fn layer_archive(version: i32, name: &str) -> Result<Vec<u8>, Error> {
+        let name = cstr(name)?;
+        call!(nhd_layer_archive(version, name.as_ptr()))
+    }
+    /// Whether openNURBS opens this archive (`nhd_archive_opens`).
+    pub fn archive_opens(bytes: &[u8]) -> Result<bool, Error> {
+        let mut opens = 0;
+        let mut error: *mut c_char = std::ptr::null_mut();
+        // SAFETY: the buffer is readable for its length, `opens` and `error` are writable.
+        match locked(|| unsafe {
+            sys::nhd_archive_opens(bytes.as_ptr(), bytes.len(), &mut opens, &mut error)
+        }) {
+            0 => Ok(opens != 0),
+            _ => Err(unsafe { take_error(error) }),
+        }
+    }
+    /// Each object record of an archive, read and checked (`nhd_check_objects`).
+    pub fn check_objects(bytes: &[u8], starts: &[u64]) -> Result<Vec<u8>, Error> {
+        call!(nhd_check_objects(
+            bytes.as_ptr(),
+            bytes.len(),
+            starts.as_ptr(),
+            starts.len()
+        ))
+    }
     pub fn geometry_validity(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_geometry_validity(bytes.as_ptr(), bytes.len()))
     }
@@ -1782,6 +1828,15 @@ mod imp {
         no()
     }
     pub fn geometry_what(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn layer_archive(_: i32, _: &str) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn archive_opens(_: &[u8]) -> Result<bool, Error> {
+        no()
+    }
+    pub fn check_objects(_: &[u8], _: &[u64]) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn geometry_validity(_: &[u8]) -> Result<Vec<u8>, Error> {

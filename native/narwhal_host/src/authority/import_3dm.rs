@@ -590,7 +590,49 @@ fn scale_matrix(f: f64) -> [f64; 16] {
     m
 }
 
-struct Scratch(std::path::PathBuf);
+/// Puts the objects `ids` of `source` on a layer named as `layer`, which Import then matches.
+fn put_on_layer(
+    source: &mut hd::Document,
+    ids: &HashSet<hd::Id>,
+    layer: &hd::Layer,
+) -> Result<(), hd::Error> {
+    let mut t = source.begin("Lost layer");
+    let name = layer.name.to_lowercase();
+    let mut all = t.document().layers().iter();
+    let to = all.find(|l| l.name.to_lowercase() == name).map(|l| l.id);
+    let to = match to {
+        Some(id) => id,
+        None => t.add_layer(hd::Layer {
+            id: hd::Id::new_random(),
+            parent: hd::Id::NIL,
+            ..layer.clone()
+        })?,
+    };
+    for id in ids {
+        if let Some(mut o) = t.document().object(*id).cloned() {
+            o.attributes.layer = to;
+            t.replace_object(o)?;
+        }
+    }
+    t.commit();
+    Ok(())
+}
+
+pub(crate) struct Scratch(pub(crate) std::path::PathBuf);
+impl Scratch {
+    /// A new folder in the system's temporary folder, deleted with this.
+    pub(crate) fn new(name: &str) -> Result<Self, String> {
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "{name}-{}-{:x}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        )));
+        std::fs::create_dir_all(&scratch.0).map_err(|e| e.to_string())?;
+        Ok(scratch)
+    }
+}
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -601,11 +643,29 @@ impl Authority {
     /// Import a .3dm as today's app's Import command does (module docs); ONE Undo record.
     /// Returns the app's message.
     pub fn import_3dm_message(&mut self, path: &Path) -> Result<String, String> {
+        self.import_3dm("Import", path, None).map(|(_, said)| said)
+    }
+
+    /// [`Authority::import_3dm_message`] as the Undo step `label`, with the number of objects
+    /// that arrived. `rescued`: the file is a rescued one, these objects of it lost their
+    /// layer and go to the current one, and it is an error when no object can be imported.
+    pub(crate) fn import_3dm(
+        &mut self,
+        label: &str,
+        path: &Path,
+        rescued: Option<&HashSet<hd::Id>>,
+    ) -> Result<(usize, String), String> {
         let mut source = hd::Document::open_3dm(path).map_err(err)?;
         let _lost = source.restore_masters(crate::exact::replay);
         source.assign_app_names();
         if cfg!(feature = "exact") {
             let _ = source.adopt_exact_masters();
+        }
+        let current = self.layer()?;
+        let no_layer = rescued.filter(|ids| !ids.is_empty());
+        if let Some(ids) = no_layer {
+            let layer = self.doc.layer(current).ok_or("no current layer")?;
+            put_on_layer(&mut source, ids, layer).map_err(err)?;
         }
         let dest_layers: Vec<String> = self.doc.layers().iter().map(|l| l.name.clone()).collect();
         let plan = run(&payload(&source, &dest_layers)).map_err(|status| {
@@ -626,17 +686,22 @@ impl Authority {
                 format_g(factor)
             ));
         }
+        let moved = no_layer.map_or(0, |ids| {
+            let moved = plan.objects.iter().filter(|o| ids.contains(&hd::Id(o.id)));
+            moved.count()
+        });
+        if moved > 0 {
+            notes.push(format!(
+                "{moved} object(s) lost their layer and are on the current layer"
+            ));
+        }
         notes.extend(dropped_notes(&plan, source.linetypes().len()));
+        if plan.objects.is_empty() && rescued.is_some() {
+            return Err(format!("no object to import. {}", notes.join("; ")));
+        }
 
         // The staged source: exactly the plan's objects, flattened, By Layer, scaled.
-        let scratch = Scratch(std::env::temp_dir().join(format!(
-            "nw-import3dm-{}-{:x}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        )));
-        std::fs::create_dir_all(&scratch.0).map_err(|e| e.to_string())?;
+        let scratch = Scratch::new("nw-import3dm")?;
         let mut staged = scratch.0.join("import.narwhal");
         let keep: HashSet<[u8; 16]> = plan.objects.iter().map(|o| o.id).collect();
         let source_materials: Vec<hd::Material> = source.materials().to_vec();
@@ -739,7 +804,7 @@ impl Authority {
             .iter()
             .map(|g| g.name.to_lowercase())
             .collect();
-        let mut t = self.doc.begin("Import");
+        let mut t = self.doc.begin(label);
         let done = (|| -> Result<Vec<hd::Id>, String> {
             if plan.objects.is_empty() {
                 return Ok(Vec::new());
@@ -811,6 +876,9 @@ impl Authority {
                     .strip_prefix("ON_")
                     .unwrap_or(&o.geometry.class)
                     .to_string();
+                if no_layer.is_some_and(|ids| ids.contains(&hd::Id(p.id))) {
+                    o.attributes.layer = current;
+                }
                 let name = unique(&o.attributes.name, &mut taken_objects, &kind);
                 o.attributes.name = name;
                 if p.material >= 0 {
@@ -863,7 +931,7 @@ impl Authority {
                 self.doc.record_file_name(*id, &p.save_name);
             }
         }
-        Ok(summary(path, &plan, made.len(), &notes))
+        Ok((made.len(), summary(path, &plan, made.len(), &notes)))
     }
 }
 
