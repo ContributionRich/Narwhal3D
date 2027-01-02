@@ -461,9 +461,26 @@ fn through_point_length_and_apex_modes_and_refusals() {
             Input::Point([1.0, -2.0, 0.0]),
         ],
     );
-    assert_eq!(r_asym.transition, Transition::Cancelled);
-    assert!(r_asym.effect.is_none());
-    assert!(r_asym.message.contains("midpoint sag"));
+    // Reference help: any through point the curve can pass (here off mid-span).
+    assert_eq!(r_asym.transition, Transition::Effect);
+    assert!(r_asym.effect.is_some());
+
+    // A point above the line joining the ends cannot be hung through.
+    let (s, _) = CatenarySessionV1::new(1, &ctx);
+    let (_, r_above) = feed_seq(
+        s,
+        1,
+        &ctx,
+        &[
+            Input::Point([-5.0, 0.0, 0.0]),
+            Input::Point([5.0, 0.0, 0.0]),
+            Input::Point([0.0, -1.0, 0.0]),
+            Input::Point([1.0, 2.0, 0.0]),
+        ],
+    );
+    assert_eq!(r_above.transition, Transition::Cancelled);
+    assert!(r_above.effect.is_none());
+    assert!(r_above.message.contains("below the line joining them"));
 
     // Length valid + <= chord refusal
     let (s, _) = CatenarySessionV1::new(1, &ctx);

@@ -201,7 +201,7 @@ edit Balloon;0,0,0;2,1,0
 edit Dim;0,0,0;3,0,0;1,1,0
 edit DimAligned;0,0,0;3,1,0;1,2,0
 edit DimRotated;30;0,0,0;3,0,0;1,1,0
-edit DimOrdinate;1,1,0;2,3,0
+edit DimOrdinate;1,1,0;2,3,0;
 edit DimAngle;@-7,-9,0;@-5,-7,0;-6,-8,0
 edit DimRadius;@-5.5,-3,0;-4,-2,0
 edit DimDiameter;@-5.5,-3,0;-4,-2,0
@@ -478,7 +478,7 @@ exact ExtractSrf;@0,-2,3;
 exact +Box1;DupFaceBorder
 exact +Box1;Contour;0,0,0;5,0,0;1
 edit +Point1 Point2 Point3;PointCloudContour;0,0,0;0,0,1;1
-exact SplitFace;@0,-2,3;0.5,-1.5,3 >> +Box1;MergeAllCoplanarFaces
+exact SplitFace;@0,-2,3;IsoCurves;0.5,-1.5,3 >> +Box1;MergeAllCoplanarFaces
 exact Rectangle;5,-9,0;9,-4,0;Circle;7,-6.5,0;1;+Rectangle2 Circle2;PlanarSrf >> Untrim;@8,-6.5,0
 exact Rectangle;5,-9,0;9,-4,0;Circle;7,-6.5,0;1;+Rectangle2 Circle2;PlanarSrf >> +*;UntrimAll
 exact +Circle1;PlanarSrf >> UntrimBorder;@-5.5,-3,0
@@ -489,7 +489,7 @@ edit ModelBasePoint;1,2,3
 exact Rectangle;5,-9,0;9,-4,0;Circle;7,-6.5,0;1;+Rectangle2 Circle2;PlanarSrf >> +*;UntrimHoles
 exact Polyline;5,-9,0;7,-9,0;9,-9,0;9,-4,0;5,-4,0;C;+*;PlanarSrf >> MergeEdge;@6,-9,0;@8,-9,0
 exact Polyline;5,-9,0;7,-9,0;9,-9,0;9,-4,0;5,-4,0;C;+*;PlanarSrf >> +*;MergeAllEdges
-exact SplitFace;@0,-2,3;0.5,-1.5,3 >> RemoveEdge;@0.5,-1.5,3
+exact SplitFace;@0,-2,3;IsoCurves;0.5,-1.5,3 >> RemoveEdge;@0.5,-1.5,3
 exact UnjoinEdge;@0.5,-3,3
 exact Rectangle;5,-9,0;9,-4,0;+*;PlanarSrf;Polyline;4,-9,1;4,-4,1;4,-4,4;4,-9,4;C;+*;PlanarSrf >> ConnectSrf;@5,-7,0;@4,-7,1
 exact +Line1;Pipe;0.5;0.5; >> +*;ExtractPipedCurve
@@ -605,7 +605,7 @@ edit 3DFace;0,0,0;2,0,0;2,2,0;0,2,0;
 edit +Circle1;Convert;
 exact-view CutVolume;@3,0,2;@-0.5,-2.5,3
 edit ExtendDynamic;#Line1;2
-exact SplitFace;@0,-2,3;0.5,-1.5,3 >> MergeCoplanarFace;@-0.8,-2.8,3;@1.8,-0.2,3
+exact SplitFace;@0,-2,3;IsoCurves;0.5,-1.5,3 >> MergeCoplanarFace;@-0.8,-2.8,3;@1.8,-0.2,3
 edit Line;-9,-9,0;-5,-6,0 >> +Line1 Line2 Line3;MeshFromLines
 exact +Box1;RoundHole;Through=Yes;Radius=0.4;0,-2,3; >> +*;MirrorHole;0,-2,3;;0.5,0,3;0.5,1,3
 view PerspectiveAngle 20
@@ -620,7 +620,8 @@ exact +Box1;RoundHole;Through=Yes;Radius=0.4;0,-2,3; >> +*;ArrayHolePolar;0,-2,3
 view SetActiveViewport Top
 view NextViewport
 view SetMaximizedViewport Right
-exact SplitFace;@0,-2,3;0.5,-1.5,3
+exact SplitFace;@0,-2,3;IsoCurves;0.5,-1.5,3
+exact SplitFace;@0,-2,3;-5,-1.5,3;5,-1.5,3;
 view 4View >> SwapView;Top
 view OneView;
 edit +MeshBox1;ExtractMeshEdges

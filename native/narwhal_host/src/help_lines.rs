@@ -205,7 +205,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("SelRational", "Select the curves and surfaces whose control-point weights are not all equal."),
     ("SelSingleSpan", "Select the curves made of a single span (no interior knots)."),
     ("SelDegree", "Select the curves and surfaces of a typed degree."),
-    ("SplitFace", "Split one face of a polysurface along its own isocurves through a picked point, exactly."),
+    ("SplitFace", "Split one face of a polysurface by a polyline drawn across it (planar faces), or with IsoCurves along its own isocurves through a picked point, exactly."),
     ("CutVolume", "Report the exact volume shared by a closed object and a box."),
     ("FilletEdge", "Round the picked edges of a solid with an exact rolling-ball fillet. FromTwoPoints sets the radius to the distance between two picked points."),
     ("FilletSrfCrv", "Fillet between a surface and a curve with a ball of constant radius that touches the surface and rests on the curve; the surface is trimmed (Trim)."),

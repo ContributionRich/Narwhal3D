@@ -384,6 +384,16 @@ mod sys {
             output: *mut u8,
             capacity: usize,
         ) -> i64;
+        pub fn narwhal_geometry_core_face_split_polyline_v1(
+            input: *const u8,
+            length: usize,
+            face: u32,
+            points: *const f64,
+            count: usize,
+            format: u32,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
         pub fn narwhal_geometry_core_shape_common_v1(
             a: *const u8,
             a_length: usize,
@@ -1723,6 +1733,39 @@ pub fn face_split(
 }
 #[cfg(not(has_geometry_core))]
 pub fn face_split(_: &[u8], _: u32, _: [f64; 3], _: u32, _: u32) -> Result<Vec<u8>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// SplitFace: face `face` of a master split in place by the drawn polyline `points`
+/// (geometry_core `face_split_polyline_v1`, see `Document::face_split_polyline`).
+#[cfg(has_geometry_core)]
+pub fn face_split_polyline(
+    bytes: &[u8],
+    face: u32,
+    points: &[[f64; 3]],
+    format: u32,
+) -> Result<Vec<u8>> {
+    count_measure();
+    let flat: Vec<f64> = points.iter().flatten().copied().collect();
+    refusable_two_pass(
+        |out, capacity| unsafe {
+            sys::narwhal_geometry_core_face_split_polyline_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                face,
+                flat.as_ptr(),
+                points.len(),
+                format,
+                out,
+                capacity,
+            )
+        },
+        "the polyline does not divide that face (draw it across the face; it must lie on a \
+         planar face -- splitting a curved face by a polyline is not implemented yet)",
+    )
+}
+#[cfg(not(has_geometry_core))]
+pub fn face_split_polyline(_: &[u8], _: u32, _: &[[f64; 3]], _: u32) -> Result<Vec<u8>> {
     Err(Error::new(NOT_BUILT))
 }
 

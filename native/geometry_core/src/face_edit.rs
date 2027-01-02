@@ -474,6 +474,17 @@ extern "C" {
         capacity: usize,
         required: *mut usize,
     ) -> i32;
+    fn narwhal_occt_adapter_face_split_polyline(
+        input: *const u8,
+        length: usize,
+        face: u32,
+        points: *const f64,
+        count: usize,
+        format: u32,
+        output: *mut u8,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
     fn narwhal_occt_adapter_shape_common(
         a: *const u8,
         a_length: usize,
@@ -499,6 +510,66 @@ fn two_pass(status: i32, required: usize, capacity: usize) -> i64 {
     } else {
         adapter_error(status)
     }
+}
+
+/// Most vertices a SplitFace polyline may carry.
+pub const FACE_SPLIT_POLYLINE_MAX_POINTS: usize = 4096;
+
+/// SplitFace by a drawn polyline (reference help: the default), `cpp/face_edit.inc`: face
+/// `face` of the master `input` split in place along the polyline `points[0..3 * count]`
+/// (2..=4096 vertices), written as BinTools at `format` (1..=4). Each segment is exact: the
+/// face must be planar and every vertex on its plane. `ERROR_POLICY_REFUSED`: a curved face,
+/// a vertex off the face's plane, a polyline that does not divide the face, or a result that
+/// would be invalid or less closed. Two-pass buffer contract as `face_edit_v1`.
+/// # Safety
+/// `input` readable for `length` bytes, `points` for `3 * count` f64; `output` writable
+/// for `capacity` bytes; the spans must not overlap.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_geometry_core_face_split_polyline_v1(
+    input: *const u8,
+    length: usize,
+    face: u32,
+    points: *const f64,
+    count: usize,
+    format: u32,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !(2..=FACE_SPLIT_POLYLINE_MAX_POINTS).contains(&count)
+        || !span_metadata_is_valid(input, length)
+        || !span_metadata_is_valid(points, 3 * count)
+        || (capacity != 0 && !span_metadata_is_valid(output, capacity))
+        || spans_overlap(input, length, output, capacity)
+        || !(1..=4).contains(&format)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    let p: Vec<f64> = unsafe { std::slice::from_raw_parts(points, 3 * count) }.to_vec();
+    if p.iter().any(|v| !v.is_finite()) {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut required = 0;
+        let status = unsafe {
+            narwhal_occt_adapter_face_split_polyline(
+                input,
+                length,
+                face,
+                p.as_ptr(),
+                count,
+                format,
+                output,
+                capacity,
+                &mut required,
+            )
+        };
+        two_pass(status, required, capacity)
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
 }
 
 /// SplitFace (OURS, `cpp/face_edit.inc`): face `face` (0-based `TopExp::MapShapes(TopAbs_FACE)`
@@ -962,6 +1033,70 @@ mod tests {
         assert_eq!(
             split(&drilled, top, [0.5, 0.5, 3.0], 0),
             Err(ERROR_POLICY_REFUSED)
+        );
+    }
+
+    fn split_polyline(b: &[u8], face: u32, points: &[[f64; 3]]) -> Result<Vec<u8>, i64> {
+        let flat: Vec<f64> = points.iter().flatten().copied().collect();
+        let call = |out: *mut u8, cap: usize| unsafe {
+            narwhal_geometry_core_face_split_polyline_v1(
+                b.as_ptr(),
+                b.len(),
+                face,
+                flat.as_ptr(),
+                points.len(),
+                3,
+                out,
+                cap,
+            )
+        };
+        let n = call(ptr::null_mut(), 0);
+        if n < 0 {
+            return Err(n);
+        }
+        let mut out = vec![0u8; n as usize];
+        assert_eq!(call(out.as_mut_ptr(), out.len()), n);
+        Ok(out)
+    }
+
+    #[test]
+    fn split_face_by_a_drawn_polyline_keeps_planar_pieces_and_stays_airtight() {
+        let drilled = fixture(2);
+        let s0 = summary(&drilled);
+        let top = face_where(&drilled, |s| is_top(s, 4.0));
+        // One straight segment across the top: two planar pieces.
+        let s =
+            summary(&split_polyline(&drilled, top, &[[-1.0, 0.5, 4.0], [5.0, 0.5, 4.0]]).unwrap());
+        assert_eq!(
+            (s[FACES], s[PLANE], s[CYLINDER], s[AIRTIGHT]),
+            (s0[FACES] + 1.0, s0[PLANE] + 1.0, 1.0, 1.0)
+        );
+        assert!((s[VOLUME] - s0[VOLUME]).abs() < 1e-9);
+        // A bent polyline cutting a corner off: two pieces, not an isocurve.
+        let corner = [[-1.0, 0.5, 4.0], [0.5, 0.5, 4.0], [0.5, -1.0, 4.0]];
+        let s = summary(&split_polyline(&drilled, top, &corner).unwrap());
+        assert_eq!(
+            (s[FACES], s[PLANE], s[AIRTIGHT]),
+            (s0[FACES] + 1.0, s0[PLANE] + 1.0, 1.0)
+        );
+        // A vertex off the face's plane, a polyline that divides nothing, a curved face.
+        assert_eq!(
+            split_polyline(&drilled, top, &[[-1.0, 0.5, 4.0], [5.0, 0.5, 3.0]]),
+            Err(ERROR_POLICY_REFUSED)
+        );
+        assert_eq!(
+            split_polyline(&drilled, top, &[[0.2, 0.2, 4.0], [0.4, 0.4, 4.0]]),
+            Err(ERROR_POLICY_REFUSED)
+        );
+        let cyl = fixture(10);
+        let side = face_where(&cyl, |s| s[CYLINDER] == 1.0);
+        assert_eq!(
+            split_polyline(&cyl, side, &[[1.0, 0.0, 0.5], [1.0, 0.0, 2.5]]),
+            Err(ERROR_POLICY_REFUSED)
+        );
+        assert_eq!(
+            split_polyline(&drilled, top, &[[0.0, 0.5, 4.0]]),
+            Err(ERROR_INVALID_ARGUMENT)
         );
     }
 
