@@ -2056,10 +2056,10 @@ mod tests {
         let mut r = Runner::new();
         r.start("MeshSphere").expect("catalogued");
         assert_eq!(r.active_name(), Some("MeshSphere"));
+        r.feed(Input::Text("VerticalFaces=4"));
+        r.feed(Input::Text("AroundFaces=8"));
         r.feed(Input::Text("1,2,3"));
-        r.feed(Input::Text("2.5"));
-        r.feed(Input::Text("4"));
-        let s = r.feed(Input::Text("8"));
+        let s = r.feed(Input::Text("2.5"));
         match s.effect {
             Some(Effect::MeshSphere(req)) => {
                 assert_eq!(req.center, [1.0, 2.0, 3.0]);
@@ -2073,14 +2073,12 @@ mod tests {
         let mut r = Runner::new();
         r.start("MeshSphere").unwrap();
         r.feed(Input::Text("0,0,0"));
-        r.feed(Input::Text("0"));
-        r.feed(Input::Text("4"));
-        let s = r.feed(Input::Text("8"));
+        let s = r.feed(Input::Text("0"));
         assert_eq!(s.effect, None);
         assert!(
             s.messages
                 .iter()
-                .any(|m| m.contains("radius must be positive")),
+                .any(|m| m.contains("adius must be positive")),
             "messages: {:?}",
             s.messages
         );

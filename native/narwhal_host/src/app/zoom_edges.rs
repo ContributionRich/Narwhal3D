@@ -174,7 +174,10 @@ mod tests {
             "{}",
             last(&a)
         );
-        typed(&mut a, "MeshBox\n0,0,0\n2,3,0\n4\n1\n1\n1\n");
+        typed(
+            &mut a,
+            "MeshBox\nXCount=1\nYCount=1\nZCount=1\n0,0,0\n2,3,0\n4\n",
+        );
         a.scene.selected = vec![1];
         typed(&mut a, "ZoomNonManifold\n");
         assert!(

@@ -12293,7 +12293,10 @@ pub(crate) mod tests {
     #[test]
     fn mesh_box_typed_flow_creates_a_quad_mesh() {
         let mut a = app();
-        typed(&mut a, "MeshBox\n0,0,0\n2,3,0\n4\n2\n3\n4\n");
+        typed(
+            &mut a,
+            "MeshBox\nXCount=2\nYCount=3\nZCount=4\n0,0,0\n2,3,0\n4\n",
+        );
         assert_eq!(a.scene.doc.objects.len(), 1, "{}", last(&a));
         assert_eq!(last(&a), "Created MeshBox1");
         let mesh = narwhal_pure_core::mesh_box::mesh_box(
@@ -12322,9 +12325,12 @@ pub(crate) mod tests {
         }
         typed(&mut a, "Undo\n");
         assert!(a.scene.doc.objects.is_empty(), "one Undo removes it");
-        typed(&mut a, "MeshBox\n0,0,0\n2,3,0\n4\n0\n3\n4\n");
+        typed(
+            &mut a,
+            "MeshBox\nXCount=0\nYCount=3\nZCount=4\n0,0,0\n2,3,0\n4\n",
+        );
         assert!(a.scene.doc.objects.is_empty(), "count 0 creates nothing");
-        assert!(last(&a).contains("X count"), "{}", last(&a));
+        assert!(last(&a).contains("XCount"), "{}", last(&a));
     }
 
     /// MeshSphere (#1223): typed centre/radius/counts create one closed mesh
@@ -12333,7 +12339,10 @@ pub(crate) mod tests {
     #[test]
     fn mesh_sphere_typed_flow_creates_a_closed_mesh() {
         let mut a = app();
-        typed(&mut a, "MeshSphere\n1,2,3\n2.5\n4\n8\n");
+        typed(
+            &mut a,
+            "MeshSphere\nVerticalFaces=4\nAroundFaces=8\n1,2,3\n2.5\n",
+        );
         assert_eq!(a.scene.doc.objects.len(), 1, "{}", last(&a));
         assert_eq!(last(&a), "Created MeshSphere1");
         match &a.scene.doc.objects[0].geometry {
@@ -12351,9 +12360,12 @@ pub(crate) mod tests {
             }
             other => panic!("expected a mesh object, got {other:?}"),
         }
-        typed(&mut a, "MeshSphere\n0,0,0\n0\n4\n8\n");
+        typed(
+            &mut a,
+            "MeshSphere\nVerticalFaces=4\nAroundFaces=8\n0,0,0\n0\n",
+        );
         assert_eq!(a.scene.doc.objects.len(), 1, "radius 0 creates nothing");
-        assert!(last(&a).contains("radius must be positive"), "{}", last(&a));
+        assert!(last(&a).contains("adius must be positive"), "{}", last(&a));
     }
 
     /// MeshEllipsoid (#1486): typed centre and axes create ONE closed mesh whose every

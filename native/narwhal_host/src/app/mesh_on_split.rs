@@ -678,7 +678,10 @@ mod tests {
     #[test]
     fn polyline_on_mesh_box_bends_and_refuses_surfaces() {
         let mut a = app();
-        typed(&mut a, "MeshBox\n0,0,0\n2,3,0\n1\n1\n1\n1\n");
+        typed(
+            &mut a,
+            "MeshBox\nXCount=1\nYCount=1\nZCount=1\n0,0,0\n2,3,0\n1\n",
+        );
         let (v, t) = meshes(&a)[0].clone();
         a.scene.selected = vec![0];
         typed(&mut a, "PolylineOnMesh\n0.5,1,1\n2,2,0.4\n\n");
@@ -750,8 +753,14 @@ mod tests {
     fn mesh_split_plane_by_box() {
         let mut a = app();
         typed(&mut a, "MeshPlane\nXCount=3\nYCount=3\n0,0,0\n3,3,0\n");
-        typed(&mut a, "MeshBox\n1.3,-1,-1\n1.5,4,-1\n2\n1\n1\n1\n");
-        typed(&mut a, "MeshBox\n10,10,10\n11,11,10\n1\n1\n1\n1\n");
+        typed(
+            &mut a,
+            "MeshBox\nXCount=1\nYCount=1\nZCount=1\n1.3,-1,-1\n1.5,4,-1\n2\n",
+        );
+        typed(
+            &mut a,
+            "MeshBox\nXCount=1\nYCount=1\nZCount=1\n10,10,10\n11,11,10\n1\n",
+        );
         typed(&mut a, "Point\n1,1,0\n");
         let m = meshes(&a);
         assert_eq!(m.len(), 3, "{}", said(&a));
@@ -939,7 +948,10 @@ mod tests {
     #[test]
     fn mesh_split_by_a_line_follows_the_active_cplane() {
         let mut a = app();
-        typed(&mut a, "MeshBox\n0,0,0\n4,5,0\n3\n1\n1\n1\n");
+        typed(
+            &mut a,
+            "MeshBox\nXCount=1\nYCount=1\nZCount=1\n0,0,0\n4,5,0\n3\n",
+        );
         typed(&mut a, "Line\n-1,-9,1\n5,-9,1\n");
         view(&mut a, "Front");
         a.scene.camera_mut().parallel = false;

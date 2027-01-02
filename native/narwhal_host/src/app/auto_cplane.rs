@@ -617,7 +617,10 @@ mod tests {
         let mut a = app();
         typed(&mut a, "Line\n0,0,0\n3,4,0\n");
         typed(&mut a, "Curve\nw0,0,0\nw1,0,0\nw1,1,0\nw1,1,1\n\n");
-        typed(&mut a, "MeshBox\n0,0,0\n2,2,0\n2\n1\n1\n1\n");
+        typed(
+            &mut a,
+            "MeshBox\nXCount=1\nYCount=1\nZCount=1\n0,0,0\n2,2,0\n2\n",
+        );
         let own = shown(&a);
         for (k, why) in [
             (0, "a straight line has no plane of its own"),

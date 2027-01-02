@@ -231,7 +231,10 @@ mod tests {
     #[test]
     fn a_mesh_box_from_the_top_is_one_exact_rectangle() {
         let mut a = app();
-        typed(&mut a, "MeshBox\n1,2,5\n4,8,5\n4\n3\n2\n2\n");
+        typed(
+            &mut a,
+            "MeshBox\nXCount=3\nYCount=2\nZCount=2\n1,2,5\n4,8,5\n4\n",
+        );
         view(&mut a, "Top");
         select_all(&mut a);
         let n = undos(&a);
@@ -274,9 +277,18 @@ mod tests {
     #[test]
     fn overlapping_boxes_are_one_outline_and_one_undo() {
         let mut a = app();
-        typed(&mut a, "MeshBox\n0,0,0\n4,4,0\n1\n2\n2\n2\n");
-        typed(&mut a, "MeshBox\n3,1,7\n6,9,7\n2\n1\n1\n1\n");
-        typed(&mut a, "MeshBox\n20,0,0\n21,1,0\n2\n1\n1\n1\n");
+        typed(
+            &mut a,
+            "MeshBox\nXCount=2\nYCount=2\nZCount=2\n0,0,0\n4,4,0\n1\n",
+        );
+        typed(
+            &mut a,
+            "MeshBox\nXCount=1\nYCount=1\nZCount=1\n3,1,7\n6,9,7\n2\n",
+        );
+        typed(
+            &mut a,
+            "MeshBox\nXCount=1\nYCount=1\nZCount=1\n20,0,0\n21,1,0\n2\n",
+        );
         view(&mut a, "Top");
         select_all(&mut a);
         let n = undos(&a);
@@ -357,7 +369,10 @@ mod tests {
     #[test]
     fn a_turned_view_is_put_onto_its_own_plane_along_the_view() {
         let mut a = app();
-        typed(&mut a, "MeshBox\n1,2,5\n4,8,5\n4\n1\n1\n1\n");
+        typed(
+            &mut a,
+            "MeshBox\nXCount=1\nYCount=1\nZCount=1\n1,2,5\n4,8,5\n4\n",
+        );
         view(&mut a, "Front");
         let plane = a.scene.camera().cplane;
         select_all(&mut a);
@@ -405,7 +420,10 @@ mod tests {
         typed(&mut a, "MeshOutline\n");
         assert!(said(&a).contains("is not a mesh, surface or polysurface; left out"));
         assert!(said(&a).ends_with("MeshOutline: nothing added"));
-        typed(&mut a, "MeshBox\n1,2,5\n4,8,5\n4\n1\n1\n1\n");
+        typed(
+            &mut a,
+            "MeshBox\nXCount=1\nYCount=1\nZCount=1\n1,2,5\n4,8,5\n4\n",
+        );
         select_all(&mut a);
         a.scene.camera_mut().parallel = false;
         let before = a.scene.doc.objects.len();

@@ -33,6 +33,7 @@ pub fn owns(cmd: CommandId) -> bool {
     matches!(
         cmd,
         CommandId::Sphere
+            | CommandId::MeshSphere
             | CommandId::Cone
             | CommandId::Cylinder
             | CommandId::Torus
@@ -259,6 +260,7 @@ const SIZE_MODES: [&str; 4] = ["Radius", "Diameter", "Circumference", "Area"];
 fn name_of(cmd: CommandId) -> &'static str {
     match cmd {
         CommandId::Sphere => "Sphere",
+        CommandId::MeshSphere => "MeshSphere",
         CommandId::Cone => "Cone",
         CommandId::Cylinder => "Cylinder",
         CommandId::Torus => "Torus",
@@ -274,7 +276,7 @@ fn name_of(cmd: CommandId) -> &'static str {
 fn sized(cmd: CommandId) -> bool {
     matches!(
         cmd,
-        CommandId::Sphere | CommandId::Cone | CommandId::Cylinder
+        CommandId::Sphere | CommandId::MeshSphere | CommandId::Cone | CommandId::Cylinder
     )
 }
 
@@ -324,24 +326,29 @@ pub enum Supplied {
 
 fn mode_named(cmd: CommandId, name: &str) -> Option<Mode> {
     match (cmd, name) {
-        (CommandId::Sphere | CommandId::Cone | CommandId::Cylinder, "2Point") => {
-            Some(Mode::TwoPoint)
-        }
-        (CommandId::Sphere | CommandId::Cone | CommandId::Cylinder, "3Point") => {
-            Some(Mode::ThreePoint)
-        }
-        (CommandId::Sphere | CommandId::Cone | CommandId::Cylinder, "AroundCurve") => {
-            Some(Mode::AroundCurve)
-        }
-        (CommandId::Sphere | CommandId::Cone | CommandId::Cylinder, "FitPoints") => {
-            Some(Mode::FitPoints)
-        }
-        (CommandId::Sphere | CommandId::Cone | CommandId::Cylinder, "Tangent") => {
-            Some(Mode::Tangent)
-        }
+        (
+            CommandId::Sphere | CommandId::MeshSphere | CommandId::Cone | CommandId::Cylinder,
+            "2Point",
+        ) => Some(Mode::TwoPoint),
+        (
+            CommandId::Sphere | CommandId::MeshSphere | CommandId::Cone | CommandId::Cylinder,
+            "3Point",
+        ) => Some(Mode::ThreePoint),
+        (
+            CommandId::Sphere | CommandId::MeshSphere | CommandId::Cone | CommandId::Cylinder,
+            "AroundCurve",
+        ) => Some(Mode::AroundCurve),
+        (
+            CommandId::Sphere | CommandId::MeshSphere | CommandId::Cone | CommandId::Cylinder,
+            "FitPoints",
+        ) => Some(Mode::FitPoints),
+        (
+            CommandId::Sphere | CommandId::MeshSphere | CommandId::Cone | CommandId::Cylinder,
+            "Tangent",
+        ) => Some(Mode::Tangent),
         (CommandId::Cone | CommandId::Cylinder, "Vertical") => Some(Mode::Vertical),
-        (CommandId::Sphere, "4Point") => Some(Mode::FourPoint),
-        (CommandId::Sphere, "Orientation") => Some(Mode::Orientation),
+        (CommandId::Sphere | CommandId::MeshSphere, "4Point") => Some(Mode::FourPoint),
+        (CommandId::Sphere | CommandId::MeshSphere, "Orientation") => Some(Mode::Orientation),
         _ => None,
     }
 }
@@ -372,7 +379,7 @@ fn frame_error(rc: i32, degenerate: &str) -> String {
 /// Cone `{1: 1.0, 2: 10.0}`.
 pub fn first_sticky(cmd: CommandId) -> Option<[f64; 2]> {
     match cmd {
-        CommandId::Sphere => Some([1.0, 0.0]),
+        CommandId::Sphere | CommandId::MeshSphere => Some([1.0, 0.0]),
         CommandId::Cone => Some([1.0, 10.0]),
         CommandId::Cylinder => Some([1.0, 5.0]),
         _ => None,
@@ -400,10 +407,11 @@ pub fn descriptor(cmd: CommandId) -> Arc<Descriptor> {
 /// MEASURED `_refresh_size_options`: while the size means a diameter, the `Diameter` MODE
 /// option is offered as `Radius`.
 pub fn descriptor_for(cmd: CommandId, diameter: bool) -> Arc<Descriptor> {
-    static CELLS: [OnceLock<Arc<Descriptor>>; 18] = [const { OnceLock::new() }; 18];
+    static CELLS: [OnceLock<Arc<Descriptor>>; 20] = [const { OnceLock::new() }; 20];
     let slot = match cmd {
         CommandId::Cylinder => 8,
         CommandId::Sphere => 0,
+        CommandId::MeshSphere => 9,
         CommandId::Cone => 1,
         CommandId::Torus => 2,
         CommandId::Ellipsoid => 3,
@@ -411,10 +419,13 @@ pub fn descriptor_for(cmd: CommandId, diameter: bool) -> Arc<Descriptor> {
         CommandId::Pyramid => 5,
         CommandId::TruncatedPyramid => 6,
         _ => 7,
-    } + if diameter { 9 } else { 0 };
+    } + if diameter { 10 } else { 0 };
     CELLS[slot]
         .get_or_init(|| {
             let mut d = build_descriptor(cmd);
+            if cmd == CommandId::MeshSphere {
+                d.options.extend(crate::mesh_sphere::style_options());
+            }
             if diameter {
                 for o in &mut d.options {
                     if o.name == "Diameter" {
@@ -462,7 +473,7 @@ fn build_descriptor(cmd: CommandId) -> Descriptor {
         "FitPoints",
     ];
     let (steps, options) = match cmd {
-        CommandId::Sphere => (
+        CommandId::Sphere | CommandId::MeshSphere => (
             st(&[("Center of sphere:", p), ("Radius:", d)]),
             modes(&[
                 "Diameter",
@@ -899,7 +910,7 @@ impl PrimState {
             Mode::Tangent => Ok(self.tangent?),
             Mode::FitPoints => {
                 let pts = self.fit.as_ref()?;
-                if cmd == CommandId::Sphere {
+                if matches!(cmd, CommandId::Sphere | CommandId::MeshSphere) {
                     pm::solve_fit_sphere(pts).map_err(|rc| {
                         frame_error(
                             rc,
@@ -953,9 +964,14 @@ impl PrimState {
     /// NEW: VM option order follows the step, not the shared Sphere descriptor.
     pub(crate) fn shown_options(&self, cmd: CommandId, step: usize) -> Option<&'static [usize]> {
         match (cmd, self.mode, step) {
-            (CommandId::Sphere, Some(Mode::FourPoint), _) => Some(&[]),
+            (CommandId::Sphere | CommandId::MeshSphere, Some(Mode::FourPoint), _) => Some(&[]),
             (CommandId::Sphere, None, 0) => Some(&[5, 6, 8, 9, 7, 10]),
             (CommandId::Sphere, None, 1) if self.size == SizeMode::Radius => Some(&[0, 3, 1, 2]),
+            // Reference help: MeshSphere's Style and its counts follow the sphere modes.
+            (CommandId::MeshSphere, None, 0) => Some(&[5, 6, 8, 9, 7, 10, 11, 12, 13, 14]),
+            (CommandId::MeshSphere, None, 1) if self.size == SizeMode::Radius => {
+                Some(&[0, 3, 1, 2, 11, 12, 13, 14])
+            }
             // MEASURED (reference): "Base of cylinder ( DirectionConstraint=Vertical  Solid=Yes
             // 2Point  3Point  Tangent  FitPoints )". Vertical/AroundCurve stay typeable; the
             // size modes belong to the radius step.
@@ -1229,7 +1245,7 @@ impl PrimState {
         }
         if SIZE_MODES.contains(&mode) && sized(cmd) {
             // MEASURED `_PrimitiveModesMixin.on_mode` before `SizeStepMixin.on_mode`.
-            let kind = if cmd == CommandId::Sphere {
+            let kind = if matches!(cmd, CommandId::Sphere | CommandId::MeshSphere) {
                 "sphere"
             } else {
                 "cone"
@@ -1272,12 +1288,12 @@ impl PrimState {
             let p = StepKind::Point;
             let d = StepKind::DistanceOrPoint;
             let noun = match cmd {
-                CommandId::Sphere => "sphere",
+                CommandId::Sphere | CommandId::MeshSphere => "sphere",
                 CommandId::Cone => "cone",
                 _ => "cylinder",
             };
             let base = format!("Base of {noun}:");
-            let on_curve = if cmd == CommandId::Sphere {
+            let on_curve = if matches!(cmd, CommandId::Sphere | CommandId::MeshSphere) {
                 "Center of sphere on curve:".to_owned()
             } else {
                 format!("Base of {noun} on curve:")
@@ -1401,52 +1417,55 @@ impl PrimState {
                 Some(Err(e)) => return Err(format!("{name}: {e}")),
                 None => return Err(format!("{name}: missing a point")),
             };
-            return Ok(if cmd == CommandId::Sphere {
-                // MEASURED `SphereCmd.execute`: Orientation, AroundCurve and 3Point keep the
-                // solved frame; 2Point and FitPoints are placed by their centre alone.
-                let (fx, fy, fz) = if matches!(self.mode, Some(Mode::TwoPoint | Mode::FitPoints)) {
-                    ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0])
+            return Ok(
+                if matches!(cmd, CommandId::Sphere | CommandId::MeshSphere) {
+                    // MEASURED `SphereCmd.execute`: Orientation, AroundCurve and 3Point keep the
+                    // solved frame; 2Point and FitPoints are placed by their centre alone.
+                    let (fx, fy, fz) =
+                        if matches!(self.mode, Some(Mode::TwoPoint | Mode::FitPoints)) {
+                            ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0])
+                        } else {
+                            (f.xaxis, f.yaxis, f.zaxis)
+                        };
+                    req(
+                        f.center,
+                        fx,
+                        fy,
+                        fz,
+                        Shape::Sphere {
+                            radius: f.radius,
+                            surface: self.mode == Some(Mode::FourPoint),
+                        },
+                    )
                 } else {
-                    (f.xaxis, f.yaxis, f.zaxis)
-                };
-                req(
-                    f.center,
-                    fx,
-                    fy,
-                    fz,
-                    Shape::Sphere {
-                        radius: f.radius,
-                        surface: self.mode == Some(Mode::FourPoint),
-                    },
-                )
-            } else {
-                let hi = self.height_step(cmd).unwrap_or(2);
-                let h = match a.get(hi) {
-                    Some(Arg::Number(v)) => *v,
-                    Some(Arg::Point(p)) => text::dist(f.center, *p),
-                    _ => return Err(format!("{name}: missing the height")),
-                };
-                if h <= 0.0 {
-                    return Err("Radius and height must be positive".into());
-                }
-                let f = aimed(f, a.get(hi), free_direction(protocol));
-                if cmd == CommandId::Cylinder {
-                    let (base, height) = span(f.center, f.zaxis, h);
-                    let shape = Shape::Cylinder {
-                        radius: f.radius,
-                        height,
-                        solid,
+                    let hi = self.height_step(cmd).unwrap_or(2);
+                    let h = match a.get(hi) {
+                        Some(Arg::Number(v)) => *v,
+                        Some(Arg::Point(p)) => text::dist(f.center, *p),
+                        _ => return Err(format!("{name}: missing the height")),
                     };
-                    req(base, f.xaxis, f.yaxis, f.zaxis, shape)
-                } else {
-                    let shape = Shape::Cone {
-                        radius: f.radius,
-                        height: h,
-                        solid,
-                    };
-                    req(f.center, f.xaxis, f.yaxis, f.zaxis, shape)
-                }
-            });
+                    if h <= 0.0 {
+                        return Err("Radius and height must be positive".into());
+                    }
+                    let f = aimed(f, a.get(hi), free_direction(protocol));
+                    if cmd == CommandId::Cylinder {
+                        let (base, height) = span(f.center, f.zaxis, h);
+                        let shape = Shape::Cylinder {
+                            radius: f.radius,
+                            height,
+                            solid,
+                        };
+                        req(base, f.xaxis, f.yaxis, f.zaxis, shape)
+                    } else {
+                        let shape = Shape::Cone {
+                            radius: f.radius,
+                            height: h,
+                            solid,
+                        };
+                        req(f.center, f.xaxis, f.yaxis, f.zaxis, shape)
+                    }
+                },
+            );
         }
         // DirectionConstraint=None: the base turns to face the picked end.
         let (x, y, z) = if has_height(cmd) && free_direction(protocol) {
@@ -1463,7 +1482,7 @@ impl PrimState {
             (x, y, z)
         };
         let r = match cmd {
-            CommandId::Sphere => {
+            CommandId::Sphere | CommandId::MeshSphere => {
                 let r = size(1)?;
                 if !pos(r) {
                     return Err("Radius must be positive".into());
@@ -1850,7 +1869,7 @@ impl PrimState {
         let cat = |parts: &[&[f64]]| parts.concat();
         let stage = a.len().min(3) as u32;
         let rows = match cmd {
-            CommandId::Sphere => {
+            CommandId::Sphere | CommandId::MeshSphere => {
                 let r = if a.len() >= 2 && is_num(1) {
                     num(1)?
                 } else {

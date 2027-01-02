@@ -472,7 +472,10 @@ mod tests {
     #[test]
     fn delete_a_mesh_face() {
         let mut a = app();
-        typed(&mut a, "MeshBox\n0,0,0\n2,3,0\n4\n1\n1\n1\n");
+        typed(
+            &mut a,
+            "MeshBox\nXCount=1\nYCount=1\nZCount=1\n0,0,0\n2,3,0\n4\n",
+        );
         let id = hd::Id(a.scene.doc.objects[0].id);
         assert_eq!(doc(&a).mesh_face_counts(id).unwrap(), (0, 6));
         let n = doc(&a).undo_count();

@@ -128,7 +128,10 @@ mod tests {
     fn polygon_count_of_a_mesh_box() {
         assert!(hd::opennurbs_available(), "this test must not skip");
         let mut a = app();
-        typed(&mut a, "MeshBox\n0,0,0\n2,3,0\n4\n2\n2\n2\n");
+        typed(
+            &mut a,
+            "MeshBox\nXCount=2\nYCount=2\nZCount=2\n0,0,0\n2,3,0\n4\n",
+        );
         assert_eq!(
             counted(&mut a, &[0]),
             "PolygonCount: 1 mesh, 24 faces: 24 quads, 0 triangles"
@@ -174,7 +177,10 @@ mod tests {
     fn polygon_count_calls_a_surface_a_display_mesh() {
         let mut a = app();
         typed(&mut a, "Plane\n0,0,0\n4,3,0\n");
-        typed(&mut a, "MeshBox\n10,0,0\n12,3,0\n4\n1\n1\n1\n");
+        typed(
+            &mut a,
+            "MeshBox\nXCount=1\nYCount=1\nZCount=1\n10,0,0\n12,3,0\n4\n",
+        );
         typed(&mut a, "Line\n0,0,0\n4,0,0\n");
         typed(&mut a, "Line\n0,0,0\n0,4,0\n");
         assert!(matches!(
@@ -200,7 +206,10 @@ mod tests {
     #[test]
     fn polygon_count_asks_for_objects() {
         let mut a = app();
-        typed(&mut a, "MeshBox\n0,0,0\n2,3,0\n4\n1\n1\n1\n");
+        typed(
+            &mut a,
+            "MeshBox\nXCount=1\nYCount=1\nZCount=1\n0,0,0\n2,3,0\n4\n",
+        );
         a.scene.selected.clear();
         typed(&mut a, "PolygonCount\n");
         assert_eq!(a.prompt(), "Select objects to count polygons of:");

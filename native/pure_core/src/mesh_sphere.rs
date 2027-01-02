@@ -33,6 +33,8 @@ pub enum MeshSphereError {
     TooFewVerticalBands,
     TooFewAround,
     TooLarge,
+    /// Quads: subdivisions above 6; Triangles: above 5 (reference help ranges).
+    TooManySubdivisions,
 }
 
 impl MeshSphereError {
@@ -46,6 +48,9 @@ impl MeshSphereError {
             Self::TooFewVerticalBands => "vertical count must be at least 2",
             Self::TooFewAround => "around count must be at least 3",
             Self::TooLarge => "vertex count exceeds the mesh sphere limit",
+            Self::TooManySubdivisions => {
+                "subdivisions must be 0 to 6 for Quads and 0 to 5 for Triangles"
+            }
         };
         format!("MeshSphere: {detail}")
     }
@@ -241,5 +246,194 @@ pub fn mesh_sphere(
         ]));
     }
 
+    Ok(MeshSphere { vertices, faces })
+}
+
+/// The mesh sphere styles of the reference help.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SphereStyle {
+    /// Quad bands with a triangle fan at each pole ([`mesh_sphere`]).
+    Uv,
+    /// A cube's six faces, each quad split into four `subdivisions` times, on the sphere.
+    Quads,
+    /// An icosahedron's twenty triangles, each split into four `subdivisions` times.
+    Triangles,
+}
+
+impl SphereStyle {
+    /// The largest subdivision count the reference help allows for this style.
+    pub fn max_subdivisions(self) -> u32 {
+        match self {
+            Self::Uv => 0,
+            Self::Quads => 6,
+            Self::Triangles => 5,
+        }
+    }
+}
+
+fn check_common(
+    center: [f64; 3],
+    x: [f64; 3],
+    y: [f64; 3],
+    z: [f64; 3],
+    radius: f64,
+) -> Result<(), MeshSphereError> {
+    if !center
+        .iter()
+        .chain(x.iter())
+        .chain(y.iter())
+        .chain(z.iter())
+        .all(|v| v.is_finite())
+        || !radius.is_finite()
+    {
+        return Err(MeshSphereError::NonFiniteInput);
+    }
+    if radius == 0.0 {
+        return Err(MeshSphereError::ZeroRadius);
+    }
+    if radius < 0.0 {
+        return Err(MeshSphereError::NegativeRadius);
+    }
+    if !orthonormal_right_handed(x, y, z) {
+        return Err(MeshSphereError::InvalidFrame);
+    }
+    Ok(())
+}
+
+/// `local` (any non-zero direction in the frame) pushed onto the sphere, in world space.
+fn on_sphere(center: [f64; 3], frame: [[f64; 3]; 3], radius: f64, local: [f64; 3]) -> [f64; 3] {
+    let len = dot(local, local).sqrt();
+    let [u, v, w] = local.map(|c| radius * c / len);
+    let [x, y, z] = frame;
+    std::array::from_fn(|i| center[i] + x[i] * u + y[i] * v + z[i] * w)
+}
+
+/// Reference help `Quads`: a cube subdivided `subdivisions` times (6 * 4^s quads), every
+/// vertex on the sphere, shared between faces, faces wound outward.
+pub fn mesh_quad_sphere(
+    center: [f64; 3],
+    x: [f64; 3],
+    y: [f64; 3],
+    z: [f64; 3],
+    radius: f64,
+    subdivisions: u32,
+) -> Result<MeshSphere, MeshSphereError> {
+    check_common(center, x, y, z, radius)?;
+    if subdivisions > SphereStyle::Quads.max_subdivisions() {
+        return Err(MeshSphereError::TooManySubdivisions);
+    }
+    let n = 1i64 << subdivisions;
+    let mut index: std::collections::BTreeMap<[i64; 3], u32> = std::collections::BTreeMap::new();
+    let mut vertices = Vec::new();
+    let mut vertex = |key: [i64; 3]| -> u32 {
+        *index.entry(key).or_insert_with(|| {
+            vertices.push(on_sphere(center, [x, y, z], radius, key.map(|c| c as f64)));
+            (vertices.len() - 1) as u32
+        })
+    };
+    let mut faces = Vec::with_capacity(6 * (n * n) as usize);
+    // Each face: its normal axis and sign, and (u, v) axes with u x v = the outward normal.
+    for (axis, sign) in [(0, 1), (0, -1), (1, 1), (1, -1), (2, 1), (2, -1)] {
+        let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
+        let (ua, va) = if sign > 0 { (a, b) } else { (b, a) };
+        let at = |i: i64, j: i64| {
+            let mut k = [0i64; 3];
+            k[axis] = sign * n;
+            k[ua] = -n + 2 * i;
+            k[va] = -n + 2 * j;
+            k
+        };
+        for i in 0..n {
+            for j in 0..n {
+                faces.push(MeshSphereFace::Quad([
+                    vertex(at(i, j)),
+                    vertex(at(i + 1, j)),
+                    vertex(at(i + 1, j + 1)),
+                    vertex(at(i, j + 1)),
+                ]));
+            }
+        }
+    }
+    Ok(MeshSphere { vertices, faces })
+}
+
+/// Reference help `Triangles`: an icosahedron subdivided `subdivisions` times (20 * 4^s
+/// triangles), every vertex on the sphere, shared, faces wound outward.
+pub fn mesh_icosphere(
+    center: [f64; 3],
+    x: [f64; 3],
+    y: [f64; 3],
+    z: [f64; 3],
+    radius: f64,
+    subdivisions: u32,
+) -> Result<MeshSphere, MeshSphereError> {
+    check_common(center, x, y, z, radius)?;
+    if subdivisions > SphereStyle::Triangles.max_subdivisions() {
+        return Err(MeshSphereError::TooManySubdivisions);
+    }
+    let phi = (1.0 + 5f64.sqrt()) / 2.0;
+    // Unit directions in the frame; the twelve icosahedron vertices.
+    let mut dirs: Vec<[f64; 3]> = Vec::new();
+    for (a, b) in [(1.0, phi), (-1.0, phi), (1.0, -phi), (-1.0, -phi)] {
+        dirs.push([0.0, a, b]);
+        dirs.push([a, b, 0.0]);
+        dirs.push([b, 0.0, a]);
+    }
+    let unit = |d: [f64; 3]| {
+        let l = dot(d, d).sqrt();
+        d.map(|c| c / l)
+    };
+    let mut dirs: Vec<[f64; 3]> = dirs.into_iter().map(unit).collect();
+    // The twenty faces: every triple of mutually adjacent vertices (edge length 2).
+    let edge2 = 4.0 / (1.0 + phi * phi);
+    let near = |a: [f64; 3], b: [f64; 3]| {
+        let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        (dot(d, d) - edge2).abs() < 1e-9
+    };
+    let mut tris: Vec<[u32; 3]> = Vec::new();
+    for i in 0..12 {
+        for j in i + 1..12 {
+            for k in j + 1..12 {
+                if near(dirs[i], dirs[j]) && near(dirs[j], dirs[k]) && near(dirs[i], dirs[k]) {
+                    tris.push([i as u32, j as u32, k as u32]);
+                }
+            }
+        }
+    }
+    let outward = |t: [u32; 3], dirs: &[[f64; 3]]| {
+        let [a, b, c] = t.map(|i| dirs[i as usize]);
+        let n = cross(
+            [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
+            [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
+        );
+        if dot(n, a) < 0.0 {
+            [t[0], t[2], t[1]]
+        } else {
+            t
+        }
+    };
+    tris = tris.into_iter().map(|t| outward(t, &dirs)).collect();
+    for _ in 0..subdivisions {
+        let mut mid: std::collections::BTreeMap<(u32, u32), u32> =
+            std::collections::BTreeMap::new();
+        let mut next = Vec::with_capacity(tris.len() * 4);
+        for [a, b, c] in tris {
+            let mut m = |p: u32, q: u32| -> u32 {
+                *mid.entry((p.min(q), p.max(q))).or_insert_with(|| {
+                    let (u, v) = (dirs[p as usize], dirs[q as usize]);
+                    dirs.push(unit([u[0] + v[0], u[1] + v[1], u[2] + v[2]]));
+                    (dirs.len() - 1) as u32
+                })
+            };
+            let (ab, bc, ca) = (m(a, b), m(b, c), m(c, a));
+            next.extend([[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]);
+        }
+        tris = next;
+    }
+    let vertices = dirs
+        .into_iter()
+        .map(|d| on_sphere(center, [x, y, z], radius, d))
+        .collect();
+    let faces = tris.into_iter().map(MeshSphereFace::Triangle).collect();
     Ok(MeshSphere { vertices, faces })
 }

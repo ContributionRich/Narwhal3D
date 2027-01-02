@@ -4,6 +4,9 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **MeshBox:** now has Box's ways of drawing the base: Diagonal, Cube, 3Point, EdgeMidpoint, Vertical and Center. The face counts are the XCount, YCount and ZCount options (default 10) and are kept for the next run, instead of three questions after every height. A number typed at the first prompt sets all three counts, and 0 picks the construction plane origin. Enter at the height uses the width, and a negative height builds the box below the base.
+- **MeshSphere:** now has Sphere's ways of placing the sphere: Diameter, Orientation, 2Point, 3Point, 4Point, Tangent, AroundCurve and FitPoints. A new Style option picks UV (VerticalFaces and AroundFaces), Quads (a cube split Subdivisions times, 0 to 6) or Triangles (an icosahedron split Subdivisions times, 0 to 5). Every vertex lies exactly on the sphere, and the style and counts are kept for the next run.
+
 - **InsertPoint and PatchSingleFace (native host):** InsertPoint adds a vertex to a mesh at a clicked or typed point on a face and splits the face around it; the shape, the area and the other vertices stay. PatchSingleFace closes a hole with three or four sides with one face; a larger hole is refused with a pointer to FillMeshHole.
 - **Clipping plane Section Style:** the Properties panel's new **Section Style** row fills the cut where a clipping plane slices a solid: By Layer (no fill yet), None, Viewport (the object's colour) or a solid colour. The fill is the exact section of the solid, drawn only in the views the plane clips, with its boundary curves; it cannot be picked. Hatch pattern fills are not implemented yet and say so. The section style is saved with the object in .3dm and .narwhal.
 - **RefitTrim:** a `Degree` below the surface's own degree is now refused by name, saying the surface's degree, instead of being silently raised.

@@ -1186,7 +1186,10 @@ mod tests {
     #[test]
     fn intersect_infinite_plane_refuses_a_mesh() {
         let mut a = app();
-        typed(&mut a, "MeshBox\n0,0,0\n2,3,0\n4\n2\n3\n4\n");
+        typed(
+            &mut a,
+            "MeshBox\nXCount=2\nYCount=3\nZCount=4\n0,0,0\n2,3,0\n4\n",
+        );
         typed(&mut a, "Line\n0,0,0\n4,0,0\n");
         a.scene.selected.clear();
         a.sync();

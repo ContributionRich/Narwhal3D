@@ -153,7 +153,10 @@ mod tests {
     fn add_ngons_groups_each_flat_side_into_one_ngon() {
         assert!(hd::opennurbs_available(), "this test must not skip");
         let mut a = app();
-        typed(&mut a, "MeshBox\n0,0,0\n2,3,0\n4\n2\n2\n2\n");
+        typed(
+            &mut a,
+            "MeshBox\nXCount=2\nYCount=2\nZCount=2\n0,0,0\n2,3,0\n4\n",
+        );
         assert_eq!((ngons(&a, 0), faces(&a, 0)), (0, (0, 24)));
         let drawn = a.scene.doc.objects[0].geometry.clone();
         let n = undos(&a);
@@ -185,7 +188,10 @@ mod tests {
     fn delete_ngons_removes_them_and_only_them() {
         assert!(hd::opennurbs_available(), "this test must not skip");
         let mut a = app();
-        typed(&mut a, "MeshBox\n0,0,0\n2,3,0\n4\n2\n2\n2\n");
+        typed(
+            &mut a,
+            "MeshBox\nXCount=2\nYCount=2\nZCount=2\n0,0,0\n2,3,0\n4\n",
+        );
         a.scene.selected = vec![0];
         typed(&mut a, "AddNgonsToMesh\n");
         assert_eq!(ngons(&a, 0), 6);

@@ -1376,7 +1376,7 @@ impl CommandId {
             Self::Arc => crate::arc::descriptor(),
             Self::Curvature => curvature::descriptor(false),
             Self::EvaluateUVPt => evaluate_uv_pt::descriptor(EvaluateUvPtOptions::default()),
-            Self::MeshSphere => crate::mesh_sphere::descriptor(),
+            Self::MeshSphere => crate::primitives::descriptor(self),
             Self::MeshBox => crate::mesh_box::descriptor(),
             Self::MeshEllipsoid => crate::mesh_quadrics::ellipsoid_descriptor(),
             Self::MeshTruncatedCone => crate::mesh_quadrics::truncated_cone_descriptor(),
@@ -3170,7 +3170,7 @@ impl Session {
             return Err(Error::Closed);
         }
         match &self.rectangle {
-            Some(rect) if self.command != Some(CommandId::Box) => Ok(rect.snapshot()),
+            Some(rect) if !self.box_family() => Ok(rect.snapshot()),
             _ => Err(Error::Unsupported),
         }
     }
@@ -3462,7 +3462,9 @@ impl Session {
                     scale.as_deref().or_else(|| self.first_prompt()),
                     Some(shown),
                 )
-            } else if let (Some(CommandId::Box), Some(rect)) = (self.command, &self.rectangle) {
+            } else if let (Some(CommandId::Box | CommandId::MeshBox), Some(rect)) =
+                (self.command, &self.rectangle)
+            {
                 // A Box mode is chosen before the first point.
                 let shown: &[usize] = if rect.is_started() {
                     &[]
@@ -4202,21 +4204,19 @@ impl Session {
                             }
                         }
                     }
-                    Some(CommandId::MeshBox) => {
-                        match crate::mesh_box::build_request(&self.protocol, &self.cplane) {
-                            Ok(req) => Payload::CreateMeshBox(req),
-                            Err(reason) => {
-                                self.state = State::Finished;
-                                let reply = self.reply(
-                                    request,
-                                    Transition::Cancelled,
-                                    Some(reason),
-                                    clear_selection,
-                                );
-                                return (self, reply);
-                            }
+                    Some(CommandId::MeshBox) => match self.mesh_box_request() {
+                        Ok(req) => Payload::CreateMeshBox(req),
+                        Err(reason) => {
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
                         }
-                    }
+                    },
                     Some(CommandId::MeshEllipsoid) => {
                         match crate::mesh_quadrics::build_ellipsoid_request(&self.protocol) {
                             Ok(req) => Payload::CreateMeshEllipsoid(req),
@@ -4251,7 +4251,11 @@ impl Session {
                         }
                     }
                     Some(CommandId::MeshSphere) => {
-                        match crate::mesh_sphere::build_request(&self.protocol, &self.cplane) {
+                        match self
+                            .prims
+                            .build(CommandId::MeshSphere, &self.protocol, &self.cplane)
+                            .and_then(|r| crate::mesh_sphere::from_primitive(&r, &self.protocol))
+                        {
                             Ok(req) => Payload::CreateMeshSphere(req),
                             Err(reason) => {
                                 self.state = State::Finished;
@@ -4494,10 +4498,7 @@ impl Session {
             return (self.protocol.step_index == 2 && !self.copies.is_empty())
                 .then_some("Point to copy to. Press Enter when done:");
         }
-        if self.command == Some(CommandId::Box)
-            && self.box_length.is_some()
-            && self.box_width.is_none()
-        {
+        if self.box_family() && self.box_length.is_some() && self.box_width.is_none() {
             return Some("Width. Press Enter to use length:");
         }
         if self.command == Some(CommandId::Arc) {
@@ -5474,7 +5475,9 @@ impl Session {
                     && self
                         .protocol
                         .match_mode_option(crate::protocol::strip(t))
-                        .is_some() =>
+                        .is_some_and(|hit| {
+                            hit.map_or(true, |n| !crate::mesh_box::COUNT_OPTIONS.contains(&n))
+                        }) =>
             {
                 RectangleState::for_family(rectangle::Family::Box)
             }
@@ -5661,12 +5664,22 @@ impl Session {
             _ => None,
         });
         let base = self.box_base.map(|b| b.pick).or(last).unwrap_or(c1);
+        // MeshBox measures a height point from the base plane, signed (reference help: the
+        // box may go below the base); Box keeps its distance from the last pick.
+        let mesh = self.command == Some(CommandId::MeshBox);
+        let from = |p: [f64; 3]| {
+            if mesh {
+                dot(sub(p, c1), plane.z)
+            } else {
+                text::dist(base, p)
+            }
+        };
         let height = match input {
-            Input::Point(p) => text::dist(base, p),
+            Input::Point(p) => from(p),
             _ => match text::parse_number(typed, ctx.model_unit) {
                 Ok(v) => v,
                 Err(_) => match text::parse_point(typed, &ctx.cplane, Some(base), ctx.model_unit) {
-                    Ok(p) => text::dist(base, p),
+                    Ok(p) => from(p),
                     Err(e) => return stay(Some(e)),
                 },
             },
@@ -5678,6 +5691,83 @@ impl Session {
             next: Next::Execute,
             clear_selection: false,
         }
+    }
+
+    /// Box and MeshBox share the base modes, the corners and the height step.
+    fn box_family(&self) -> bool {
+        matches!(self.command, Some(CommandId::Box | CommandId::MeshBox))
+    }
+
+    /// Reference help (MeshBox): at the first prompt a number other than 0 sets all three
+    /// counts; 0 is a point at the CPlane origin.
+    fn mesh_box_first_number(&mut self, input: Input, ctx: &Context) -> Option<Step> {
+        let (Input::Text(t) | Input::TextWithCursor(t, _)) = input else {
+            return None;
+        };
+        if self.protocol.step_index != 0
+            || self.rectangle.is_some()
+            || self.protocol.has_pending_option()
+        {
+            return None;
+        }
+        let n = text::parse_number(crate::protocol::strip(t), ctx.model_unit).ok()?;
+        let mut step = Step {
+            message: None,
+            next: Next::Continue,
+            clear_selection: false,
+        };
+        if n == 0.0 {
+            self.protocol.args.push(Arg::Point(ctx.cplane.origin));
+            self.protocol.step_index = 1;
+            return Some(step);
+        }
+        match crate::mesh_box::count_value(n, "the count") {
+            Ok(_) => {
+                for name in crate::mesh_box::COUNT_OPTIONS {
+                    self.protocol.set_option_value(name, Value::Number(n));
+                }
+            }
+            Err(e) => step.message = Some(e),
+        }
+        Some(step)
+    }
+
+    /// A MeshBox count option (or its pending value) typed at a corner or height step.
+    fn mesh_box_option_input(&self, input: Input, ctx: &Context) -> bool {
+        if self.command != Some(CommandId::MeshBox) {
+            return false;
+        }
+        if self.protocol.has_pending_option() {
+            return true;
+        }
+        match input {
+            Input::Text(t) | Input::TextWithCursor(t, _) => self
+                .protocol
+                .peek_option(t, ctx)
+                .is_some_and(|n| crate::mesh_box::COUNT_OPTIONS.contains(&n)),
+            _ => false,
+        }
+    }
+
+    /// MeshBox: Box's corners and height, the counts from the options. Reference help: a
+    /// negative height builds the box below the base.
+    fn mesh_box_request(&self) -> Result<crate::mesh_box::MeshBoxRequest, String> {
+        let (Some(Arg::Point(c1)), Some(Arg::Number(height))) =
+            (self.protocol.args.first(), self.protocol.args.get(2))
+        else {
+            return Err("MeshBox: the corners and height were not given".into());
+        };
+        let plane = self.box_base.map_or(self.cplane, |b| b.frame);
+        let c2 = self.box_corner2(*c1, &plane);
+        let mut counts = [0u32; 3];
+        for (slot, name) in counts.iter_mut().zip(crate::mesh_box::COUNT_OPTIONS) {
+            let v = match self.protocol.option_value(name) {
+                Some(Value::Number(v)) => *v,
+                _ => return Err(format!("MeshBox: {name} was not given")),
+            };
+            *slot = crate::mesh_box::count_value(v, name)?;
+        }
+        crate::mesh_box::from_corners(*c1, c2, *height, &plane, counts)
     }
 
     /// MEASURED `BoxCmd.execute`: positive height, then zero-area refusal; OURS: non-finite
@@ -5955,6 +6045,11 @@ impl Session {
             // MEASURED (live): NumSides persists after a committed polygon, not after Esc.
             // Mode memory is unconfirmed, so it is not remembered.
             Some(CommandId::Polygon) => &["NumSides"],
+            // Reference help: XCount/YCount/ZCount are options; OURS: they carry to the next
+            // run once a box is made, as the other mesh counts do.
+            Some(CommandId::MeshBox) => &crate::mesh_box::COUNT_OPTIONS,
+            // Reference help: Style and its counts; OURS: they carry to the next run.
+            Some(CommandId::MeshSphere) => &crate::mesh_sphere::STYLE_OPTIONS,
             // MEASURED (live): Rotate keeps Copy=Yes after a committed rotation; Scale
             // does not (per command).
             Some(CommandId::Rotate) => &["Copy"],
@@ -7107,7 +7202,7 @@ impl Session {
                 return Err(Error::Malformed)
             }
             Input::CurvePoint(p, t)
-                if ((self.rectangle.is_none() || self.command == Some(CommandId::Box))
+                if ((self.rectangle.is_none() || self.box_family())
                     && !matches!(
                         self.command,
                         Some(
@@ -7343,7 +7438,12 @@ impl Session {
             let step = next.feed_bevel(input, ctx)?;
             return Ok(next.after(request, step));
         }
-        if self.command == Some(CommandId::Box) {
+        if self.command == Some(CommandId::MeshBox) {
+            if let Some(step) = next.mesh_box_first_number(input, ctx) {
+                return Ok(next.after(request, step));
+            }
+        }
+        if self.box_family() {
             if let Some(step) = next.box_mode_step(input, ctx) {
                 return Ok(next.after(request, step));
             }
@@ -7709,9 +7809,10 @@ impl Session {
                 return Ok(next.after(request, step));
             }
         }
-        if self.command == Some(CommandId::Box)
+        if self.box_family()
             && self.protocol.step_index >= 1
             && input != Input::Cancel
+            && !self.mesh_box_option_input(input, ctx)
         {
             let step = next.box_step(input, ctx);
             return Ok(next.after(request, step));
@@ -8333,7 +8434,7 @@ impl Session {
                     _ => Vec::new(),
                 }
             }
-            (_, Some(CommandId::Box)) => match self.preview_cursor {
+            (_, Some(CommandId::Box | CommandId::MeshBox)) => match self.preview_cursor {
                 Some(cursor) => polyline_curves(self.box_preview(cursor)),
                 None => Vec::new(),
             },
@@ -8413,7 +8514,13 @@ impl Session {
         let mut next = self.clone();
         match self.command {
             Some(CommandId::Extend) => next.extend.set_preview_cursor(cursor)?,
-            Some(CommandId::Rectangle | CommandId::Plane | CommandId::Box | CommandId::Fillet) => {
+            Some(
+                CommandId::Rectangle
+                | CommandId::Plane
+                | CommandId::Box
+                | CommandId::MeshBox
+                | CommandId::Fillet,
+            ) => {
                 if cursor.iter().any(|v| !v.is_finite()) {
                     return Err(Error::Malformed);
                 }
@@ -8997,12 +9104,15 @@ impl Session {
         match self.command? {
             // BoxCmd: the HEIGHT prompt, through the last picked corner.
             // Its modes (#221) measure from their own last pick, along the base's normal.
-            CommandId::Box if self.protocol.step_index >= 2 => match self.box_base {
-                Some(base) => Some((base.pick, base.frame.z)),
-                None => Some((*points.last()?, z)),
-            },
-            CommandId::Box => self.rectangle.as_ref()?.upright_axis(&self.cplane),
-            CommandId::MeshBox if self.protocol.step_index == 2 => Some((*points.last()?, z)),
+            CommandId::Box | CommandId::MeshBox if self.protocol.step_index >= 2 => {
+                match self.box_base {
+                    Some(base) => Some((base.pick, base.frame.z)),
+                    None => Some((*points.last()?, z)),
+                }
+            }
+            CommandId::Box | CommandId::MeshBox => {
+                self.rectangle.as_ref()?.upright_axis(&self.cplane)
+            }
             // CylinderCmd "End of cylinder" / ConeCmd height: through the base point.
             CommandId::Cylinder | CommandId::Cone
                 if self
@@ -9087,7 +9197,9 @@ impl Session {
             (Some(CommandId::Rectangle | CommandId::Plane), Some(rect)) => {
                 return Some(rect.preview_polylines(cursor, &self.cplane));
             }
-            (Some(CommandId::Box), _) if cursor.iter().all(|v| v.is_finite()) => {
+            (Some(CommandId::Box | CommandId::MeshBox), _)
+                if cursor.iter().all(|v| v.is_finite()) =>
+            {
                 return Some(self.box_preview(cursor));
             }
             _ => {}

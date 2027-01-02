@@ -5,7 +5,7 @@ use super::*;
 use crate::app::tests::{app, typed};
 use narwhal_host_chrome::content::MenuRow;
 
-const BOX: &str = "MeshBox\n0,0,0\n2,2,0\n3\n1\n1\n1\n";
+const BOX: &str = "MeshBox\nXCount=1\nYCount=1\nZCount=1\n0,0,0\n2,2,0\n3\n";
 
 fn said(a: &App) -> String {
     a.hud.cmd.transcript().last().cloned().unwrap_or_default()

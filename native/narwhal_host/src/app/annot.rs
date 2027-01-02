@@ -2130,7 +2130,10 @@ mod tests {
     #[test]
     fn dim_volume_meshes_and_extrusions() {
         let mut a = app();
-        typed(&mut a, "MeshBox\n0,0,0\n2,3,0\n4\n2\n3\n4\n");
+        typed(
+            &mut a,
+            "MeshBox\nXCount=2\nYCount=3\nZCount=4\n0,0,0\n2,3,0\n4\n",
+        );
         let k = a.scene.doc.objects.len() as u32 - 1;
         a.scene.selected = vec![k];
         let n = undos(&a);

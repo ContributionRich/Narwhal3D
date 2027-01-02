@@ -1,9 +1,9 @@
 //! SPDX-License-Identifier: GPL-3.0-or-later
 //!
-//! `MeshBox` (#1222): two opposite base corners, a height, then the X, Y and Z
-//! face counts. The mesh is built by `narwhal_pure_core::mesh_box`.
+//! `MeshBox` (#1222): Box's base modes and height (the engine's Box family), with the
+//! X, Y and Z face counts as options. The mesh is built by `narwhal_pure_core::mesh_box`.
 
-use crate::protocol::{Arg, CPlane, Descriptor, Protocol, StepKind};
+use crate::protocol::{CPlane, Descriptor, OptionKind, OptionSpec, StepKind, Value};
 use narwhal_pure_core::mesh_box::{mesh_box, MeshBox};
 use std::sync::{Arc, OnceLock};
 
@@ -38,86 +38,113 @@ impl MeshBoxRequest {
     }
 }
 
-/// Descriptor for `MeshBox`.
+/// The face-count options, in X, Y, Z order.
+pub const COUNT_OPTIONS: [&str; 3] = ["XCount", "YCount", "ZCount"];
+
+/// OURS: the count every option starts at before one is typed.
+pub const DEFAULT_COUNT: f64 = 10.0;
+
+/// Descriptor for `MeshBox`. Reference help: Box's base modes (Diagonal, Cube, 3Point,
+/// EdgeMidpoint, Vertical, Center) at the first prompt, then the height (Enter uses the
+/// width); the face counts are the XCount/YCount/ZCount options.
 pub fn descriptor() -> Arc<Descriptor> {
     static DESC: OnceLock<Arc<Descriptor>> = OnceLock::new();
     DESC.get_or_init(|| {
+        let mut options: Vec<OptionSpec> = [
+            "Diagonal",
+            "Cube",
+            "3Point",
+            "EdgeMidpoint",
+            "Vertical",
+            "Center",
+        ]
+        .map(|name| OptionSpec {
+            name: name.into(),
+            kind: OptionKind::Mode,
+            default: None,
+        })
+        .into();
+        options.extend(COUNT_OPTIONS.map(|name| OptionSpec {
+            name: name.into(),
+            kind: OptionKind::NumberValue,
+            default: Some(Value::Number(DEFAULT_COUNT)),
+        }));
         Arc::new(Descriptor {
             name: "MeshBox".into(),
             steps: vec![
-                ("First corner of mesh box:".into(), StepKind::Point),
-                ("Other corner of base:".into(), StepKind::Point),
-                ("Height:".into(), StepKind::DistanceOrPoint),
-                ("X count:".into(), StepKind::Number),
-                ("Y count:".into(), StepKind::Number),
-                ("Z count:".into(), StepKind::Number),
+                ("First corner of base:".into(), StepKind::Point),
+                (
+                    "Other corner of base or length:".into(),
+                    StepKind::DistanceOrPoint,
+                ),
+                (
+                    "Height. Press Enter to use width:".into(),
+                    StepKind::Distance,
+                ),
             ],
             variable_points: false,
-            options: Vec::new(),
+            options,
             preselect_names: 0,
             cancel_on_empty_set: false,
             silent_empty_cancel: false,
             mode_switches: Vec::new(),
-            step_options: Vec::new(),
+            step_options: vec![
+                vec![0, 1, 2, 3, 4, 5, 6, 7, 8],
+                vec![6, 7, 8],
+                vec![6, 7, 8],
+            ],
         })
     })
     .clone()
 }
 
-fn count_arg(protocol: &Protocol, index: usize, axis: &str) -> Result<u32, String> {
-    let Some(Arg::Number(v)) = protocol.args.get(index) else {
-        return Err(format!("MeshBox: {axis} count was not given"));
-    };
-    if v.fract() != 0.0 {
-        return Err(format!("MeshBox: {axis} count must be a whole number"));
+/// A typed face count: a whole number of at least 1.
+pub fn count_value(v: f64, what: &str) -> Result<u32, String> {
+    if !v.is_finite() || v.fract() != 0.0 {
+        return Err(format!("MeshBox: {what} must be a whole number"));
     }
-    if *v < 1.0 {
-        return Err(format!("MeshBox: {axis} count must be at least 1"));
+    if v < 1.0 {
+        return Err(format!("MeshBox: {what} must be at least 1"));
     }
-    if *v > f64::from(u32::MAX) {
-        return Err(format!("MeshBox: {axis} count is out of range"));
+    if v > f64::from(u32::MAX) {
+        return Err(format!("MeshBox: {what} is out of range"));
     }
-    Ok(*v as u32)
+    Ok(v as u32)
 }
 
-/// Build the validated request from the collected args and the active CPlane.
-/// The base lies at the first corner's elevation; a picked height point is
-/// measured from there along the CPlane normal.
-pub fn build_request(protocol: &Protocol, cplane: &CPlane) -> Result<MeshBoxRequest, String> {
-    let (Some(Arg::Point(c1)), Some(Arg::Point(c2))) =
-        (protocol.args.first(), protocol.args.get(1))
-    else {
-        return Err("MeshBox: pick both base corners first".into());
-    };
-    let [u1, v1, w1] = cplane.from_world(*c1);
-    let [u2, v2, _] = cplane.from_world(*c2);
-    let height = match protocol.args.get(2) {
-        Some(Arg::Number(h)) => *h,
-        Some(Arg::Point(p)) => cplane.from_world(*p)[2] - w1,
-        _ => return Err("MeshBox: the height was not given".into()),
-    };
-    if !c1.iter().chain(c2).all(|v| v.is_finite()) || !height.is_finite() {
+/// The validated request from two opposite base corners, a signed height along the
+/// frame's normal (reference help: a negative height builds below the base) and the
+/// counts. The base lies at the first corner's elevation in `plane`.
+pub fn from_corners(
+    c1: [f64; 3],
+    c2: [f64; 3],
+    height: f64,
+    plane: &CPlane,
+    counts: [u32; 3],
+) -> Result<MeshBoxRequest, String> {
+    let finite = |p: &[f64; 3]| p.iter().all(|v| v.is_finite());
+    if !finite(&c1) || !finite(&c2) || !height.is_finite() {
         return Err("MeshBox: the box is not finite".into());
     }
-    if height <= 0.0 {
-        return Err("MeshBox: height must be positive".into());
+    if height.abs() < 1e-12 {
+        return Err("MeshBox: the height must not be zero".into());
     }
-    let size = [(u2 - u1).abs(), (v2 - v1).abs(), height];
-    if size[0] < 1e-9 || size[1] < 1e-9 {
+    let [u1, v1, _] = plane.from_world(c1);
+    let [u2, v2, _] = plane.from_world(c2);
+    let size = [(u2 - u1).abs(), (v2 - v1).abs(), height.abs()];
+    if !(size[0] >= 1e-9 && size[1] >= 1e-9) {
         return Err("MeshBox: the base corners must differ in both directions".into());
     }
-    let (du, dv) = ((u2 - u1).min(0.0), (v2 - v1).min(0.0));
+    let (du, dv, dw) = ((u2 - u1).min(0.0), (v2 - v1).min(0.0), height.min(0.0));
     let request = MeshBoxRequest {
-        corner: std::array::from_fn(|i| c1[i] + du * cplane.x[i] + dv * cplane.y[i]),
-        x: cplane.x,
-        y: cplane.y,
-        z: cplane.z,
+        corner: std::array::from_fn(|i| {
+            c1[i] + du * plane.x[i] + dv * plane.y[i] + dw * plane.z[i]
+        }),
+        x: plane.x,
+        y: plane.y,
+        z: plane.z,
         size,
-        counts: [
-            count_arg(protocol, 3, "X")?,
-            count_arg(protocol, 4, "Y")?,
-            count_arg(protocol, 5, "Z")?,
-        ],
+        counts,
     };
     // Refuse here, by name, whatever the generator refuses.
     request.mesh()?;

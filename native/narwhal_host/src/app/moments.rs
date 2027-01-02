@@ -663,7 +663,10 @@ pub(super) mod tests {
         let world = "Volume moments of inertia about the world axes:";
         assert!(near(value(&a, world, "Iz = "), 104.0));
         assert_eq!((a.scene.doc.objects.len(), undos(&a)), (n, u));
-        typed(&mut a, "MeshBox\n10,0,0\n12,3,0\n4\n2\n3\n4\n");
+        typed(
+            &mut a,
+            "MeshBox\nXCount=2\nYCount=3\nZCount=4\n10,0,0\n12,3,0\n4\n",
+        );
         select_last(&mut a, 1);
         typed(&mut a, "VolumeMoments\n");
         for (l, w) in [("Ix = ", 50.0), ("Iy = ", 40.0), ("Iz = ", 26.0)] {
