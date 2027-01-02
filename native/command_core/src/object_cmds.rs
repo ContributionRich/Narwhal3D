@@ -89,13 +89,8 @@ pub fn admit(command: Kind, filter: Filter, name: &str, class: ObjectClass) -> O
             Some("TweenCurves: select two curves".into())
         }
         (_, ObjectClass::Missing) => Some(format!("{name}: no such object")),
-        (Filter::Points, ObjectClass::Point) => None,
-        (Filter::Points, ObjectClass::PointCloud) => {
-            Some("PlaneThroughPt: point clouds are not implemented yet".into())
-        }
-        (Filter::Points, ObjectClass::Mesh) => {
-            Some("PlaneThroughPt: mesh vertices are not implemented yet".into())
-        }
+        // Reference help: point objects, control points, mesh vertices or a point cloud.
+        (Filter::Points, ObjectClass::Point | ObjectClass::PointCloud | ObjectClass::Mesh) => None,
         (Filter::Points, _) => Some(format!(
             "PlaneThroughPt: {} is not a point object",
             text::repr(name)
@@ -1344,9 +1339,10 @@ mod tests {
             admit(k, Filter::Points, "c", ObjectClass::Curve).as_deref(),
             Some("PlaneThroughPt: 'c' is not a point object")
         );
+        assert_eq!(admit(k, Filter::Points, "m", ObjectClass::Mesh), None);
         assert_eq!(
-            admit(k, Filter::Points, "m", ObjectClass::Mesh).as_deref(),
-            Some("PlaneThroughPt: mesh vertices are not implemented yet")
+            admit(k, Filter::Points, "pc", ObjectClass::PointCloud),
+            None
         );
         assert_eq!(
             admit(Kind::TweenCurves, Filter::Curves, "p", ObjectClass::Point).as_deref(),

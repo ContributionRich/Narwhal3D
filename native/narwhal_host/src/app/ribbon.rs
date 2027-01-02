@@ -8,7 +8,7 @@
 //! the wording.
 use super::*;
 use crate::app::curves1::approx_deviation;
-use crate::app::effects_curves::{brep_made, nc_of};
+use crate::app::effects_curves::{brep_made, curve_of_nc, nc_of};
 use narwhal_pure_core::coords_message::py_format_g;
 use narwhal_pure_core::offset_corners::{
     CORNER_CHAMFER, CORNER_ROUND, CORNER_SHARP, CORNER_SMOOTH,
@@ -34,6 +34,8 @@ pub(super) struct Session {
     loose: bool,
     in_cplane: bool,
     input_layer: bool,
+    /// RibbonOffset SurfaceType=None: the offset curve only, no surface.
+    surface_none: bool,
 }
 
 impl Default for Session {
@@ -47,6 +49,7 @@ impl Default for Session {
             loose: false,
             in_cplane: false,
             input_layer: false,
+            surface_none: false,
         }
     }
 }
@@ -78,7 +81,10 @@ impl Session {
         vec![
             format!("Distance={}", py_format_g(self.distance)),
             "BlendRadius=0".to_string(),
-            "SurfaceType=Ruled".to_string(),
+            format!(
+                "SurfaceType={}",
+                if self.surface_none { "None" } else { "Ruled" }
+            ),
             format!("OutputLayer={layer}"),
         ]
     }
@@ -95,10 +101,18 @@ impl Session {
                 _ => Err("BlendRadius needs a number, 0 or above".into()),
             },
             "SurfaceType" => match v.to_ascii_lowercase().as_str() {
-                "" | "ruled" => Ok(()),
-                "none" | "sweep2" | "addslash" | "mixed" | "aligncrosssections" => {
-                    Err(format!("SurfaceType={v} is not implemented yet; Ruled is"))
+                "" | "ruled" => {
+                    self.surface_none = false;
+                    Ok(())
                 }
+                // MEASURED help: "Creates the offset curve but not the ribbon surface."
+                "none" => {
+                    self.surface_none = true;
+                    Ok(())
+                }
+                "sweep2" | "addslash" | "mixed" | "aligncrosssections" => Err(format!(
+                    "SurfaceType={v} is not implemented yet; Ruled and None are"
+                )),
                 _ => Err("SurfaceType is Ruled, None or Sweep2".into()),
             },
             "Rebuild" | "Refit" | "Preview" | "OutputCrossSections" | "OutputCurveSegments" => {
@@ -263,6 +277,22 @@ impl App {
             (true, Some(id), Some(a)) => a.doc.object(id).map(|o| o.attributes.layer),
             _ => None,
         };
+        let none = r.kind == Kind::RibbonOffset && r.ribbon.surface_none;
+        let tol = r.ribbon.tolerance.unwrap_or(r.document_tolerance);
+        if none {
+            let pieces: Vec<NurbsCurve> = b.offset_curves().iter().map(curve_of_nc).collect();
+            let made = crate::app::effects_curves::join_chains(&pieces, tol)?
+                .into_iter()
+                .map(|m| (m, layer))
+                .collect();
+            let names = self.commit_exact_layered("RibbonOffset", &[], made)?;
+            return Ok(format!(
+                "Created {} offset curve{} {} away (SurfaceType=None: no surface)",
+                names.len(),
+                if names.len() == 1 { "" } else { "s" },
+                py_format_g(b.distance)
+            ));
+        }
         let faces: usize = b.shells.iter().map(|s| s.faces.len()).sum();
         let made = b
             .shells
@@ -438,6 +468,54 @@ mod tests {
         assert_eq!(undos(&a), before + 1);
         typed(&mut a, "Undo\n");
         assert_eq!(a.scene.doc.objects.len(), 1);
+    }
+
+    /// MEASURED help SurfaceType=None: "Creates the offset curve but not the ribbon
+    /// surface." A closed square 4 x 4 offset 1 outward is one closed curve, no surface.
+    #[test]
+    fn ribbon_offset_surface_type_none_adds_only_the_offset_curve() {
+        let mut a = app();
+        typed(&mut a, "Polyline\n0,0,0\n4,0,0\n4,4,0\n0,4,0\nClose\n");
+        let c = a.scene.doc.objects[0].id_string();
+        let before = undos(&a);
+        typed(&mut a, &format!("RibbonOffset\n{c}\nSurfaceType=None\n"));
+        let ask = a.curve_tool_prompt().unwrap();
+        assert!(ask.contains("SurfaceType=None"), "{ask}");
+        typed(&mut a, "1\n10,2,0\n");
+        assert!(
+            said(&a).starts_with("Created 1 offset curve 1 away"),
+            "{}",
+            said(&a)
+        );
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        let Geometry::Curve(k) = &a.scene.doc.objects[1].geometry else {
+            panic!("not a curve: {:?}", a.scene.doc.objects[1].geometry)
+        };
+        let ends = |i: usize| {
+            [
+                k.cvs[4 * i] / k.cvs[4 * i + 3],
+                k.cvs[4 * i + 1] / k.cvs[4 * i + 3],
+            ]
+        };
+        let n = k.cvs.len() / 4;
+        assert_eq!(ends(0), ends(n - 1), "closed");
+        let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+        for i in 0..n {
+            let p = ends(i);
+            for j in 0..2 {
+                lo[j] = lo[j].min(p[j]);
+                hi[j] = hi[j].max(p[j]);
+            }
+        }
+        assert!(
+            (lo[0] + 1.0).abs() < 1e-9 && (hi[0] - 5.0).abs() < 1e-9,
+            "{lo:?} {hi:?}"
+        );
+        assert!(
+            (lo[1] + 1.0).abs() < 1e-9 && (hi[1] - 5.0).abs() < 1e-9,
+            "{lo:?} {hi:?}"
+        );
+        assert_eq!(undos(&a), before + 1, "one Undo step");
     }
 
     /// RibbonOffset takes a closed curve only.

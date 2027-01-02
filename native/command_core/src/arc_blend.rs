@@ -190,8 +190,9 @@ pub fn descriptor() -> Arc<Descriptor> {
             cancel_on_empty_set: true,
             silent_empty_cancel: false,
             mode_switches: Vec::new(),
-            // The adjust step takes a number only; the options are set at the curve steps.
-            step_options: vec![vec![0, 1, 2, 3, 4], vec![0, 1, 2, 3, 4], Vec::new()],
+            // The adjust step: the number is the radius difference; AlternateSolution,
+            // Trim and Join are listed and re-solve the blend (SubCrv picks input only).
+            step_options: vec![vec![0, 1, 2, 3, 4], vec![0, 1, 2, 3, 4], vec![0, 2, 3]],
         })
     })
     .clone()
