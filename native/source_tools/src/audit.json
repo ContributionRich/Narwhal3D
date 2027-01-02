@@ -1343,6 +1343,7 @@
       "native/source_tools/fixtures/pure_abi_v1/blobs/0d6f20e16474378261e556337a6b4f5de8e832993de776bd525332db3bf30621",
       "native/source_tools/fixtures/pure_abi_v1/blobs/0dc0f428e9af3e5c0f458eecff1878789e53594fff651caf64b510be616ae485",
       "native/source_tools/fixtures/pure_abi_v1/blobs/0e3ea1a5585433f6a8ff55b5079b5b375581049b7ecc21eeeb19b4d462f533bc",
+      "native/source_tools/fixtures/pure_abi_v1/blobs/0e70ca1c020529fb8802a4db15cbd2b88c275984e954a8f40b54b12981e37f30",
       "native/source_tools/fixtures/pure_abi_v1/blobs/0e8405fda829c5d7027b675e2a8bf6baf18af3090e93a6343542241d96868367",
       "native/source_tools/fixtures/pure_abi_v1/blobs/0ee21b145625fa3fe58feb21dee3f94e0b2fa6cda6db53d3e8cd1c1e3fc626ca",
       "native/source_tools/fixtures/pure_abi_v1/blobs/0f7582fbcf171b6e0cce3f604af94581f186256d7973083f69f19c43bfde8afd",
@@ -1360,6 +1361,7 @@
       "native/source_tools/fixtures/pure_abi_v1/blobs/128bad5918438961dd327ea45e03fb2538323ba9b1b2359c048745572175c211",
       "native/source_tools/fixtures/pure_abi_v1/blobs/129d4ea7254aa187d320a352fb9397befecb0b531d9254c4b6f185839f80dc70",
       "native/source_tools/fixtures/pure_abi_v1/blobs/12a3ae445661ce5dee78d0650d33362dec29c4f82af05e7e57fb595bbbacf0ca",
+      "native/source_tools/fixtures/pure_abi_v1/blobs/139c480df2851d6ca30ad3e353ef91da9241c21422b6ff7288cbf09f82aae0ff",
       "native/source_tools/fixtures/pure_abi_v1/blobs/13bdefeaf921f28d77accb667cfeee92b788dd9efc257c338b992e969d438c6f",
       "native/source_tools/fixtures/pure_abi_v1/blobs/14940c0cea55846553494bef7ad6f9030a0db2ab87d28cba46dd4d8d2f250aee",
       "native/source_tools/fixtures/pure_abi_v1/blobs/14f825b2bbc32dd8d196367fa8776873069c12a8954d8da7513aa7704ddd09eb",
@@ -1416,6 +1418,7 @@
       "native/source_tools/fixtures/pure_abi_v1/blobs/26b25d457597a7b0463f9620f666dd10aa2c4373a505967c7c8d70922a2d6ece",
       "native/source_tools/fixtures/pure_abi_v1/blobs/26e975187c2652430a8bd6cc9b99578b43e67d805b0fe4a01164446caed26a40",
       "native/source_tools/fixtures/pure_abi_v1/blobs/2744aa54559902c7c39e1c4f680d28cbdc45ae3c0be19649acb01d73f0ba953f",
+      "native/source_tools/fixtures/pure_abi_v1/blobs/28181e9a581a90a2a05940752e7ca3b9d417f1ebe3182ec2aa8981a898259681",
       "native/source_tools/fixtures/pure_abi_v1/blobs/283316d82b03843624a2ede60adbd1dd7bf9baaa77923f1f90d766c2c42b4a89",
       "native/source_tools/fixtures/pure_abi_v1/blobs/2885f59847ab805d58fbea9da66f326d157bfbff86c2041634224d837850e079",
       "native/source_tools/fixtures/pure_abi_v1/blobs/2997d78f4f626f6b3221d404906a09d98c9f479bf8d6f851cbb81399d9294949",
@@ -1482,6 +1485,7 @@
       "native/source_tools/fixtures/pure_abi_v1/blobs/40f4334be85b00e55325b85ac5a11cd0c65571b844f5a4cc8180502f8a5674ba",
       "native/source_tools/fixtures/pure_abi_v1/blobs/410510c394e0805e41100ec41ab6c0c5e072bc0b755c4dc55e36731a38d408b0",
       "native/source_tools/fixtures/pure_abi_v1/blobs/412184ddef9dc026081346b3b2f525c3ade2f1d14c48a04950d197b6b456613e",
+      "native/source_tools/fixtures/pure_abi_v1/blobs/4154cec9c8327346b1c014155aba341afd180d84331f0d8aaf877057c66e1356",
       "native/source_tools/fixtures/pure_abi_v1/blobs/41e2bbb676224c760df1a4946507e8f7c98e1e29ad08243cb29462afc9c3b3ca",
       "native/source_tools/fixtures/pure_abi_v1/blobs/41ee7a7b80a7e35cb6ed970cdd9e85b93fda8dae4fb0e111f55343a76171d365",
       "native/source_tools/fixtures/pure_abi_v1/blobs/41f7351ed9eb2f885e5dba65318e53515971486627163e298518d1b1f3b67f88",
@@ -3594,6 +3598,10 @@
       "bytes": 64,
       "sha256": "0e3ea1a5585433f6a8ff55b5079b5b375581049b7ecc21eeeb19b4d462f533bc"
     },
+    "native/source_tools/fixtures/pure_abi_v1/blobs/0e70ca1c020529fb8802a4db15cbd2b88c275984e954a8f40b54b12981e37f30": {
+      "bytes": 9240,
+      "sha256": "0e70ca1c020529fb8802a4db15cbd2b88c275984e954a8f40b54b12981e37f30"
+    },
     "native/source_tools/fixtures/pure_abi_v1/blobs/0e8405fda829c5d7027b675e2a8bf6baf18af3090e93a6343542241d96868367": {
       "bytes": 40,
       "sha256": "0e8405fda829c5d7027b675e2a8bf6baf18af3090e93a6343542241d96868367"
@@ -3661,6 +3669,10 @@
     "native/source_tools/fixtures/pure_abi_v1/blobs/12a3ae445661ce5dee78d0650d33362dec29c4f82af05e7e57fb595bbbacf0ca": {
       "bytes": 8,
       "sha256": "12a3ae445661ce5dee78d0650d33362dec29c4f82af05e7e57fb595bbbacf0ca"
+    },
+    "native/source_tools/fixtures/pure_abi_v1/blobs/139c480df2851d6ca30ad3e353ef91da9241c21422b6ff7288cbf09f82aae0ff": {
+      "bytes": 8,
+      "sha256": "139c480df2851d6ca30ad3e353ef91da9241c21422b6ff7288cbf09f82aae0ff"
     },
     "native/source_tools/fixtures/pure_abi_v1/blobs/13bdefeaf921f28d77accb667cfeee92b788dd9efc257c338b992e969d438c6f": {
       "bytes": 400,
@@ -3885,6 +3897,10 @@
     "native/source_tools/fixtures/pure_abi_v1/blobs/2744aa54559902c7c39e1c4f680d28cbdc45ae3c0be19649acb01d73f0ba953f": {
       "bytes": 96,
       "sha256": "2744aa54559902c7c39e1c4f680d28cbdc45ae3c0be19649acb01d73f0ba953f"
+    },
+    "native/source_tools/fixtures/pure_abi_v1/blobs/28181e9a581a90a2a05940752e7ca3b9d417f1ebe3182ec2aa8981a898259681": {
+      "bytes": 8,
+      "sha256": "28181e9a581a90a2a05940752e7ca3b9d417f1ebe3182ec2aa8981a898259681"
     },
     "native/source_tools/fixtures/pure_abi_v1/blobs/283316d82b03843624a2ede60adbd1dd7bf9baaa77923f1f90d766c2c42b4a89": {
       "bytes": 64,
@@ -4149,6 +4165,10 @@
     "native/source_tools/fixtures/pure_abi_v1/blobs/412184ddef9dc026081346b3b2f525c3ade2f1d14c48a04950d197b6b456613e": {
       "bytes": 4,
       "sha256": "412184ddef9dc026081346b3b2f525c3ade2f1d14c48a04950d197b6b456613e"
+    },
+    "native/source_tools/fixtures/pure_abi_v1/blobs/4154cec9c8327346b1c014155aba341afd180d84331f0d8aaf877057c66e1356": {
+      "bytes": 9240,
+      "sha256": "4154cec9c8327346b1c014155aba341afd180d84331f0d8aaf877057c66e1356"
     },
     "native/source_tools/fixtures/pure_abi_v1/blobs/41e2bbb676224c760df1a4946507e8f7c98e1e29ad08243cb29462afc9c3b3ca": {
       "bytes": 64,
@@ -6263,8 +6283,8 @@
       "sha256": "ffc7dab7a0318c7b8791a39ab7ee279e873d0d44b92805850929d6efdc3bdd5d"
     },
     "native/source_tools/fixtures/pure_abi_v1/cases.json": {
-      "bytes": 1794605,
-      "sha256": "994cd8552f25b13fd1416abc7ce871613d968dff65a1c1033c9462b7bc870f40"
+      "bytes": 1794603,
+      "sha256": "ddb0d7537c80b85f3320d3f156c978494d6f20ba5b583f2ec79eb91d651b603b"
     },
     "native/source_tools/fixtures/pure_abi_v1/counterexamples.json": {
       "bytes": 190882,
@@ -6276,7 +6296,7 @@
     },
     "native/source_tools/fixtures/pure_abi_v1/provenance.json": {
       "bytes": 433,
-      "sha256": "c671eca99298c78d28cfa6ef1699eafc6d3dc1dd2f553c02e50b00f3f30eb57f"
+      "sha256": "2e0bec93d20a8d53406787a12c2eb9b4e0bdcdf82f6bcc82330f8d078bf6cd8b"
     }
   }
 }
