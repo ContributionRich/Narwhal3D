@@ -272,7 +272,7 @@ impl ArrayLinearState {
         )
     }
 
-    fn names(protocol: &Protocol) -> Vec<String> {
+    pub(crate) fn names(protocol: &Protocol) -> Vec<String> {
         match protocol.args.first() {
             Some(Arg::Names(n)) => n.clone(),
             Some(Arg::Text(n)) if !n.is_empty() => vec![n.clone()],

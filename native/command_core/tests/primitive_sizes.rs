@@ -700,7 +700,7 @@ fn tube_sizes_are_settled_at_the_height() {
     r.text("Diameter");
     assert!(r.last.effect.is_none());
     assert!(
-        r.last.message.contains("before the tube walls"),
+        r.last.message.contains("before the second radius"),
         "{}",
         r.last.message
     );

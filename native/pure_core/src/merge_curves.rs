@@ -124,9 +124,61 @@ impl Curve {
     }
 }
 
+/// MergeCrv's options (MEASURED commands/mergecrv.htm: Tolerance, Roundness).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Options {
+    /// Ends up to this far apart merge: the second curve's end control point moves onto
+    /// the first curve's end. Ends closer than the rounding always merge.
+    pub tolerance: f64,
+    /// Roundness 0: a corner joins as it is, a kink of the one curve (a polycurve's shape).
+    pub corners: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            tolerance: 0.0,
+            corners: false,
+        }
+    }
+}
+
 /// `a` and `b` as one curve that runs the way `a` does. Two curves that meet at both ends
 /// are joined where they turn least.
 pub fn merge(a: &Curve, b: &Curve) -> Result<Curve, Refused> {
+    merge_with(a, b, &Options::default())
+}
+
+/// Every curve of `curves` end to end as one curve that runs the way the first does: each
+/// step merges the first remaining curve that meets what is merged so far. The refusal is
+/// that of the first curve that meets nothing.
+pub fn merge_all(curves: &[Curve], o: &Options) -> Result<Curve, Refused> {
+    let (first, rest) = curves.split_first().ok_or(Refused::Invalid)?;
+    let mut merged = first.clone();
+    let mut left: Vec<&Curve> = rest.iter().collect();
+    while !left.is_empty() {
+        let mut refused = None;
+        let found = left
+            .iter()
+            .enumerate()
+            .find_map(|(k, c)| match merge_with(&merged, c, o) {
+                Ok(m) => Some((k, m)),
+                Err(e) => {
+                    refused.get_or_insert(e);
+                    None
+                }
+            });
+        let Some((k, m)) = found else {
+            return Err(refused.expect("one refusal per curve left"));
+        };
+        merged = m;
+        left.remove(k);
+    }
+    Ok(merged)
+}
+
+/// [`merge`] with MergeCrv's options.
+pub fn merge_with(a: &Curve, b: &Curve, o: &Options) -> Result<Curve, Refused> {
     let (a, b) = (
         a.clamped().ok_or(Refused::Invalid)?,
         b.clamped().ok_or(Refused::Invalid)?,
@@ -161,11 +213,12 @@ pub fn merge(a: &Curve, b: &Curve) -> Result<Curve, Refused> {
     }
     let mut nearest = f64::INFINITY;
     let mut best: Option<(f64, usize, usize)> = None;
+    let reach = same.max(o.tolerance);
     for (i, (p, u)) in ea.iter().enumerate().rev() {
         for (j, (q, v)) in eb.iter().enumerate() {
             let gap = norm(sub(*p, *q));
             nearest = nearest.min(gap);
-            if gap > same {
+            if gap > reach {
                 continue;
             }
             // Going on in the same direction: the tangents agree when an end meets a
@@ -178,7 +231,7 @@ pub fn merge(a: &Curve, b: &Curve) -> Result<Curve, Refused> {
         }
     }
     let (turn, i, j) = best.ok_or(Refused::Apart(nearest))?;
-    if turn > ANGLE {
+    if turn > ANGLE && !o.corners {
         return Err(Refused::Corner(turn.to_degrees()));
     }
     let b = if i == j { b.reversed() } else { b };
@@ -598,6 +651,67 @@ mod tests {
             ..a.clone()
         };
         assert_eq!(merge(&a, &bad), Err(Refused::Invalid));
+    }
+
+    /// Tolerance: a gap up to it merges, the second curve's end moved onto the first's; a
+    /// wider one is still refused.
+    #[test]
+    fn a_gap_within_the_tolerance_merges() {
+        let a = poly(2, &[[0., 0., 0.], [4., 0., 0.]]);
+        let b = poly(2, &[[4.001, 0., 0.], [9., 0., 0.]]);
+        let o = Options {
+            tolerance: 0.01,
+            corners: false,
+        };
+        let c = merge_with(&a, &b, &o).unwrap();
+        assert!(near(point(&c, 0.0), [0., 0., 0.]) && near(point(&c, 1.0), [9., 0., 0.]));
+        assert!(near(point(&c, 4.0 / 9.0), [4., 0., 0.]), "{c:?}");
+        let tight = Options {
+            tolerance: 0.0005,
+            ..o
+        };
+        assert!(matches!(merge_with(&a, &b, &tight), Err(Refused::Apart(_))));
+    }
+
+    /// Roundness 0: a corner joins as a kink, the shape exactly the two curves'.
+    #[test]
+    fn roundness_zero_joins_a_corner_as_it_is() {
+        let a = poly(2, &[[0., 0., 0.], [4., 0., 0.]]);
+        let b = poly(2, &[[4., 0., 0.], [4., 3., 0.]]);
+        let o = Options {
+            tolerance: 0.0,
+            corners: true,
+        };
+        let c = merge_with(&a, &b, &o).unwrap();
+        assert_eq!(c.points(), vec![[0., 0., 0.], [4., 0., 0.], [4., 3., 0.]]);
+        assert_eq!(c.order, 2);
+        assert!(matches!(merge(&a, &b), Err(Refused::Corner(_))));
+    }
+
+    /// Three or more curves end to end, in any order and direction, become one.
+    #[test]
+    fn a_chain_of_curves_merges_into_one() {
+        let pieces = [
+            poly(2, &[[4., 0., 0.], [4., 3., 0.]]),
+            poly(2, &[[0., 0., 0.], [4., 0., 0.]]),
+            poly(2, &[[0., 3., 0.], [4., 3., 0.]]),
+            poly(2, &[[-5., 3., 0.], [0., 3., 0.]]),
+        ];
+        let o = Options {
+            tolerance: 0.0,
+            corners: true,
+        };
+        let c = merge_all(&pieces, &o).unwrap();
+        let mut ends = [point(&c, 0.0), point(&c, 1.0)];
+        ends.sort_by(|p, q| p[0].total_cmp(&q[0]));
+        assert!(
+            near(ends[0], [-5., 3., 0.]) && near(ends[1], [0., 0., 0.]),
+            "{c:?}"
+        );
+        // The two collinear pieces along y = 3 are one span; the corners stay.
+        assert_eq!(c.points().len(), 4, "{:?}", c.points());
+        let apart = [pieces[1].clone(), poly(2, &[[9., 9., 0.], [9., 10., 0.]])];
+        assert!(matches!(merge_all(&apart, &o), Err(Refused::Apart(_))));
     }
 
     /// Two curves that meet at both ends, once smoothly: joined there.

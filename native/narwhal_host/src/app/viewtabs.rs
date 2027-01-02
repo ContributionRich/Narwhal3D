@@ -25,15 +25,18 @@ pub(super) const ADD_MENU: [(&str, &str); 5] = [
     ("Split Vertical", "SplitViewportVertical"),
 ];
 
-/// The Add Viewport commands the native host builds (the viewport splits).
+/// The Add Viewport commands the native host builds (Layout and the viewport splits).
 fn add_runs(command: &str) -> bool {
-    command.starts_with("SplitViewport")
+    command == super::layouts::LAYOUT || command.starts_with("SplitViewport")
 }
 
 impl App {
     /// Runs Add Viewport menu row `row` (a split acts on the active pane).
     pub(super) fn tab_add_pick(&mut self, row: usize) -> Changed {
         match ADD_MENU.get(row) {
+            Some((_, c)) if *c == super::layouts::LAYOUT => {
+                self.layout_command("");
+            }
             Some((_, c)) if add_runs(c) => {
                 if let Some(Err(msg)) = self.view_command(c) {
                     self.hud.cmd.message(msg);
@@ -241,7 +244,7 @@ mod tests {
         assert_eq!(
             rows,
             [
-                "~  New Layout",
+                "  New Layout",
                 "~  Import Layout",
                 "~  New Floating Viewport",
                 "  Split Horizontal",
@@ -267,7 +270,13 @@ mod tests {
         let (rx, ry) = row(&a, 0);
         a.press_with(rx, ry, false, false);
         assert_eq!(a.scene.views.len(), n + 1);
-        assert!(super::super::tests::last(&a).contains("New Layout is not implemented"));
+        assert!(super::super::tests::last(&a).contains("Layout name <Page 1>"));
+        a.doc_prompt_cancel();
+        let (x, y) = tab(&a, "+");
+        a.press_with(x, y, false, false);
+        let (rx, ry) = row(&a, 1);
+        a.press_with(rx, ry, false, false);
+        assert!(super::super::tests::last(&a).contains("Import Layout is not implemented"));
     }
 
     #[test]

@@ -7,8 +7,12 @@
 //! seam passes through the surface point nearest the pick, and the object is replaced
 //! in one Undo step.
 //!
+//! Reference help: the options U, V and Both choose which seam moves. Both is the
+//! default; a direction the surface is not closed in is refused by name.
+//!
 //! OURS:
-//! - On a surface closed in U and in V (a torus) both seams are moved.
+//! - Both (the default) on a surface closed in U and in V (a torus) moves both seams;
+//!   on a surface closed in one direction it moves that seam.
 //! - A surface of revolution or other analytic surface is stored as its exact NURBS form
 //!   afterwards.
 //! - Trimmed surfaces, polysurfaces and OCCT solids are refused by name.
@@ -31,6 +35,9 @@ pub(super) struct Session {
     surface: NurbsSurface,
     /// Closed in U, V.
     closed: [bool; 2],
+    /// The directions whose seam moves (options U / V / Both); always a subset of
+    /// `closed`.
+    moving: [bool; 2],
 }
 
 fn exact(s: &NurbsSurface) -> Surface {
@@ -57,6 +64,11 @@ fn nearest(s: &NurbsSurface, q: P3, tol: f64) -> Option<ClosestSurface> {
 }
 
 impl Session {
+    /// The prompt options (reference help: U, V, Both).
+    pub(super) fn options(&self) -> Vec<String> {
+        vec!["U".into(), "V".into(), "Both".into()]
+    }
+
     /// The isocurves where the seams would go for the cursor at `q` (display only).
     pub(super) fn preview(&self, q: P3) -> Vec<Vec<P3>> {
         let Some(hit) = nearest(&self.surface, q, 1e-6) else {
@@ -65,7 +77,7 @@ impl Session {
         let surface = exact(&self.surface);
         let at = [hit.u, hit.v];
         (0..2)
-            .filter(|d| self.closed[*d])
+            .filter(|d| self.moving[*d])
             .map(|d| {
                 let (a, b) = surface.domain(1 - d);
                 (0..=PREVIEW_CHORDS)
@@ -126,7 +138,37 @@ impl App {
             name,
             surface,
             closed,
+            moving: closed,
         })
+    }
+
+    /// Option U, V or Both at the seam location step.
+    pub(super) fn srf_seam_option(&mut self, opt: &str) -> Changed {
+        let s = self
+            .crv_tool
+            .as_mut()
+            .and_then(|r| r.srf.as_mut())
+            .expect("surface chosen");
+        let want = match opt.to_ascii_lowercase().as_str() {
+            "u" => [true, false],
+            "v" => [false, true],
+            "both" => s.closed,
+            _ => {
+                let msg = format!("SrfSeam: unknown option {opt}");
+                return self.curve_tool_say(msg, false);
+            }
+        };
+        if let Some(d) = (0..2).find(|d| want[*d] && !s.closed[*d]) {
+            let msg = format!(
+                "SrfSeam: {}: is not closed in {}; the seam direction is unchanged",
+                s.name,
+                ["U", "V"][d]
+            );
+            return self.curve_tool_say(msg, false);
+        }
+        s.moving = want;
+        self.ask_curve_tool();
+        quiet()
     }
 
     /// The surface is chosen: asks for the new seam location.
@@ -177,7 +219,7 @@ impl App {
         let mut surface = exact(&s.surface);
         let mut moved = false;
         for (dir, t) in [hit.u, hit.v].into_iter().enumerate() {
-            if !s.closed[dir] {
+            if !s.moving[dir] {
                 continue;
             }
             if let Some(next) =
@@ -400,7 +442,7 @@ mod tests {
             assert!(said(&a, "Select surface to adjust seam:"), "{}", text(&a));
             let n = name(&a, id);
             typed(&mut a, &format!("{}\n", n));
-            assert!(said(&a, "New seam location:"), "{}", text(&a));
+            assert!(said(&a, "New seam location"), "{}", text(&a));
             assert_eq!(a.curve_tool_wires(Some(pick)).len(), 1, "isocurve preview");
             typed(&mut a, &format!("{}\n", pick_at(pick)));
             assert!(a.crv_tool.is_none(), "{}", text(&a));
@@ -466,7 +508,7 @@ mod tests {
         a.scene.selected = vec![0];
         a.sync();
         typed(&mut a, "SrfSeam\n");
-        assert!(said(&a, "New seam location:"), "{}", text(&a));
+        assert!(said(&a, "New seam location"), "{}", text(&a));
         assert_eq!(a.curve_tool_wires(Some(pick)).len(), 2);
         typed(&mut a, &format!("{}\n", pick_at(pick)));
         assert!(text(&a).contains("seam moved"), "{}", text(&a));
@@ -475,6 +517,50 @@ mod tests {
         assert!((area(&a, id) - was).abs() < 1e-6 * was);
         typed(&mut a, "Undo\n");
         assert_eq!(surface(&a, id), before);
+    }
+
+    /// Options U and V move only that seam of a torus; a direction the surface is not
+    /// closed in is refused by name and the step is asked again.
+    #[test]
+    fn options_u_and_v_move_only_that_seam() {
+        needs_opennurbs();
+        let r = 4.0 + 2.0f64.cos();
+        let pick = [r * 1.0f64.cos(), r * 1.0f64.sin(), 2.0f64.sin()];
+        for (opt, dir) in [("U", 0usize), ("V", 1usize)] {
+            let mut a = app();
+            let id = torus(&mut a);
+            let before = surface(&a, id);
+            let n = name(&a, id);
+            typed(&mut a, &format!("SrfSeam\n{n}\n"));
+            assert!(said(&a, "New seam location"), "{}", text(&a));
+            typed(&mut a, &format!("{opt}\n"));
+            assert_eq!(a.curve_tool_wires(Some(pick)).len(), 1, "one isocurve");
+            typed(&mut a, &format!("{}\n", pick_at(pick)));
+            assert!(text(&a).contains("seam moved"), "{}", text(&a));
+            let after = surface(&a, id);
+            // The other direction keeps its knots: its seam did not move.
+            let other = 1 - dir;
+            assert_eq!(after.knots[other], before.knots[other], "{opt}");
+            assert_ne!(after.knots[dir], before.knots[dir], "{opt}");
+            // The moved seam passes through the pick; the other parameter is unchanged.
+            let hit = super::nearest(&before, pick, 1e-9).unwrap();
+            let (u, v) = if dir == 0 {
+                (start(&after, 0), hit.v)
+            } else {
+                (hit.u, start(&after, 1))
+            };
+            assert!(dist(at(&after, u, v), pick) < 1e-7, "{opt}");
+        }
+
+        // A cylinder is closed in U only: V is refused and the location asked again.
+        let mut a = app();
+        let id = cylinder(&mut a, true);
+        let n = name(&a, id);
+        typed(&mut a, &format!("SrfSeam\n{n}\nV\n"));
+        assert!(text(&a).contains("is not closed in V"), "{}", text(&a));
+        assert!(a.crv_tool.is_some());
+        typed(&mut a, "Both\n0,3,1\n");
+        assert!(text(&a).contains("seam moved"), "{}", text(&a));
     }
 
     #[test]

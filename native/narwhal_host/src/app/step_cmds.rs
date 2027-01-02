@@ -35,7 +35,19 @@ pub(super) const NAMES: &[&str] = &[
     "FilletSrfCrv",
     "ExtrudeSrfToBoundary",
     "PlaceHole",
+    // SphereTangentToThreeSurfaces (#1866): `sphere_tangent`.
+    "SphereTangentToThreeSurfaces",
+    // SplitRefitSurface (#1890), FixedLengthCrvEdit (#1861), Splop (#1880): `split_refit`,
+    // `fixed_length`, `splop`.
+    "SplitRefitSurface",
+    "FixedLengthCrvEdit",
+    "Splop",
 ];
+
+/// The stepped commands whose steps their own modules run (`feat_step_*`).
+fn own_steps(name: &str) -> bool {
+    matches!(name, "SplitRefitSurface" | "FixedLengthCrvEdit" | "Splop")
+}
 
 /// Does `name` run here (`takes_objects`: first its objects are picked, through `Objects`)?
 pub(super) fn is_step(name: &str) -> bool {
@@ -48,7 +60,7 @@ pub(super) fn is_step(name: &str) -> bool {
 pub(super) fn takes_objects(name: &str) -> bool {
     matches!(
         name,
-        "ArraySrf" | "Bounce" | "ApplyCrv" | "FitCurveToSurface" | "DisableClippingPlane"
+        "ArraySrf" | "Bounce" | "ApplyCrv" | "FitCurveToSurface" | "DisableClippingPlane" | "Splop"
     ) || name == super::cliplight::CLIP_OBJECTS
 }
 
@@ -114,6 +126,16 @@ pub(super) struct State {
     pub(super) clip_tangent: P3,
     /// ContinueInterpCrv EndTangent: the direction's picked start (None: not asked).
     end_tan: Option<Vec<P3>>,
+    /// SphereTangentToThreeSurfaces: the surfaces picked so far, each with its pick.
+    pub(super) sphere_picks: Vec<(String, P3)>,
+    /// ... and a surface typed by name, waiting for its point.
+    pub(super) sphere_pending: Option<String>,
+    /// FixedLengthCrvEdit: the curve as edited so far, the picked parameter, the drags.
+    pub(super) flc: Option<(String, NurbsCurve)>,
+    pub(super) flc_t: f64,
+    pub(super) flc_drags: usize,
+    /// Splop: the reference sphere's radius (its centre and the pick are `points`).
+    pub(super) reference: f64,
 }
 
 impl Default for State {
@@ -138,6 +160,12 @@ impl Default for State {
             clip_curve: None,
             clip_tangent: [0.0; 3],
             end_tan: None,
+            sphere_picks: Vec::new(),
+            sphere_pending: None,
+            flc: None,
+            flc_t: 0.0,
+            flc_drags: 0,
+            reference: 1.0,
         }
     }
 }
@@ -190,6 +218,12 @@ pub(super) struct Sticky {
     pub(super) to_surface: super::fit_crv_to_srf::Sticky,
     /// PlaceHole: Depth, Through and RotationAngle.
     pub(super) place: super::place_hole::Sticky,
+    /// SphereTangentToThreeSurfaces: Radius.
+    pub(super) sphere: super::sphere_tangent::Sticky,
+    /// SplitRefitSurface, FixedLengthCrvEdit, Splop.
+    pub(super) split_refit: super::split_refit::Sticky,
+    pub(super) fixed_length: super::fixed_length::Sticky,
+    pub(super) splop: super::splop::Sticky,
 }
 
 impl Default for Sticky {
@@ -226,6 +260,10 @@ impl Default for Sticky {
             clip_depth: 1.0,
             clip_target: Vec::new(),
             new_spot: false,
+            sphere: Default::default(),
+            split_refit: Default::default(),
+            fixed_length: Default::default(),
+            splop: Default::default(),
         }
     }
 }
@@ -256,9 +294,11 @@ pub(super) fn first_ask(name: &str) -> Ask {
         return super::cliplight::first_ask(name);
     }
     match name {
-        "ArraySrf" => Ask::Base,
+        "ArraySrf" | "Splop" => Ask::Base,
+        "SplitRefitSurface" => Ask::Surface,
         "Bounce" => Ask::Start,
         "ApplyCrv" | "FilletSrfCrv" | "ExtrudeSrfToBoundary" => Ask::Surface,
+        "SphereTangentToThreeSurfaces" => Ask::Face,
         _ => Ask::Curve,
     }
 }
@@ -266,6 +306,7 @@ pub(super) fn first_ask(name: &str) -> Ask {
 pub(super) fn objects_prompt(name: &str, s: &Sticky) -> String {
     match name {
         "DisableClippingPlane" => super::cliplight::objects_prompt(),
+        "Splop" => super::splop::objects_prompt(),
         n if n == super::cliplight::CLIP_OBJECTS => {
             "Select objects for custom clipping. Press Enter when done".into()
         }
@@ -285,6 +326,15 @@ pub(super) fn objects_prompt(name: &str, s: &Sticky) -> String {
 pub(super) fn prompt(name: &str, st: &State, s: &Sticky) -> String {
     if super::cliplight::STEPPED.contains(&name) {
         return super::cliplight::prompt(name, st, s);
+    }
+    if name == super::sphere_tangent::CMD {
+        return super::sphere_tangent::prompt(st, &s.sphere);
+    }
+    match name {
+        "SplitRefitSurface" => return super::split_refit::prompt(st, &s.split_refit),
+        "FixedLengthCrvEdit" => return super::fixed_length::prompt(st, &s.fixed_length),
+        "Splop" => return super::splop::prompt(st, &s.splop),
+        _ => {}
     }
     let move_opts = || format!("( End={}  Copy={} )", yes(s.end_only), yes(s.copy));
     match st.ask {
@@ -468,10 +518,16 @@ pub(super) fn option(name: &str, ask: &Ask, word: &str, s: &mut Sticky) -> Resul
     let not_yet = |k: &str| Err(format!("{name}: {k} is not implemented yet"));
     match name {
         "FilletSrfToRail" => return super::fillet_to_rail::option(word, &mut s.rail),
+        "SphereTangentToThreeSurfaces" => {
+            return super::sphere_tangent::option(word, &mut s.sphere)
+        }
         "FilletSrfCrv" => return super::fillet_srf_crv::option(word, &mut s.ball),
         "ExtrudeSrfToBoundary" => return super::srf_to_boundary::option(word, &mut s.to_boundary),
         "FitCurveToSurface" => return super::fit_crv_to_srf::option(word, &mut s.to_surface),
         "PlaceHole" => return super::place_hole::option(word, &mut s.place),
+        "SplitRefitSurface" => return super::split_refit::option(word, &mut s.split_refit),
+        "FixedLengthCrvEdit" => return super::fixed_length::option(word, &mut s.fixed_length),
+        "Splop" => return super::splop::option(word, &mut s.splop),
         "ArraySrf" => {
             if is("Mode") {
                 s.isocurve = match value {
@@ -601,7 +657,7 @@ fn typed_point(word: &str) -> Option<P3> {
 }
 
 impl App {
-    fn step_state(&mut self) -> Option<(&'static str, &mut State)> {
+    pub(super) fn step_state(&mut self) -> Option<(&'static str, &mut State)> {
         let r = self.shapec.as_mut()?;
         Some((r.name, &mut r.step))
     }
@@ -653,6 +709,16 @@ impl App {
                 Ok(false) => {}
                 Err(e) => return self.step_say(e),
             }
+        }
+        if name == super::sphere_tangent::CMD {
+            let st = self.step_state().expect("running").1;
+            if let (Some(_), Some(p)) = (&st.sphere_pending, typed_point(word)) {
+                let id = st.sphere_pending.take().expect("pending");
+                return self.sphere_tangent_pick(id, Some(p));
+            }
+        }
+        if own_steps(name) {
+            return self.feat_step_input(name, ask, word);
         }
         match ask {
             Ask::Up if word.is_empty() => {
@@ -812,6 +878,14 @@ impl App {
         let Some(ask) = self.shapec.as_ref().map(|r| r.step.ask.clone()) else {
             return Changed::default();
         };
+        if let Some(name) = self
+            .shapec
+            .as_ref()
+            .map(|r| r.name)
+            .filter(|n| own_steps(n))
+        {
+            return self.feat_step_click(name, ask, x, y);
+        }
         match ask {
             Ask::Surface
             | Ask::Curve
@@ -877,6 +951,9 @@ impl App {
         }
         if ask == Ask::EdgeSrf {
             return self.orient_edge_surface(id, near);
+        }
+        if ask == Ask::Face && name == super::sphere_tangent::CMD {
+            return self.sphere_tangent_pick(id, near);
         }
         if ask == Ask::Face {
             let Some(p) = near else {
@@ -1176,7 +1253,65 @@ impl App {
         self.place_hole_run(solid, (curve, base), face, points)
     }
 
-    fn step_finish(&mut self, made: Result<String, String>) -> Changed {
+    /// Typed text at a SplitRefitSurface, FixedLengthCrvEdit or Splop step (options are
+    /// taken before): an object's name, a point, a radius, or Enter.
+    fn feat_step_input(&mut self, name: &'static str, ask: Ask, word: &str) -> Changed {
+        if word.is_empty() {
+            return match name {
+                "FixedLengthCrvEdit" if ask != Ask::Curve => self.fixed_length_finish(),
+                _ => self.shapec_end(format!("{name} cancelled"), false),
+            };
+        }
+        if kind(&ask) == StepKind::Objects {
+            let id = word.split_whitespace().next().unwrap_or(word);
+            if !self.scene.doc.objects.iter().any(|o| o.id_string() == id) {
+                return self.step_say(format!("{name}: pick an object, or type its name"));
+            }
+            return self.feat_step_object(name, ask, id.to_string());
+        }
+        if name == "Splop" {
+            if let Some(c) = self.splop_input(word) {
+                return c;
+            }
+        }
+        match typed_point(word) {
+            Some(p) => self.feat_step_point(name, p),
+            None => self.step_say(format!("{name}: {word}: type a point, as 1,2,0")),
+        }
+    }
+
+    fn feat_step_click(&mut self, name: &'static str, ask: Ask, x: f64, y: f64) -> Changed {
+        if kind(&ask) == StepKind::Objects {
+            let Some(k) = self.pick_object(x, y) else {
+                return Changed::default();
+            };
+            let id = self.scene.doc.objects[k as usize].id_string();
+            return self.feat_step_object(name, ask, id);
+        }
+        match self.snapped(x, y) {
+            Some(p) => self.feat_step_point(name, p.point),
+            None => Changed::default(),
+        }
+    }
+
+    fn feat_step_object(&mut self, name: &'static str, ask: Ask, id: String) -> Changed {
+        match name {
+            "SplitRefitSurface" => self.split_refit_pick(id),
+            "FixedLengthCrvEdit" => self.fixed_length_curve(id),
+            _ if ask == Ask::Surface => self.splop_surface(id),
+            _ => Changed::default(),
+        }
+    }
+
+    fn feat_step_point(&mut self, name: &'static str, p: P3) -> Changed {
+        match name {
+            "FixedLengthCrvEdit" => self.fixed_length_point(p),
+            "Splop" => self.splop_point(p),
+            _ => self.step_say(format!("{name}: select an object")),
+        }
+    }
+
+    pub(super) fn step_finish(&mut self, made: Result<String, String>) -> Changed {
         match made {
             Ok(msg) => {
                 self.scene.rebuild();

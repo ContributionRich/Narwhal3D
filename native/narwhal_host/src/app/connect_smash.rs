@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Connect (#1435) and Smash (#1432), run with the curve tools (`curves1`).
+//! Smash (#1432), run with the curve tools (`curves1`). (Connect is the curve command in
+//! `connect_crv`; surfaces connect with ConnectSrf.)
 //!
-//! * Connect: two surfaces, each picked near the edge to extend (or trim back); both end
-//!   exactly on the line where their planes cross, in ONE Undo step. The geometry is
-//!   `narwhal_pure_core::connect_srf` (planar untrimmed 2 x 2 patches; anything else is
-//!   refused by name: curved and trimmed surfaces are not implemented yet).
 //! * Smash: each selected untrimmed surface laid flat on the world XY plane as a NEW
 //!   surface (the input stays). A planar surface is moved flat by an exact rigid motion of
 //!   its control points; a curved one goes through `narwhal_pure_core::smash` -- an
@@ -18,26 +15,7 @@ use crate::document::{Face, Geometry, NurbsSurface};
 use crate::tess::P3;
 use narwhal_host_document as hd;
 use narwhal_pure_core::coords_message::py_format_g as shown;
-use narwhal_pure_core::{connect_srf, smash, srf_extend};
-
-/// Connect's picks so far.
-#[derive(Clone, Debug, Default)]
-pub(super) struct Connect {
-    /// A surface named but its edge not yet given (typed input).
-    pub(super) chosen: Option<hd::Id>,
-    /// (surface, (direction, end)) per picked edge.
-    pub(super) picks: Vec<(hd::Id, (usize, usize))>,
-}
-
-impl Connect {
-    pub(super) fn prompt(&self) -> &'static str {
-        match (self.chosen, self.picks.len()) {
-            (Some(_), _) => "Point near the edge to connect:",
-            (None, 0) => "Select first surface near the edge to connect:",
-            _ => "Select second surface near the edge to connect:",
-        }
-    }
-}
+use narwhal_pure_core::{smash, srf_extend};
 
 /// Smash's options as shown; only their defaults are implemented.
 pub(super) const SMASH_OPTIONS: [&str; 3] = ["Explode=No", "Labels=No", "KeepProperties=No"];
@@ -72,57 +50,6 @@ fn surface_geometry(s: srf_extend::Surface) -> Geometry {
         }],
         edges: Vec::new(),
     }
-}
-
-fn connect_refusal(r: connect_srf::Refused) -> &'static str {
-    use connect_srf::Refused::*;
-    match r {
-        NotPlanarPatch => {
-            "only flat four-sided untrimmed surfaces connect; curved or trimmed surfaces \
-             are not implemented yet"
-        }
-        Coplanar => "the surfaces lie in one plane, so their extensions overlap instead of meeting in a line",
-        Parallel => "the surfaces are parallel and never meet",
-        NeverMeets => "the picked edge runs parallel to the other surface and never reaches it",
-        Behind => "the other surface lies behind the far edge, so nothing would be left",
-    }
-}
-
-/// The edge segments of a 2 x 2 patch: (edge, ends).
-fn quad_edges(c: &[P3; 4]) -> [((usize, usize), [P3; 2]); 4] {
-    [
-        ((0, 0), [c[0], c[1]]),
-        ((0, 1), [c[2], c[3]]),
-        ((1, 0), [c[0], c[2]]),
-        ((1, 1), [c[1], c[3]]),
-    ]
-}
-
-fn segment_distance(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
-    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-    let l = dx * dx + dy * dy;
-    let t = if l > 0.0 {
-        (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (p[0] - a[0] - t * dx).hypot(p[1] - a[1] - t * dy)
-}
-
-fn segment_distance3(p: P3, a: P3, b: P3) -> f64 {
-    let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    let l = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-    let t = if l > 0.0 {
-        (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1] + (p[2] - a[2]) * d[2]) / l).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let q = [
-        a[0] + t * d[0] - p[0],
-        a[1] + t * d[1] - p[1],
-        a[2] + t * d[2] - p[2],
-    ];
-    (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt()
 }
 
 /// A rigid motion taking the plane of `c` (planar corners, unit normal `n`) onto world XY:
@@ -201,113 +128,6 @@ impl App {
                 "'{label}' is not one untrimmed surface; {name} of trimmed surfaces, \
                  polysurfaces and solids is not implemented yet"
             )),
-        }
-    }
-
-    fn connect_say(&mut self, why: &str) -> Changed {
-        self.curve_tool_say(format!("Connect: {why}"), false)
-    }
-
-    /// Connect: surface `id` chosen by name (its edge comes next as a point).
-    pub(super) fn connect_object(&mut self, ids: &[hd::Id]) -> Changed {
-        let [id] = ids else {
-            return self.connect_say("select one surface at a time");
-        };
-        if let Err(e) = self.untrimmed_surface(*id, "Connect") {
-            return self.connect_say(&e);
-        }
-        self.scene.selected.clear();
-        self.crv_tool.as_mut().expect("running").connect.chosen = Some(*id);
-        self.ask_curve_tool();
-        super::exactcmds::quiet()
-    }
-
-    fn connect_edge(&mut self, id: hd::Id, away: impl Fn(P3, P3) -> f64) -> Changed {
-        let s = match self.untrimmed_surface(id, "Connect") {
-            Ok(s) => s,
-            Err(e) => return self.connect_say(&e),
-        };
-        let corners = match connect_srf::planar_corners(&s) {
-            Ok((c, _)) => c,
-            Err(r) => return self.connect_say(connect_refusal(r)),
-        };
-        let edge = quad_edges(&corners)
-            .into_iter()
-            .min_by(|a, b| away(a.1[0], a.1[1]).total_cmp(&away(b.1[0], b.1[1])))
-            .map(|e| e.0)
-            .expect("four edges");
-        let r = self.crv_tool.as_mut().expect("running");
-        r.connect.chosen = None;
-        if r.connect.picks.first().is_some_and(|p| p.0 == id) {
-            return self.connect_say("pick an edge of the OTHER surface");
-        }
-        r.connect.picks.push((id, edge));
-        if r.connect.picks.len() == 2 {
-            let picks = r.connect.picks.clone();
-            return self.connect_run(&picks);
-        }
-        self.ask_curve_tool();
-        super::exactcmds::quiet()
-    }
-
-    pub(super) fn connect_click(&mut self, x: f64, y: f64) -> Changed {
-        let chosen = self.crv_tool.as_ref().and_then(|r| r.connect.chosen);
-        let picked = || {
-            let k = self.pick_object(x, y)?;
-            Some(hd::Id(self.scene.doc.objects[k as usize].id))
-        };
-        let (Some(id), Some(cam)) = (chosen.or_else(picked), self.view_camera(x, y).copied())
-        else {
-            return Changed::default();
-        };
-        self.connect_edge(id, |a, b| {
-            match (crate::snap::project(&cam, a), crate::snap::project(&cam, b)) {
-                (Some(pa), Some(pb)) => segment_distance([x, y], [pa.0, pa.1], [pb.0, pb.1]),
-                _ => f64::INFINITY,
-            }
-        })
-    }
-
-    pub(super) fn connect_point(&mut self, q: P3) -> Changed {
-        let Some(id) = self.crv_tool.as_ref().and_then(|r| r.connect.chosen) else {
-            return super::exactcmds::quiet();
-        };
-        self.connect_edge(id, |a, b| segment_distance3(q, a, b))
-    }
-
-    fn connect_run(&mut self, picks: &[(hd::Id, (usize, usize))]) -> Changed {
-        let [(a, ea), (b, eb)] = [picks[0], picks[1]];
-        let made = (|| {
-            let sa = self.untrimmed_surface(a, "Connect")?;
-            let sb = self.untrimmed_surface(b, "Connect")?;
-            connect_srf::connect(&sa, ea, &sb, eb).map_err(|r| connect_refusal(r).to_string())
-        })();
-        let (na, nb) = match made {
-            Ok(m) => m,
-            Err(e) => return self.curve_tool_end(format!("Connect: {e}; nothing changed"), false),
-        };
-        let names = [self.display_name(a), self.display_name(b)];
-        let [Some(name_a), Some(name_b)] = names else {
-            return self.curve_tool_end("Connect: the surfaces are gone".into(), false);
-        };
-        let (ga, gb) = (surface_geometry(na), surface_geometry(nb));
-        let label =
-            (self.history.authority.as_ref()).map_or(String::new(), |au| au.edit_label.clone());
-        self.history.set_label("Connect");
-        let done = self
-            .history
-            .modify_each(&mut self.scene.doc, &[name_a, name_b], |id, old| {
-                *old = if *id == a.0 { ga.clone() } else { gb.clone() };
-                Ok(())
-            });
-        self.history.set_label(&label);
-        self.scene.rebuild();
-        match done {
-            Ok(_) => self.curve_tool_end(
-                "Connect: the surfaces meet on their planes' line".into(),
-                true,
-            ),
-            Err(e) => self.curve_tool_end(format!("Connect: {e}; nothing changed"), false),
         }
     }
 
@@ -473,82 +293,13 @@ mod tests {
     }
 
     #[test]
-    fn connect_and_smash_results_display_as_the_document_holds_them() {
+    fn smash_results_display_as_the_document_holds_them() {
         needs_opennurbs();
-        let floor = patch([[0., 0., 0.], [0., 3., 0.], [4., 0., 0.], [4., 3., 0.]]);
         let wall = patch([[6., 0., 1.], [6., 3., 1.], [6., 0., 5.], [6., 3., 5.]]);
-        let (mut a, ids) = with(vec![floor, wall]);
-        typed(
-            &mut a,
-            &format!("Connect\n{}\n4.1,1,0\n{}\n6,1,1.2\n", ids[0], ids[1]),
-        );
-        assert_eq!(last(&a), "Connect: the surfaces meet on their planes' line");
-        shows_the_document(&a);
-        typed(&mut a, &format!("Smash\n{}\n", ids[1]));
+        let (mut a, ids) = with(vec![wall]);
+        typed(&mut a, &format!("Smash\n{}\n", ids[0]));
         assert!(last(&a).starts_with("Smash: created 1"), "{}", last(&a));
         shows_the_document(&a);
-    }
-
-    #[test]
-    fn connect_meets_a_floor_and_a_wall_on_their_line_in_one_undo() {
-        needs_opennurbs();
-        let floor = patch([[0., 0., 0.], [0., 3., 0.], [4., 0., 0.], [4., 3., 0.]]);
-        let wall = patch([[6., 0., 1.], [6., 3., 1.], [6., 0., 5.], [6., 3., 5.]]);
-        let (mut a, ids) = with(vec![floor, wall]);
-        let n = steps(&a);
-        let before = (corners(&a, 0), corners(&a, 1));
-        typed(&mut a, "Connect\n");
-        assert_eq!(
-            a.curve_tool_prompt().unwrap(),
-            "Select first surface near the edge to connect:"
-        );
-        typed(&mut a, &format!("{}\n4.1,1,0\n", ids[0]));
-        assert_eq!(
-            a.curve_tool_prompt().unwrap(),
-            "Select second surface near the edge to connect:"
-        );
-        typed(&mut a, &format!("{}\n6,1,1.2\n", ids[1]));
-        assert!(a.crv_tool.is_none(), "{}", last(&a));
-        assert_eq!(last(&a), "Connect: the surfaces meet on their planes' line");
-        assert_eq!(steps(&a), n + 1, "one Undo step for both");
-        assert_eq!(
-            corners(&a, 0),
-            vec![[0., 0., 0.], [0., 3., 0.], [6., 0., 0.], [6., 3., 0.]]
-        );
-        assert_eq!(
-            corners(&a, 1),
-            vec![[6., 0., 0.], [6., 3., 0.], [6., 0., 5.], [6., 3., 5.]]
-        );
-        typed(&mut a, "Undo\n");
-        assert_eq!((corners(&a, 0), corners(&a, 1)), before);
-    }
-
-    #[test]
-    fn connect_refuses_coplanar_and_curved_surfaces_by_name() {
-        needs_opennurbs();
-        let floor = patch([[0., 0., 0.], [0., 3., 0.], [4., 0., 0.], [4., 3., 0.]]);
-        let beside = patch([[5., 0., 0.], [5., 3., 0.], [9., 0., 0.], [9., 3., 0.]]);
-        let (mut a, ids) = with(vec![floor, beside]);
-        let n = steps(&a);
-        typed(
-            &mut a,
-            &format!("Connect\n{}\n4,1,0\n{}\n5,1,0\n", ids[0], ids[1]),
-        );
-        assert!(
-            last(&a).starts_with("Connect: the surfaces lie in one plane"),
-            "{}",
-            last(&a)
-        );
-        assert_eq!(steps(&a), n, "nothing recorded");
-        let mut bent = patch([[0., 0., 0.], [0., 3., 0.], [4., 0., 0.], [4., 3., 0.]]);
-        bent.cvs[14] = 1.0;
-        let (mut a, ids) = with(vec![bent]);
-        typed(&mut a, &format!("Connect\n{}\n4,1,0\n", ids[0]));
-        assert!(
-            last(&a).contains("curved or trimmed surfaces are not implemented yet"),
-            "{}",
-            last(&a)
-        );
     }
 
     #[test]

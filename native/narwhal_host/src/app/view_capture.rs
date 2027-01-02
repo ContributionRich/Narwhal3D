@@ -334,7 +334,7 @@ mod tests {
     fn a_wrong_answer_asks_again() {
         let mut a = quad_app();
         for (lines, said, prompt) in [
-            ("shot.jpg\n", "only PNG files", "Width=300"),
+            ("shot.gif\n", "BMP, JPG, PNG or TIFF", "Width=300"),
             ("Scale=0\n", "Scale must be a number above 0", "Scale=1 "),
             ("Scale\n-1\n", "Scale must be a number above 0", "Scale of"),
             (
@@ -456,6 +456,7 @@ mod tests {
             Mode::Ghosted,
             Mode::Pen,
             Mode::Artistic,
+            Mode::Monochrome,
         ] {
             a.scene.views[0].mode = mode;
             let shot = dir.join(format!("{mode:?}.png"));
@@ -499,7 +500,7 @@ mod tests {
                 Mode::Ghosted => assert!((1..255).contains(&inside[3]), "{inside:?}"),
                 _ => assert_eq!(inside[3], 255, "{mode:?}"),
             }
-            if matches!(mode, Mode::Shaded | Mode::Rendered) {
+            if matches!(mode, Mode::Shaded | Mode::Rendered | Mode::Monochrome) {
                 assert_eq!(inside[..3], at(&opaque, 190, 80)[..3], "{mode:?}");
             }
             let both = [Some(0.0), Some(1.0)];

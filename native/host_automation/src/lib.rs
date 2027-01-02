@@ -189,6 +189,19 @@ pub struct HostFacts {
     pub history: Vec<String>,
     /// The selected objects, when the host keeps its own selection; `None`: the document's.
     pub selection: Option<Vec<Id>>,
+    /// The selected faces, edges and vertices, in pick order (#83). `None`: this host does
+    /// not report them, and `narwhal.components` says so.
+    pub parts: Option<Vec<SelectedPart>>,
+}
+
+/// One selected face, edge or vertex of an object (#83).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SelectedPart {
+    pub object: Id,
+    pub kind: narwhal_host_document::SubObjectKind,
+    /// The part's 1-based index as `narwhal.sub_objects` numbers it. `None`: the host's own
+    /// numbering of this object is not that one (a surface or mesh without an exact master).
+    pub index: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -628,6 +641,21 @@ impl HostAutomation {
     /// that must stage/decide/consume the batch against this document.
     pub fn modeling_context(&self, doc: &Document, facts: &HostFacts) -> Value {
         serde_json::to_value(self.context(doc, facts)).unwrap_or(Value::Null)
+    }
+
+    /// The document's revision token (#83): opaque, different after every committed change,
+    /// undo and redo and after the host replaced its document, equal between two reads with
+    /// nothing changed. OURS: only the document's own change counter says what changed, so
+    /// nothing else of the document goes into it.
+    pub fn document_revision(&self, doc: &Document, facts: &HostFacts) -> String {
+        let mut h = Sha256::new();
+        h.update(b"narwhal-native-document-revision-v1\0");
+        h.update((self.session.len() as u64).to_le_bytes());
+        h.update(self.session.as_bytes());
+        h.update(facts.document_generation.to_le_bytes());
+        h.update(doc.revision().to_le_bytes());
+        let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        format!("document:{hex}")
     }
 
     /// Object `object_id`'s document revision witness (the role of automation_tools.py

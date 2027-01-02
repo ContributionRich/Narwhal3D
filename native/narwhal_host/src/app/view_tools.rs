@@ -116,6 +116,19 @@ impl App {
         }
     }
 
+    /// The same on the plane through `at` instead; on the one facing the view where the
+    /// DragMode plane is seen from its edge.
+    pub(super) fn drag_point_through(&self, cam: &Camera, x: f64, y: f64, at: P3) -> Option<P3> {
+        let normal = match self.drag_plane {
+            DragPlane::CPlane => cam.cplane[3],
+            DragPlane::World => [0.0, 0.0, 1.0],
+            DragPlane::View => cam.forward(),
+        };
+        let (_, d) = cam.ray(x, y);
+        let edge_on = dot(d, normal).abs() < 1e-3 * dot(d, d).sqrt();
+        ray_plane(cam, x, y, at, if edge_on { cam.forward() } else { normal })
+    }
+
     /// True (and says so) when pane `k` is locked: the caller leaves its view alone.
     pub(super) fn view_locked(&mut self, k: usize) -> bool {
         let Some(v) = self.scene.views.get(k) else {

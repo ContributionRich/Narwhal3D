@@ -9,8 +9,10 @@
 //! built when it is accepted -- on the exact worker in a live session -- and committed as
 //! ONE Undo step. OURS (flagged): Enter accepts; a typed `Next` cycles too (the command
 //! line and AI clients have no viewport click); DeleteInput defaults to Yes; only exact
-//! solids are accepted; a live preview ghost of the current result is not implemented
-//! yet (the prompt names it); an empty result is refused by name and nothing changes;
+//! solids are accepted; the result shown is previewed as the wires (edges) of its exact
+//! Boolean, display only (reference help: the preview updates as the result cycles); a
+//! result that cannot be built shows no preview and is reported when accepted; an empty
+//! result is refused by name and nothing changes;
 //! Esc changes nothing.
 use super::boolean_bg::{Build, Built, HostCmd};
 use super::{App, Changed};
@@ -51,6 +53,48 @@ pub(super) fn results(k: usize, a: &Source, b: &Source) -> Result<Vec<Source>, S
 }
 
 impl App {
+    /// Builds the preview wires of the result shown when the cycle has moved on (the
+    /// exact Boolean, tessellated for display only; no document change, no Undo).
+    pub(super) fn b2_refresh_preview(&mut self) {
+        let Some(p) = self.annotating.as_ref() else {
+            return;
+        };
+        if p.objects.len() != 2 || p.b2_preview.as_ref().is_some_and(|(k, _)| *k == p.cycle) {
+            return;
+        }
+        let (k, names) = (p.cycle, [p.objects[0].clone(), p.objects[1].clone()]);
+        let wires = (|| -> Result<Vec<Vec<crate::tess::P3>>, String> {
+            let (a, _) = self.b2_solid(&names[0])?;
+            let (b, _) = self.b2_solid(&names[1])?;
+            let mut wires = Vec::new();
+            for s in results(k, &a, &b)? {
+                let d = crate::exact::tessellate("Boolean2Objects", &s, 1e-3)?;
+                wires.extend(
+                    d.edges
+                        .into_iter()
+                        .zip(d.edge_seams)
+                        .filter(|(_, seam)| !seam)
+                        .map(|(e, _)| e),
+                );
+            }
+            Ok(wires)
+        })()
+        .unwrap_or_default();
+        if let Some(p) = self.annotating.as_mut() {
+            p.b2_preview = Some((k, wires));
+        }
+    }
+
+    /// The preview wires of the result shown (empty outside Boolean2Objects).
+    pub(super) fn b2_preview_wires(&self) -> Vec<Vec<crate::tess::P3>> {
+        self.annotating
+            .as_ref()
+            .and_then(|p| p.b2_preview.as_ref())
+            .filter(|(k, _)| Some(*k) == self.annotating.as_ref().map(|p| p.cycle))
+            .map(|(_, w)| w.clone())
+            .unwrap_or_default()
+    }
+
     /// The next result in the cycle (a viewport click, or a typed `Next`).
     pub(super) fn b2_next(&mut self) -> Changed {
         self.annotation_cycle();
@@ -232,5 +276,37 @@ mod tests {
             "{:?}",
             b.hud.cmd.transcript()
         );
+    }
+
+    /// The result shown is previewed as the edges of its exact Boolean: Union spans
+    /// x 0..4, after Next A - B spans x 0..1; after Esc there is no preview. Display only:
+    /// the document and its Undo history do not change while cycling.
+    #[test]
+    fn the_result_shown_is_previewed() {
+        let mut a = app();
+        typed(&mut a, "Box\n0,0,0\n2,2,0\n1\n");
+        typed(&mut a, "Box\n1,0,0\n4,2,0\n1\n");
+        let n = a.history.authority.as_ref().unwrap().doc.undo_count();
+        a.scene.selected = vec![0, 1];
+        typed(&mut a, "Boolean2Objects\n");
+        let span = |a: &App| {
+            let w = a.b2_preview_wires();
+            assert!(!w.is_empty(), "{:?}", a.hud.cmd.transcript());
+            w.iter()
+                .flatten()
+                .fold((f64::MAX, f64::MIN), |(lo, hi), p| {
+                    (lo.min(p[0]), hi.max(p[0]))
+                })
+        };
+        let near = |(lo, hi): (f64, f64), w: (f64, f64)| {
+            (lo - w.0).abs() < 1e-6 && (hi - w.1).abs() < 1e-6
+        };
+        assert!(near(span(&a), (0.0, 4.0)), "{:?}", span(&a));
+        typed(&mut a, "Next\n");
+        assert!(near(span(&a), (0.0, 1.0)), "{:?}", span(&a));
+        assert_eq!(volumes(&a).len(), 2);
+        assert_eq!(a.history.authority.as_ref().unwrap().doc.undo_count(), n);
+        a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+        assert!(a.b2_preview_wires().is_empty());
     }
 }

@@ -242,6 +242,8 @@ pub struct PrimState {
     osnap: bool,
     /// Waiting for the host (`wanted`).
     waiting: bool,
+    /// Ellipsoid's construction mode (Diameter, Corner, FromFoci, Vertical), if any.
+    pub ellipsoid: Option<EllipsoidMode>,
     /// The host answers `wanted` itself (the native host). Otherwise Cylinder's construction
     /// modes hand off to the host compatibility path (`Unsupported`) as before.
     pub host_modes: bool,
@@ -265,6 +267,7 @@ impl Default for PrimState {
             tangent: None,
             osnap: false,
             waiting: false,
+            ellipsoid: None,
             host_modes: false,
         }
     }
@@ -322,12 +325,32 @@ pub enum Mode {
     AroundCurve,
     FitPoints,
     Tangent,
-    /// Ellipsoid (#59): a rectangle around the middle section.
+}
+
+/// Ellipsoid construction modes (reference help ellipsoid.htm / ellipse.htm). Each
+/// still ends in ONE exact `Shape::Ellipsoid`; only the way its frame and half-axes
+/// are picked differs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EllipsoidMode {
+    /// Start and end of the first axis, then the end of the second and third axes;
+    /// typed values are full axis lengths.
+    Diameter,
+    /// Two opposite corners of the base ellipse's enclosing rectangle, then the third axis.
     Corner,
-    /// Ellipsoid's `Diameter`: both ends of the first axis.
-    AxisEnds,
-    /// Ellipsoid: two foci and a point on it.
+    /// Two foci and a point on the base ellipse, then the third axis.
     FromFoci,
+    /// The base ellipse stands perpendicular to the construction plane.
+    Vertical,
+}
+
+fn ellipsoid_mode_named(name: &str) -> Option<EllipsoidMode> {
+    match name {
+        "Diameter" => Some(EllipsoidMode::Diameter),
+        "Corner" => Some(EllipsoidMode::Corner),
+        "FromFoci" => Some(EllipsoidMode::FromFoci),
+        "Vertical" => Some(EllipsoidMode::Vertical),
+        _ => None,
+    }
 }
 
 /// Document data a construction mode waits for from the host.
@@ -358,20 +381,14 @@ pub enum Supplied {
 }
 
 fn mode_named(cmd: CommandId, name: &str) -> Option<Mode> {
+    if cmd == CommandId::Ellipsoid {
+        // Its other modes are `EllipsoidMode`s.
+        return (name == "AroundCurve").then_some(Mode::AroundCurve);
+    }
     let base = has_height(cmd) || cmd == CommandId::Torus;
     let sphere = cmd == CommandId::Sphere;
     if is_pyramid(cmd) {
         return match name {
-            "Vertical" => Some(Mode::Vertical),
-            "AroundCurve" => Some(Mode::AroundCurve),
-            _ => None,
-        };
-    }
-    if cmd == CommandId::Ellipsoid {
-        return match name {
-            "Corner" => Some(Mode::Corner),
-            "Diameter" => Some(Mode::AxisEnds),
-            "FromFoci" => Some(Mode::FromFoci),
             "Vertical" => Some(Mode::Vertical),
             "AroundCurve" => Some(Mode::AroundCurve),
             _ => None,
@@ -400,9 +417,6 @@ fn mode_label(m: Mode) -> &'static str {
         Mode::AroundCurve => "AroundCurve",
         Mode::FitPoints => "FitPoints",
         Mode::Tangent => "Tangent",
-        Mode::Corner => "Corner",
-        Mode::AxisEnds => "Diameter",
-        Mode::FromFoci => "FromFoci",
     }
 }
 
@@ -435,8 +449,6 @@ fn object_names(arg: Option<&Arg>) -> Vec<String> {
     }
 }
 
-/// Ellipsoid's `MarkFoci` in its descriptor.
-const MARK_FOCI: usize = 5;
 /// Pyramid's `Flip` in its descriptor.
 const FLIP: usize = 9;
 
@@ -589,19 +601,19 @@ fn build_descriptor(cmd: CommandId) -> Descriptor {
                 o,
             )
         }
-        CommandId::Ellipsoid => {
-            let mut o = modes(&["Corner", "Diameter", "FromFoci", "Vertical", "AroundCurve"]);
-            o.push(toggle("MarkFoci", false));
-            (
-                st(&[
-                    ("Ellipsoid center:", p),
-                    ("End of first axis:", p),
-                    ("End of second axis:", d),
-                    ("End of third axis:", d),
-                ]),
-                o,
-            )
-        }
+        CommandId::Ellipsoid => (
+            st(&[
+                ("Ellipsoid center:", p),
+                ("End of first axis:", p),
+                ("End of second axis:", d),
+                ("End of third axis:", d),
+            ]),
+            {
+                let mut o = modes(&["Corner", "Diameter", "FromFoci", "Vertical", "AroundCurve"]);
+                o.push(toggle("MarkFoci", false));
+                o
+            },
+        ),
         CommandId::TruncatedCone => {
             let mut o = modes(&circle_modes);
             o.push(direction());
@@ -672,6 +684,106 @@ fn build_descriptor(cmd: CommandId) -> Descriptor {
         mode_switches: Vec::new(),
         step_options: Vec::new(),
     }
+}
+
+/// Ellipsoid's `MarkFoci` in its descriptor.
+const MARK_FOCI: usize = 5;
+
+/// Ellipsoid under a construction mode (reference help ellipse.htm steps). DERIVED:
+/// the same exact `Shape::Ellipsoid` as the default flow, in a solved right-handed frame.
+fn ellipsoid_mode_request(
+    m: EllipsoidMode,
+    a: &[Arg],
+    cplane: &CPlane,
+) -> Result<PrimitiveRequest, String> {
+    let pt = |i: usize| match a.get(i) {
+        Some(Arg::Point(p)) => Ok(*p),
+        _ => Err("Ellipsoid: missing a point".to_owned()),
+    };
+    // A distance step: a typed number (a full length under Diameter) or a pick's
+    // distance from the centre.
+    let half = |i: usize, c: [f64; 3]| match a.get(i) {
+        Some(Arg::Number(v)) if m == EllipsoidMode::Diameter => Ok(*v / 2.0),
+        Some(Arg::Number(v)) => Ok(*v),
+        Some(Arg::Point(p)) => Ok(text::dist(c, *p)),
+        _ => Err("Ellipsoid: missing a value".to_owned()),
+    };
+    let unit = |v: [f64; 3]| {
+        let l = dot(v, v).sqrt();
+        pos(l).then(|| [v[0] / l, v[1] / l, v[2] / l])
+    };
+    let flat = |v: [f64; 3]| add_scaled(v, cplane.z, -dot(v, cplane.z));
+    let mid = |p: [f64; 3], q: [f64; 3]| [0, 1, 2].map(|i| (p[i] + q[i]) / 2.0);
+    let (c, ex, ey, ez, la, lb, lc) = match m {
+        EllipsoidMode::Diameter | EllipsoidMode::Vertical => {
+            let (c, v) = if m == EllipsoidMode::Diameter {
+                let (s, e) = (pt(0)?, pt(1)?);
+                (mid(s, e), flat(sub(e, s)))
+            } else {
+                let c = pt(0)?;
+                (c, flat(sub(pt(1)?, c)))
+            };
+            let Some(ex) = unit(v) else {
+                return Err(
+                    "Ellipsoid: the first axis has no length in the construction plane".into(),
+                );
+            };
+            let la = if m == EllipsoidMode::Diameter {
+                dot(v, v).sqrt() / 2.0
+            } else {
+                dot(v, v).sqrt()
+            };
+            // Vertical: the second axis runs along the construction plane's normal.
+            let (ey, ez) = if m == EllipsoidMode::Vertical {
+                (cplane.z, cross(ex, cplane.z))
+            } else {
+                (cross(cplane.z, ex), cplane.z)
+            };
+            (c, ex, ey, ez, la, half(2, c)?, half(3, c)?)
+        }
+        EllipsoidMode::Corner => {
+            let (p, q) = (pt(0)?, pt(1)?);
+            let d = flat(sub(q, p));
+            let (la, lb) = (dot(d, cplane.x).abs() / 2.0, dot(d, cplane.y).abs() / 2.0);
+            let c = mid(p, add_scaled(p, d, 1.0));
+            (c, cplane.x, cplane.y, cplane.z, la, lb, half(2, c)?)
+        }
+        EllipsoidMode::FromFoci => {
+            let (f1, f2, q) = (pt(0)?, pt(1)?, pt(2)?);
+            let c = mid(f1, f2);
+            let la = (text::dist(q, f1) + text::dist(q, f2)) / 2.0;
+            let f = text::dist(f1, f2) / 2.0;
+            // Coincident foci: a circle in the construction plane.
+            let ex = unit(sub(f2, f1)).unwrap_or(cplane.x);
+            let n = unit(cross(ex, sub(q, c)))
+                .or_else(|| unit(cross(ex, cross(cplane.z, ex))))
+                .unwrap_or(cplane.z);
+            let lb = (la * la - f * f).max(0.0).sqrt();
+            (c, ex, cross(n, ex), n, la, lb, half(3, c)?)
+        }
+    };
+    if !(pos(la) && pos(lb) && pos(lc)) {
+        return Err(format!(
+            "Ellipsoid: every half-axis must be positive (got {}, {}, {})",
+            text::format_g(la),
+            text::format_g(lb),
+            text::format_g(lc)
+        ));
+    }
+    Ok(PrimitiveRequest {
+        command: CommandId::Ellipsoid,
+        center: c,
+        x: ex,
+        y: ey,
+        z: ez,
+        shape: Shape::Ellipsoid {
+            a: la,
+            b: lb,
+            c: lc,
+        },
+        sticky: None,
+        foci: None,
+    })
 }
 
 /// `v > 0` and not NaN.
@@ -910,44 +1022,6 @@ impl PrimState {
             }
             _ => None,
         }
-    }
-
-    /// Ellipsoid's axes in a construction mode (`None` without one).
-    fn ellipsoid_axes(
-        &self,
-        args: &[Arg],
-        cplane: &CPlane,
-    ) -> Option<Result<crate::ellipsoid_modes::Axes, &'static str>> {
-        crate::ellipsoid_modes::axes(self.mode?, args, self.around, cplane)
-    }
-
-    /// Ellipsoid's wireframe in a construction mode: the axes a click at `cursor` gives.
-    fn ellipsoid_preview(
-        &self,
-        protocol: &Protocol,
-        cursor: [f64; 3],
-        cplane: &CPlane,
-    ) -> Option<Vec<Vec<[f64; 3]>>> {
-        let mut args = protocol.args.clone();
-        args.push(Arg::Point(cursor));
-        let e = match self.ellipsoid_axes(&args, cplane) {
-            Some(Ok(e)) => e,
-            // Nothing to draw yet: the host's rubber band.
-            _ => return None,
-        };
-        let end = |i: usize| add_scaled(e.center, e.frame[i], e.half[i]);
-        if e.known == 1 {
-            // Diameter: from the picked start; else from the centre.
-            let from = match args.first() {
-                Some(Arg::Point(p)) if self.mode == Some(Mode::AxisEnds) => *p,
-                _ => e.center,
-            };
-            return Some(vec![vec![from, end(0)]]);
-        }
-        let (stage, last) = (e.known as u32, end(e.known - 1));
-        let data = [&e.center[..], &end(0), &last, &e.frame[2], &[e.half[1]]].concat();
-        let rows = narwhal_pure_core::preview_primitives::sample(5, &data, PREVIEW_SEGMENTS, stage);
-        Some(rows.unwrap_or_default())
     }
 
     /// The step of a pyramid's corner, where a typed number locks the radius.
@@ -1369,10 +1443,7 @@ impl PrimState {
                 | Mode::ThreePoint
                 | Mode::FourPoint
                 | Mode::FitPoints
-                | Mode::Tangent
-                | Mode::Corner
-                | Mode::AxisEnds
-                | Mode::FromFoci,
+                | Mode::Tangent,
             ) => None,
         }
     }
@@ -1499,8 +1570,6 @@ impl PrimState {
                     .map_err(|rc| frame_error(rc, "curve tangent and radius must be non-zero"))
             }
             Mode::Tangent => Ok(self.tangent?),
-            // Ellipsoid's own (`ellipsoid_axes`).
-            Mode::Corner | Mode::AxisEnds | Mode::FromFoci => return None,
             Mode::FitPoints => {
                 let pts = self.fit.as_ref()?;
                 if cmd == CommandId::Sphere {
@@ -1574,10 +1643,6 @@ impl PrimState {
             // 2Point  3Point  Tangent  FitPoints )". Vertical/AroundCurve stay typeable; the
             // size modes belong to the radius step.
             (CommandId::Cylinder, None, 0) => Some(&[12, 10, 6, 7, 8, 9]),
-            // As Ellipse lists them: the modes at the centre prompt, MarkFoci in FromFoci.
-            (CommandId::Ellipsoid, None, 0) => Some(&[0, 1, 2, 3, 4]),
-            (CommandId::Ellipsoid, Some(Mode::FromFoci), _) => Some(&[MARK_FOCI]),
-            (CommandId::Ellipsoid, _, _) => Some(&[]),
             // OURS: as Polygon lists them, each where it works.
             (c, mode, _) if is_pyramid(c) => Some(match (self.form, mode) {
                 (Form::Centre, None) if step == 0 => &[0, 1, 2, 3, 4, 5, 6, 7, 8],
@@ -1589,8 +1654,34 @@ impl PrimState {
                 (Form::Edge, None) if step == 0 => &[0, FLIP, 3, 4, 5],
                 (Form::Edge, _) => &[0, FLIP, 3, 4],
             }),
+            // OURS: MarkFoci shows where it works, in FromFoci.
+            (CommandId::Ellipsoid, Some(_), _) => Some(&[]),
+            (CommandId::Ellipsoid, None, _) if self.ellipsoid == Some(EllipsoidMode::FromFoci) => {
+                Some(&[MARK_FOCI])
+            }
+            (CommandId::Ellipsoid, None, _) => Some(&[0, 1, 2, 3, 4]),
             _ => None,
         }
+    }
+
+    /// Ellipsoid's wireframe in `AroundCurve`: the axes a click at `cursor` gives.
+    fn ellipsoid_around_preview(
+        &self,
+        args: &[Arg],
+        cursor: [f64; 3],
+    ) -> Option<Vec<Vec<[f64; 3]>>> {
+        let mut args = args.to_vec();
+        args.push(Arg::Point(cursor));
+        // Nothing to draw yet: the host's rubber band.
+        let e = crate::ellipsoid_around::axes(&args, self.around)?.ok()?;
+        let end = |i: usize| add_scaled(e.center, e.frame[i], e.half[i]);
+        if e.known == 1 {
+            return Some(vec![vec![e.center, end(0)]]);
+        }
+        let (stage, last) = (e.known as u32, end(e.known - 1));
+        let data = [&e.center[..], &end(0), &last, &e.frame[2], &[e.half[1]]].concat();
+        let rows = narwhal_pure_core::preview_primitives::sample(5, &data, PREVIEW_SEGMENTS, stage);
+        Some(rows.unwrap_or_default())
     }
 
     /// Tube WallThickness set at the second wall step: that wall is the first radius minus
@@ -1611,7 +1702,7 @@ impl PrimState {
         let Some(&Value::Number(t)) = protocol.option_value("WallThickness") else {
             return None;
         };
-        // The first wall, whichever way its circle was given.
+        // The first wall is the base circle, from any construction mode.
         let r1 = self.base_frame(cmd, protocol, &ctx.cplane)?.radius;
         if !(t.is_finite() && t > 0.0 && t < r1) {
             return Some(Step::stay(Some(format!(
@@ -1667,6 +1758,7 @@ impl PrimState {
                     Err(e) => Step::stay(Some(e)),
                 });
             }
+            // Only WallThickness itself answers the second wall.
             let wall = protocol.descriptor().options[pending].name == "WallThickness";
             let s = protocol.feed_text(t, ctx);
             return Ok(wall
@@ -1703,13 +1795,14 @@ impl PrimState {
                     return Ok(s);
                 }
             }
-            // Only a FromFoci ellipsoid is round about two foci.
+            // Only FromFoci has foci.
             if cmd == CommandId::Ellipsoid
-                && self.mode != Some(Mode::FromFoci)
+                && self.ellipsoid != Some(EllipsoidMode::FromFoci)
                 && matches!(protocol.match_option(t), OptionHit::Set(MARK_FOCI, _))
             {
                 return Ok(Step::stay(Some(format!(
-                    "{name}: MarkFoci belongs to FromFoci -- choose FromFoci first"
+                    "{name}: MarkFoci is not implemented outside FromFoci -- choose FromFoci \
+                     first"
                 ))));
             }
             // Only a base drawn from its side has another side to flip to.
@@ -1722,7 +1815,7 @@ impl PrimState {
                 ))));
             }
             // Tube: `WallThickness=0.5` inline at the second wall answers that wall.
-            if cmd == CommandId::Tube {
+            if cmd == CommandId::Tube && Some(protocol.step_index) == self.second_size_step(cmd) {
                 if let OptionHit::Set(i, Value::Number(_)) = protocol.match_option(t) {
                     if protocol.descriptor().options[i].name == "WallThickness" {
                         let s = protocol.feed_text(t, ctx);
@@ -1744,11 +1837,7 @@ impl PrimState {
         }
         // Cone Vertical's radius prompt: a number LOCKS the radius (MEASURED `_feed`);
         // Enter stays; the next pick sets the base.
-        if self.mode == Some(Mode::Vertical)
-            && step == 1
-            && cmd != CommandId::Ellipsoid
-            && !is_pyramid(cmd)
-        {
+        if self.mode == Some(Mode::Vertical) && step == 1 && !is_pyramid(cmd) {
             if let Some(t) = text {
                 if t.is_empty() {
                     return Ok(Step::stay(None));
@@ -1853,8 +1942,9 @@ impl PrimState {
                 _ => {}
             }
         }
-        if cmd == CommandId::Ellipsoid && protocol.step_index != step {
-            if let Some(Err(e)) = self.ellipsoid_axes(&protocol.args, &ctx.cplane) {
+        // OURS: a pick that gives Ellipsoid AroundCurve no axis ends it at once.
+        if cmd == CommandId::Ellipsoid && self.mode.is_some() && protocol.step_index != step {
+            if let Some(Err(e)) = crate::ellipsoid_around::axes(&protocol.args, self.around) {
                 return Ok(Step::finish(Some(format!("{name}: {e}"))));
             }
         }
@@ -1901,7 +1991,7 @@ impl PrimState {
             };
             if cmd == CommandId::Tube && Some(protocol.step_index) == self.height_step(cmd) {
                 return Some(Step::stay(Some(format!(
-                    "{name}: {mode} is chosen before the tube walls are committed"
+                    "{name}: {mode} is chosen before the second radius is committed"
                 ))));
             }
             // Past the base there is still the second size to take.
@@ -1936,6 +2026,51 @@ impl PrimState {
         if is_pyramid(cmd) && matches!(mode, "Star" | "Edge" | "Vertical" | "AroundCurve") {
             return Some(self.pyramid_mode(cmd, protocol, mode, ctx));
         }
+        if cmd == CommandId::Ellipsoid
+            && (!protocol.args.is_empty() || self.ellipsoid.is_some() || self.mode.is_some())
+        {
+            return Some(Step::stay(Some(format!(
+                "{name}: {mode} is chosen before the first point"
+            ))));
+        }
+        if let (CommandId::Ellipsoid, Some(m)) = (cmd, ellipsoid_mode_named(mode)) {
+            self.ellipsoid = Some(m);
+            let (p, d) = (StepKind::Point, StepKind::DistanceOrPoint);
+            let steps: [(&str, StepKind); 4] = match m {
+                EllipsoidMode::Diameter => [
+                    ("Start of first axis:", p),
+                    ("End of first axis:", p),
+                    ("End of second axis:", d),
+                    ("End of third axis:", d),
+                ],
+                EllipsoidMode::Corner => [
+                    ("First corner:", p),
+                    ("Other corner:", p),
+                    ("End of third axis:", d),
+                    ("", p),
+                ],
+                EllipsoidMode::FromFoci => [
+                    ("First focus:", p),
+                    ("Second focus:", p),
+                    ("Point on ellipse:", p),
+                    ("End of third axis:", d),
+                ],
+                EllipsoidMode::Vertical => [
+                    ("Ellipsoid center:", p),
+                    ("End of first axis:", p),
+                    ("End of second axis:", d),
+                    ("End of third axis:", d),
+                ],
+            };
+            protocol.set_steps(
+                steps
+                    .iter()
+                    .filter(|(l, _)| !l.is_empty())
+                    .map(|(l, k)| ((*l).to_owned(), *k))
+                    .collect(),
+            );
+            return Some(Step::stay(Some(format!("{name}: {mode} mode"))));
+        }
         if let Some(m) = mode_named(cmd, mode) {
             if !protocol.args.is_empty() || self.mode.is_some() {
                 return Some(Step::stay(Some(format!(
@@ -1964,8 +2099,6 @@ impl PrimState {
             };
             let on_curve = format!("{at} of {noun} on curve:");
             let mut steps: Vec<(String, StepKind)> = match m {
-                _ if cmd == CommandId::Ellipsoid => crate::ellipsoid_modes::steps(m),
-                Mode::Corner | Mode::AxisEnds | Mode::FromFoci => return None,
                 Mode::TwoPoint => vec![
                     ("Start of diameter:".into(), p),
                     ("End of diameter:".into(), p),
@@ -1987,6 +2120,7 @@ impl PrimState {
                     ("End of axis:".into(), p),
                     ("Radius:".into(), d),
                 ],
+                _ if cmd == CommandId::Ellipsoid => crate::ellipsoid_around::steps(),
                 Mode::AroundCurve => vec![
                     ("Select curve:".into(), StepKind::Objects),
                     (on_curve, p),
@@ -2050,6 +2184,45 @@ impl PrimState {
     ) -> Result<PrimitiveRequest, String> {
         let name = name_of(cmd);
         let a = &protocol.args;
+        if let (CommandId::Ellipsoid, Some(m)) = (cmd, self.ellipsoid) {
+            let marked = matches!(protocol.option_value("MarkFoci"), Some(Value::Bool(true)));
+            let foci = match (a.first(), a.get(1)) {
+                (Some(Arg::Point(f1)), Some(Arg::Point(f2)))
+                    if marked && m == EllipsoidMode::FromFoci =>
+                {
+                    Some(Box::new([*f1, *f2]))
+                }
+                _ => None,
+            };
+            let made = ellipsoid_mode_request(m, a, cplane)?;
+            return Ok(PrimitiveRequest { foci, ..made });
+        }
+        if cmd == CommandId::Ellipsoid && self.mode.is_some() {
+            let e = match crate::ellipsoid_around::axes(a, self.around) {
+                Some(Ok(e)) if e.known == 3 => e,
+                Some(Err(e)) => return Err(format!("{name}: {e}")),
+                _ => return Err(format!("{name}: missing a point")),
+            };
+            let ([x, y, z], [a, b, c]) = (e.frame, e.half);
+            if !(pos(b) && pos(c)) {
+                return Err(format!(
+                    "{name}: every half-axis must be positive (got {}, {}, {})",
+                    text::format_g(a),
+                    text::format_g(b),
+                    text::format_g(c)
+                ));
+            }
+            return Ok(PrimitiveRequest {
+                command: cmd,
+                center: e.center,
+                x,
+                y,
+                z,
+                shape: Shape::Ellipsoid { a, b, c },
+                sticky: None,
+                foci: None,
+            });
+        }
         let c = match a.first() {
             Some(Arg::Point(c)) => *c,
             _ if self.mode.is_some() => [0.0; 3],
@@ -2208,35 +2381,6 @@ impl PrimState {
             yaxis: cplane.y,
             zaxis: cplane.z,
         };
-        let ellipsoid = |center, [x, y, z]: [[f64; 3]; 3], [la, lb, lc]: [f64; 3]| {
-            if !(pos(la) && pos(lb) && pos(lc)) {
-                return Err(format!(
-                    "Ellipsoid: every half-axis must be positive (got {}, {}, {})",
-                    text::format_g(la),
-                    text::format_g(lb),
-                    text::format_g(lc)
-                ));
-            }
-            let (a, b, c) = (la, lb, lc);
-            Ok(req(center, x, y, z, Shape::Ellipsoid { a, b, c }))
-        };
-        if cmd == CommandId::Ellipsoid && self.mode.is_some() {
-            let e = match self.ellipsoid_axes(a, cplane) {
-                Some(Ok(e)) if e.known == 3 => e,
-                Some(Err(e)) => return Err(format!("{name}: {e}")),
-                _ => return Err(format!("{name}: missing a point")),
-            };
-            let marked = self.mode == Some(Mode::FromFoci)
-                && matches!(protocol.option_value("MarkFoci"), Some(Value::Bool(true)));
-            let foci = match (a.first(), a.get(1)) {
-                (Some(Arg::Point(f1)), Some(Arg::Point(f2))) if marked => {
-                    Some(Box::new([*f1, *f2]))
-                }
-                _ => None,
-            };
-            let made = ellipsoid(e.center, e.frame, e.half)?;
-            return Ok(PrimitiveRequest { foci, ..made });
-        }
         if self.mode.is_some() && !is_pyramid(cmd) {
             let f = match self.mode_frame(cmd, a, cplane) {
                 Some(Ok(f)) => f,
@@ -2393,7 +2537,26 @@ impl PrimState {
                 }
                 let ex = [v[0] / la, v[1] / la, v[2] / la];
                 let ey = cross(z, ex);
-                ellipsoid(c, [ex, ey, z], [la, val(2, c)?, val(3, c)?])?
+                let (lb, lc) = (val(2, c)?, val(3, c)?);
+                if !(pos(lb) && pos(lc)) {
+                    return Err(format!(
+                        "Ellipsoid: every half-axis must be positive (got {}, {}, {})",
+                        text::format_g(la),
+                        text::format_g(lb),
+                        text::format_g(lc)
+                    ));
+                }
+                req(
+                    c,
+                    ex,
+                    ey,
+                    z,
+                    Shape::Ellipsoid {
+                        a: la,
+                        b: lb,
+                        c: lc,
+                    },
+                )
             }
             CommandId::TruncatedCone => truncated(plain(size(1)?), 2)?,
             CommandId::Tube => tube(plain(size(1)?), 2)?,
@@ -2534,9 +2697,6 @@ impl PrimState {
             CommandId::TruncatedPyramid => {
                 return self.pyramid_preview(cmd, protocol, cursor, cplane)
             }
-            CommandId::Ellipsoid if self.mode.is_some() => {
-                return self.ellipsoid_preview(protocol, cursor, cplane)
-            }
             _ => {}
         }
         let c = a.iter().find_map(|v| match v {
@@ -2568,6 +2728,22 @@ impl PrimState {
                 let data = cat(&[&c, &x, &y, &z, &cursor, &[r]]);
                 let st = if a.len() == 1 { 1 } else { 2 };
                 cone::compute_cone(&data, n, st, u32::from(explicit && st == 2))
+            }
+            CommandId::Ellipsoid if self.mode.is_some() => {
+                return self.ellipsoid_around_preview(a, cursor)
+            }
+            // A construction mode previews its picks so far (the default flow's sampler
+            // assumes a centre first).
+            CommandId::Ellipsoid if self.ellipsoid.is_some() => {
+                let mut row: Vec<[f64; 3]> = a
+                    .iter()
+                    .filter_map(|v| match v {
+                        Arg::Point(p) => Some(*p),
+                        _ => None,
+                    })
+                    .collect();
+                row.push(cursor);
+                return Some(vec![row]);
             }
             CommandId::Ellipsoid => {
                 if a.len() == 1 {

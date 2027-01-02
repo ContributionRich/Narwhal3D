@@ -16,8 +16,8 @@
 
 use crate::engine::{Error, Input, Payload};
 use crate::protocol::{
-    strip, Arg, Context, Descriptor, OptionEvent, OptionKind, OptionSpec, Protocol, Step, StepKind,
-    Value,
+    strip, Arg, Context, Descriptor, Next, OptionEvent, OptionKind, OptionSpec, Protocol, Step,
+    StepKind, Value,
 };
 use crate::text;
 use narwhal_pure_core::pipe_options::{
@@ -234,9 +234,46 @@ pub struct PipeState {
     pending_station: Option<(f64, [f64; 3])>,
     /// The last MODE option chosen; every Pipe MODE is refused at build (MEASURED `execute`).
     mode: Option<String>,
+    /// Every selected rail is closed (the host says so): reference help (Pipe) "If the
+    /// curve is closed, pick the radius for the pipe" -- one radius, no end radius.
+    closed_rail: bool,
 }
 
 impl PipeState {
+    /// The host reports whether every selected rail is closed.
+    pub fn set_closed_rail(&mut self, protocol: &mut Protocol, closed: bool) {
+        if self.closed_rail != closed {
+            self.closed_rail = closed;
+            self.sync(protocol);
+        }
+    }
+
+    /// On a closed rail the end sizes are the start sizes: they are filled in, never asked.
+    fn skip_end_sizes(&self, protocol: &mut Protocol, step: Step) -> Step {
+        if !self.closed_rail || step.next != Next::Continue {
+            return step;
+        }
+        let mut step = step;
+        while !protocol.has_pending_option() && protocol.args.len() == protocol.step_index {
+            let from = match self.role(protocol) {
+                Role::End => 1,
+                Role::SecondEnd => 2,
+                _ => break,
+            };
+            let Some(v) = number(protocol.args.get(from)) else {
+                break;
+            };
+            let next = protocol.advance_arg(Arg::Number(v));
+            if next.next != Next::Continue {
+                return next;
+            }
+            if step.message.is_none() {
+                step.message = next.message;
+            }
+        }
+        step
+    }
+
     fn size_mode(&self) -> PipeSizeMode {
         if self.diameter {
             PipeSizeMode::Diameter
@@ -284,13 +321,20 @@ impl PipeState {
             None => "0.500".into(),
         };
         let station = self.pending_station.map(|_| self.station_default(protocol));
-        protocol.set_steps(steps(
+        let mut all = steps(
             self.multiple,
             self.thick,
             self.diameter,
             second_default,
             station,
-        ));
+        );
+        if self.closed_rail {
+            // Reference help (Pipe): a closed curve takes one radius.
+            let default = if self.diameter { "2.000" } else { "1.000" };
+            let noun = if self.diameter { "Diameter" } else { "Radius" };
+            all[1].0 = format!("{noun} <{default}>:");
+        }
+        protocol.set_steps(all);
     }
 
     /// MEASURED `PipeCmd._enter_default` (None: Enter cancels).
@@ -321,6 +365,7 @@ impl PipeState {
             Input::Enter => self.text(protocol, "", ctx),
             Input::Text(t) | Input::TextWithCursor(t, _) => self.text(protocol, t, ctx),
         };
+        let step = self.skip_end_sizes(protocol, step);
         self.sync(protocol);
         Ok(step)
     }

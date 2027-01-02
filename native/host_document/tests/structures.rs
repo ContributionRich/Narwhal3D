@@ -519,3 +519,46 @@ fn hidden_locked_colour_and_material_edits_save() {
     assert_eq!(again.object_material(oid(1), None).unwrap(), None);
     assert_eq!(again.object(oid(3)).unwrap().attributes.mode, MODE_HIDDEN);
 }
+
+#[test]
+fn purge_tables_chooses_what_goes() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("st-purge-tables");
+    let src = fixture(&s);
+    let mut doc = Document::open_3dm(&src).unwrap();
+    let mut tx = doc.begin("Group");
+    let empty = tx.add_group("Empty").unwrap();
+    let template = tx.document().layers()[0].clone();
+    tx.add_layer(narwhal_host_document::Layer {
+        id: narwhal_host_document::Id::new_random(),
+        name: "Spare".into(),
+        parent: narwhal_host_document::Id::NIL,
+        ..template
+    })
+    .unwrap();
+    tx.commit();
+    let layers = doc.layers().len();
+    // Groups=No and Layers=No: the empty group and every layer stay.
+    let mut tx = doc.begin("Purge");
+    let r = tx
+        .purge_tables(narwhal_host_document::PurgeTables {
+            groups: false,
+            layers: false,
+            ..Default::default()
+        })
+        .unwrap();
+    tx.commit();
+    assert!(r.groups.is_empty() && r.layers.is_empty());
+    assert!(doc.group(empty).is_some());
+    assert_eq!(doc.layers().len(), layers);
+    // The default purges the empty group (not the groups that hold objects).
+    let mut tx = doc.begin("Purge");
+    let r = tx.purge_tables(Default::default()).unwrap();
+    tx.commit();
+    assert_eq!(r.groups, vec![empty]);
+    assert!(!r.layers.is_empty(), "the spare layer goes by default");
+    assert!(doc.group(empty).is_none());
+    assert!(doc.group(tid(0xBB, 1)).is_some());
+}
