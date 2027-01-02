@@ -50,6 +50,7 @@ pub mod layouts;
 pub mod properties;
 pub mod read_only_model;
 pub mod states;
+pub mod subd;
 pub mod vector_import;
 pub use audit::{AuditIssue, AuditKind};
 pub use iges::IgesOptions;

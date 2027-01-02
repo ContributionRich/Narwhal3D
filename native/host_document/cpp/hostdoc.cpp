@@ -1732,6 +1732,215 @@ uint8_t* nhd_subd_is_solid_v1(const uint8_t* bytes, size_t n, size_t* size, char
     return r;
 }
 
+
+// ---- SubD cage shim (SubD S3): openNURBS ON_SubD is the file format and the parity oracle
+// of native/subd_core. Tags cross as codes: vertex 0 Smooth, 1 Crease, 2 Corner, 3 Dart;
+// edge 0 Smooth (ON SmoothX included: it is derived), 1 Crease.
+
+static uint8_t subd_vertex_code(ON_SubDVertexTag t) {
+    switch (t) {
+    case ON_SubDVertexTag::Smooth: return 0;
+    case ON_SubDVertexTag::Crease: return 1;
+    case ON_SubDVertexTag::Corner: return 2;
+    case ON_SubDVertexTag::Dart: return 3;
+    default: throw std::runtime_error("a SubD vertex has no tag");
+    }
+}
+
+static uint8_t subd_edge_code(ON_SubDEdgeTag t) {
+    switch (t) {
+    case ON_SubDEdgeTag::Smooth:
+    case ON_SubDEdgeTag::SmoothX: return 0;
+    case ON_SubDEdgeTag::Crease: return 1;
+    default: throw std::runtime_error("a SubD edge has no tag");
+    }
+}
+
+// The SubD the cage record v1 can hold: its level-0 control net, nothing else. Semi-sharp
+// creases (ON_SubDEdgeSharpness) and a higher active level are refused by name.
+static std::unique_ptr<ON_SubD> cage_subd(const uint8_t* bytes, size_t n) {
+    auto d = typed_from<ON_SubD>(Bytes(bytes, bytes + n), "SubD");
+    if (d->HasSharpEdges())
+        throw std::runtime_error("the SubD has semi-sharp creases, which the cage record v1 cannot hold");
+    if (d->ActiveLevelIndex() != 0)
+        throw std::runtime_error("the SubD's active level is not its control net (level 0)");
+    return d;
+}
+
+// The level-0 control net: u32 vertices, each u32 id, u8 tag, 3 f64; u32 edges, each u32 id,
+// u32 v0 id, u32 v1 id, u8 tag; u32 faces, each u32 id, u32 corners, the corner vertex ids.
+uint8_t* nhd_subd_cage_v1(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto d = cage_subd(bytes, n);
+        Out o;
+        o.u32(d->VertexCount());
+        ON_SubDVertexIterator vit = d->VertexIterator();
+        for (const ON_SubDVertex* v = vit.FirstVertex(); v; v = vit.NextVertex()) {
+            o.u32(v->m_id);
+            o.u8(subd_vertex_code(v->m_vertex_tag));
+            for (int k = 0; k < 3; ++k) o.f64(v->m_P[k]);
+        }
+        o.u32(d->EdgeCount());
+        ON_SubDEdgeIterator eit = d->EdgeIterator();
+        for (const ON_SubDEdge* e = eit.FirstEdge(); e; e = eit.NextEdge()) {
+            if (!e->m_vertex[0] || !e->m_vertex[1]) throw std::runtime_error("a SubD edge lacks a vertex");
+            o.u32(e->m_id);
+            o.u32(e->m_vertex[0]->m_id);
+            o.u32(e->m_vertex[1]->m_id);
+            o.u8(subd_edge_code(e->m_edge_tag));
+        }
+        o.u32(d->FaceCount());
+        ON_SubDFaceIterator fit = d->FaceIterator();
+        for (const ON_SubDFace* f = fit.FirstFace(); f; f = fit.NextFace()) {
+            o.u32(f->m_id);
+            const unsigned c = f->EdgeCount();
+            o.u32(c);
+            for (unsigned i = 0; i < c; ++i) {
+                const ON_SubDVertex* v = f->Vertex(i);
+                if (!v) throw std::runtime_error("a SubD face lacks a corner");
+                o.u32(v->m_id);
+            }
+        }
+        r = give(o.b, size);
+    });
+    return r;
+}
+
+// The ON_SubD of a cage: vertices (3 f64 each) with their tag codes, edges (vertex index
+// pairs) with crease codes, faces as corner counts and corner vertex indices. Smooth edges
+// are left for openNURBS to tag (Smooth or SmoothX); every vertex keeps the tag it is given,
+// and a tag openNURBS changes is refused. The result is the SubD archive.
+uint8_t* nhd_subd_from_cage_v1(const double* points, const uint8_t* vertex_tags, uint32_t vertex_count,
+                               const uint32_t* edge_vertices, const uint8_t* edge_creases,
+                               uint32_t edge_count, const uint32_t* face_sizes, uint32_t face_count,
+                               const uint32_t* face_corners, size_t corner_count, size_t* size,
+                               char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        static const ON_SubDVertexTag vtag[4] = {ON_SubDVertexTag::Smooth, ON_SubDVertexTag::Crease,
+                                                 ON_SubDVertexTag::Corner, ON_SubDVertexTag::Dart};
+        ON_SubD d;
+        std::vector<ON_SubDVertex*> vs(vertex_count);
+        for (uint32_t i = 0; i < vertex_count; ++i) {
+            if (vertex_tags[i] > 3) throw std::runtime_error("unknown SubD vertex tag");
+            for (int k = 0; k < 3; ++k)
+                if (!std::isfinite(points[3 * i + k])) throw std::runtime_error("a cage point is not finite");
+            vs[i] = d.AddVertex(vtag[vertex_tags[i]], points + 3 * i);
+            if (!vs[i]) throw std::runtime_error("openNURBS refused a cage vertex");
+        }
+        std::map<std::pair<uint32_t, uint32_t>, ON_SubDEdge*> edges;
+        for (uint32_t i = 0; i < edge_count; ++i) {
+            const uint32_t a = edge_vertices[2 * i], b = edge_vertices[2 * i + 1];
+            if (a >= vertex_count || b >= vertex_count || a == b)
+                throw std::runtime_error("a cage edge names a missing vertex");
+            if (edge_creases[i] > 1) throw std::runtime_error("unknown SubD edge tag");
+            ON_SubDEdge* e = d.AddEdge(edge_creases[i] ? ON_SubDEdgeTag::Crease : ON_SubDEdgeTag::Unset,
+                                       vs[a], vs[b]);
+            if (!e) throw std::runtime_error("openNURBS refused a cage edge");
+            if (!edges.emplace(std::make_pair(std::min(a, b), std::max(a, b)), e).second)
+                throw std::runtime_error("the cage repeats an edge");
+        }
+        size_t at = 0;
+        for (uint32_t f = 0; f < face_count; ++f) {
+            const uint32_t c = face_sizes[f];
+            if (c < 3 || c > corner_count - at) throw std::runtime_error("a cage face is truncated");
+            ON_SimpleArray<ON_SubDEdgePtr> loop(static_cast<int>(c));
+            for (uint32_t i = 0; i < c; ++i) {
+                const uint32_t a = face_corners[at + i], b = face_corners[at + (i + 1) % c];
+                auto e = edges.find(std::make_pair(std::min(a, b), std::max(a, b)));
+                if (e == edges.end()) throw std::runtime_error("a cage face uses an edge the cage lacks");
+                const ON__UINT_PTR dir = e->second->m_vertex[0] == vs[a] ? 0 : 1;
+                loop.Append(ON_SubDEdgePtr::Create(e->second, dir));
+            }
+            if (!d.AddFace(loop)) throw std::runtime_error("openNURBS refused a cage face");
+            at += c;
+        }
+        if (at != corner_count) throw std::runtime_error("the cage has corners no face uses");
+        d.UpdateAllTagsAndSectorCoefficients(true);
+        ON_SubDVertexIterator vit = d.VertexIterator();
+        uint32_t i = 0;
+        for (const ON_SubDVertex* v = vit.FirstVertex(); v; v = vit.NextVertex(), ++i)
+            if (i >= vertex_count || subd_vertex_code(v->m_vertex_tag) != vertex_tags[i])
+                throw std::runtime_error("openNURBS does not accept the cage's vertex tags");
+        if (!d.IsValid()) throw std::runtime_error("openNURBS finds the cage SubD invalid");
+        const Bytes a = archive_of(d);
+        Out o;
+        o.bytes(a.data(), a.size());
+        r = give(o.b, size);
+    });
+    return r;
+}
+
+// The openNURBS geometry hash (ids, topology, creases, vertex tags, control points): two SubDs
+// with the same hash have the same surface. 60 bytes: vertex, edge and face SHA-1.
+uint8_t* nhd_subd_geometry_hash_v1(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto d = typed_from<ON_SubD>(Bytes(bytes, bytes + n), "SubD");
+        const ON_SubDHash h = d->SubDHash(ON_SubDHashType::Geometry, true);
+        Out o;
+        o.bytes(h.VertexHash().m_digest, 20);
+        o.bytes(h.EdgeHash().m_digest, 20);
+        o.bytes(h.FaceHash().m_digest, 20);
+        r = give(o.b, size);
+    });
+    return r;
+}
+
+// The limit-surface oracle: for each level 0..=levels (GlobalSubdivide), u32 vertices, each
+// u32 id, u8 tag, 3 f64 control point, 3 f64 limit point, u32 id of the sector face, 3 f64
+// limit normal in that sector (the vertex's first face).
+uint8_t* nhd_subd_limit_v1(const uint8_t* bytes, size_t n, uint32_t levels, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        if (levels > 4) throw std::runtime_error("at most 4 subdivision levels");
+        auto d = cage_subd(bytes, n);
+        Out o;
+        for (uint32_t level = 0; level <= levels; ++level) {
+            if (level > 0 && !d->GlobalSubdivide(1)) throw std::runtime_error("openNURBS could not subdivide");
+            o.u32(d->VertexCount());
+            ON_SubDVertexIterator vit = d->VertexIterator();
+            for (const ON_SubDVertex* v = vit.FirstVertex(); v; v = vit.NextVertex()) {
+                const ON_SubDFace* f = v->Face(0);
+                if (!f) throw std::runtime_error("a SubD vertex has no face");
+                const ON_3dPoint p = v->SurfacePoint();
+                const ON_3dVector nrm = v->SurfaceNormal(f, false);
+                if (!p.IsValid() || !nrm.IsValid()) throw std::runtime_error("openNURBS has no limit point");
+                o.u32(v->m_id);
+                o.u8(subd_vertex_code(v->m_vertex_tag));
+                for (int k = 0; k < 3; ++k) o.f64(v->m_P[k]);
+                for (int k = 0; k < 3; ++k) o.f64(p[k]);
+                o.u32(f->m_id);
+                for (int k = 0; k < 3; ++k) o.f64(nrm[k]);
+            }
+        }
+        r = give(o.b, size);
+    });
+    return r;
+}
+
+// Reference SubDs made by openNURBS itself, not from a cage (ON_SubD::CreateSubDBox): the
+// box with 8 corners (24 f64, bottom quad then top), face counts and edge sharpness (0
+// smooth, above 4 a crease; between: semi-sharp). The archive.
+uint8_t* nhd_subd_reference_box_v1(const double* corners, uint32_t x, uint32_t y, uint32_t z,
+                                   double sharpness, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        ON_3dPoint c[8];
+        for (int i = 0; i < 8; ++i) c[i] = ON_3dPoint(corners + 3 * i);
+        ON_SubD d;
+        const bool ok = sharpness > ON_SubDEdgeSharpness::MaximumValue
+            ? ON_SubD::CreateSubDBox(c, ON_SubDEdgeTag::Crease, x, y, z, &d) != nullptr
+            : ON_SubD::CreateSubDBox(c, sharpness, x, y, z, &d) != nullptr;
+        if (!ok) throw std::runtime_error("openNURBS made no SubD box");
+        const Bytes a = archive_of(d);
+        Out o;
+        o.bytes(a.data(), a.size());
+        r = give(o.b, size);
+    });
+    return r;
+}
 // SplitMeshEdge (#1592), InsertPoint (#1789): the mesh with one vertex appended at the sum of
 // weights[i] times its vertices corners[i] (two on an edge, three in a face; positive weights
 // with the sum 1), its normal, colour, texture coordinates, surface parameter and curvature

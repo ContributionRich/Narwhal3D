@@ -21,6 +21,8 @@ serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
 base64 = "=0.22.1"
 # the app's proxy weld (bridge._weld_tessellation), bit-identical
 narwhal-pure-core = { path = "../pure_core", default-features = false }
+# SubD control cage (SubD S3: the ON_SubD shim in src/subd.rs)
+narwhal-subd-core = { path = "../subd_core" }
 
 [workspace]
 
