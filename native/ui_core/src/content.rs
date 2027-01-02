@@ -702,6 +702,13 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Dimension", "", "hatchbase", "Hatch Base Point"),
     ("Edit", "Blocks", "block", "Create Block Definition"),
     ("Edit", "Blocks", "explodeblock", "Explode Block"),
+    // #2012-#2017. Reference help: Edit > Blocks > Reset Block Scale; OURS the others.
+    ("Edit", "Blocks", "blockresetscale", "Reset Block Scale"),
+    ("Edit", "Blocks", "replaceblock", "Replace Block"),
+    ("Edit", "Blocks", "createuniqueblock", "Create Unique Block"),
+    ("Edit", "Blocks", "selblockinstance", "Select Block Instances"),
+    ("Edit", "Blocks", "selblockinstancenamed", "Select Block Instances by Name"),
+    ("Edit", "Blocks", "selmirroredblocks", "Select Mirrored Blocks"),
     ("Dimension", "", "dimvolume", "Volume Dimension"),
     ("Drafting", "", "balloon", "Balloon"),
     ("View", "Camera and Viewports", "flatshade", "Flat Shade"),

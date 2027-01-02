@@ -194,6 +194,8 @@ mod selection_measure_tests;
 mod session_prompt;
 mod set_linetype;
 mod setcmds;
+// SelBlockInstance ... BlockResetScale (#2012-#2017).
+mod blockcmds;
 // SelVolumeObject (#1739).
 mod sel_volume_object;
 mod shape_cmds;
@@ -418,6 +420,8 @@ pub struct App {
     capture_draft: picture::Capture,
     /// A running annotation command (Text, Leader, Dim*).
     annotating: Option<annot::Pending>,
+    /// The block instance commands (#2012-#2017).
+    blockc: blockcmds::State,
     /// Text's Height option, remembered for the session (default 1).
     text_height: f64,
     tooling: Option<measure::Pending>,
@@ -1550,6 +1554,13 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     // Block, ExplodeBlock: `annot` (host_document create_block / explode).
     "Block",
     "ExplodeBlock",
+    // SelBlockInstance ... BlockResetScale (#2012-#2017): `blockcmds`.
+    "SelBlockInstance",
+    "SelBlockInstanceNamed",
+    "SelMirroredBlocks",
+    "CreateUniqueBlock",
+    "ReplaceBlock",
+    "BlockResetScale",
     "Hatch",
     "ImportAnnotationStyles",
     "LayerStateManager",
@@ -2132,6 +2143,13 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     // Block, ExplodeBlock: `annot`.
     "block",
     "explodeblock",
+    // #2012-#2017: `blockcmds`.
+    "selblockinstance",
+    "selblockinstancenamed",
+    "selmirroredblocks",
+    "createuniqueblock",
+    "replaceblock",
+    "blockresetscale",
     "scaletextheight",
     // SelBoundary (#1728): `sel_boundary`.
     "selboundary",
@@ -3109,6 +3127,7 @@ impl App {
             capture: None,
             capture_draft: Default::default(),
             annotating: None,
+            blockc: Default::default(),
             text_height: 1.0,
             tooling: None,
             evaluate_options: Default::default(),
@@ -5238,6 +5257,7 @@ impl App {
             || self.picturing.is_some()
             || self.picture_wait
             || self.annotating.is_some()
+            || self.blockc.pending.is_some()
             || self.tooling.is_some()
             || self.crv_tool.is_some()
             || self.tangent.is_some()
@@ -7074,6 +7094,9 @@ impl App {
         if let Some(c) = self.annotation_command(word) {
             return c;
         }
+        if let Some(c) = self.block_command(word) {
+            return c;
+        }
         if let Some(c) = self.tool_command(word) {
             return c;
         }
@@ -8272,6 +8295,7 @@ impl App {
             || self.picturing.is_some()
             || self.picture_wait
             || self.annotating.is_some()
+            || self.blockc.pending.is_some()
             || self.tooling.is_some()
             || self.crv_tool.is_some()
             || self.tangent.is_some()
@@ -8671,6 +8695,12 @@ impl App {
                 self.sync();
                 c
             }
+            Action::Run(line) if self.blockc.pending.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.block_input(&line);
+                self.sync();
+                c
+            }
             Action::Run(line) if self.annotating.is_some() => {
                 self.hud.cmd.clear();
                 let c = self.annotation_input(&line);
@@ -8930,6 +8960,7 @@ impl App {
                 self.picture_cancel()
             }
             Action::Cancel if self.annotating.is_some() => self.annotation_cancel(),
+            Action::Cancel if self.blockc.pending.is_some() => self.block_cancel(),
             Action::Cancel if self.tooling.is_some() => self.tool_cancel(),
             Action::Cancel if self.crv_tool.is_some() => self.curve_tool_escape(),
             Action::Cancel if self.tangent.is_some() => self.tangent_cancel(),
@@ -10494,6 +10525,11 @@ impl App {
             }
             Click::Viewport if self.hatch_picking_regions() => {
                 let c = self.hatch_region_click(x, y);
+                self.sync();
+                c
+            }
+            Click::Viewport if self.blockc.pending.is_some() => {
+                let c = self.block_click(x, y);
                 self.sync();
                 c
             }
