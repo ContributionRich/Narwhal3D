@@ -945,6 +945,19 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "the public allowlist includes #669 annotation and dimension style bundles",
+        &[
+            "native/host_document/cpp/annotation_bundle.inc",
+            "native/host_document/cpp/annotation_bundle_fixture.inc",
+            "native/host_document/include/narwhal_annotation_bundle.h",
+            "native/host_document/src/annotation_bundle.rs",
+            "native/host_document/src/annotation_bundle_abi.rs",
+            "native/host_document/tests/annotation_bundle.rs",
+            "native/host_document/tests/annotation_bundle_abi.rs",
+            "native/narwhal_host/tests/annotation_bundle.rs",
+        ],
+    ),
+    (
         "the public allowlist includes the selected-object 3DM dependency-closure writer closure",
         &[
             "native/document_mirror/include/narwhal_selected_archive.h",

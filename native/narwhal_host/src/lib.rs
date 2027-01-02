@@ -4,6 +4,9 @@
 //! objects with the selection core. Display data only: the document's exact NURBS
 //! geometry is never replaced by the meshes and polylines drawn here.
 
+/// Annotation and dimension style bundles and their C interface (#669).
+pub use narwhal_host_document::{annotation_bundle, annotation_bundle_abi};
+
 pub mod ai;
 pub mod ai_export;
 pub mod app;
