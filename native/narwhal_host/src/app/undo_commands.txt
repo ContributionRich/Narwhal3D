@@ -51,6 +51,11 @@ exact TCone;0,0,0;2;0,0,3;1
 exact Tube;0,0,0;2;1;3
 exact Pyramid;0,0,0;2,0,0;3
 exact TruncatedPyramid;0,0,0;2,0,0;3;1
+exact Pyramid;Star;0,0,0;2,0,0;1;3
+exact TruncatedPyramid;Edge;0,0,0;2,0,0;3;1
+exact Pyramid;Vertical;0,0,0;2,0,0;3
+exact Pyramid;DirectionConstraint=None;0,0,0;2,0,0;3,0,4
+exact Torus;FixInnerDimension=Yes;0,0,0;3;5
 exact Paraboloid;0,0,1;0,0,0;1,0,0
 exact SrfPt;0,0,0;2,0,0;2,2,0;0,2,1
 exact SrfPtGrid;2;2;0,0,0;0,1,0;1,0,0;1,1,0

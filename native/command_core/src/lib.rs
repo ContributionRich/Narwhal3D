@@ -57,6 +57,7 @@ pub mod polygon;
 pub mod polyline;
 pub mod primitives;
 pub mod protocol;
+mod pyramid_modes;
 pub mod rectangle;
 pub mod revolve;
 pub mod selection;
