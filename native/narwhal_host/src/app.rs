@@ -8239,9 +8239,8 @@ impl App {
         }
         let command = crate::select::command(&name)?;
         let locked: Vec<[u8; 16]> = self.pick_blocked();
-        let mut facts = crate::select::facts_with_closed(&self.scene.doc, &locked, &|id| {
-            self.brep_airtight(id)
-        });
+        let mut facts =
+            crate::select::facts_with_closed(&self.scene.doc, &locked, &|id| self.shape_facts(id));
         self.mark_subds(&mut facts);
         self.apply_filter(&name, command, &facts)
     }
@@ -8352,14 +8351,34 @@ impl App {
     }
 
     /// A brep's IsSolid from its exact master's `airtight` (None: no master).
-    fn brep_airtight(&self, id: &[u8; 16]) -> Option<bool> {
-        let d = &self.history.authority.as_ref()?.doc;
-        d.object(narwhal_host_document::Id(*id))?
-            .master
-            .as_ref()?
-            .summary
-            .get("airtight")?
-            .as_bool()
+    /// The selection filters' facts from an object's exact master summary; an exact shape
+    /// without a stored master (a recipe) is measured from its replayed OCCT shape.
+    fn shape_facts(&self, id: &[u8; 16]) -> crate::select::ShapeFacts {
+        let Some(a) = self.history.authority.as_ref() else {
+            return Default::default();
+        };
+        let hid = narwhal_host_document::Id(*id);
+        let Some(o) = a.doc.object(hid) else {
+            return Default::default();
+        };
+        if let Some(m) = &o.master {
+            return crate::select::ShapeFacts::from_summary(&m.summary);
+        }
+        let solid = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .any(|x| x.id == *id && matches!(x.geometry, Geometry::Solid(_)));
+        if !solid {
+            return Default::default();
+        }
+        a.doc
+            .exact_shape_of(hid)
+            .ok()
+            .and_then(|b| narwhal_host_document::Master::measure(b).ok())
+            .map(|m| crate::select::ShapeFacts::from_summary(&m.summary))
+            .unwrap_or_default()
     }
 
     /// The name of whatever owns the command line (a command or one of the host's
@@ -21475,6 +21494,132 @@ mod typed_selection {
             .transcript()
             .iter()
             .any(|l| l.contains("could not be read")));
+    }
+
+    fn sel_names(a: &mut App, c: &str) -> Vec<u32> {
+        a.scene.selected.clear();
+        typed(a, &format!("{c}\n"));
+        a.scene.selected.clone()
+    }
+
+    fn push_curve(a: &mut App, id: u8, c: crate::document::NurbsCurve) {
+        a.scene.doc.objects.push(crate::document::Object {
+            id: [id; 16],
+            color: crate::edit::DEFAULT_COLOR,
+            geometry: Geometry::Curve(c),
+        });
+    }
+
+    fn cubic(points: &[[f64; 3]], knots: Vec<f64>) -> crate::document::NurbsCurve {
+        crate::document::NurbsCurve {
+            order: 4,
+            knots,
+            cvs: points
+                .iter()
+                .flat_map(|p| [p[0], p[1], p[2], 1.0])
+                .collect(),
+            rational: false,
+        }
+    }
+
+    /// Reference help (SelClosedCrv): a periodic closed curve is closed, though its
+    /// wrapped control points make the first and last differ.
+    #[test]
+    fn a_periodic_curve_is_closed() {
+        let mut a = four_views();
+        let sq = [
+            [0.0, 0.0, 0.0],
+            [4.0, 0.0, 0.0],
+            [4.0, 4.0, 0.0],
+            [0.0, 4.0, 0.0],
+        ];
+        let wrapped = [sq[0], sq[1], sq[2], sq[3], sq[0], sq[1], sq[2]];
+        push_curve(&mut a, 1, cubic(&wrapped, (0..9).map(f64::from).collect()));
+        push_curve(&mut a, 2, cubic(&sq, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]));
+        assert_eq!(sel_names(&mut a, "SelClosedCrv"), vec![0]);
+        assert_eq!(sel_names(&mut a, "SelOpenCrv"), vec![1]);
+    }
+
+    /// Reference help (SelLine): a straight curve of higher degree is a line with up to
+    /// four control points, not with five.
+    #[test]
+    fn a_straight_cubic_is_a_line_up_to_four_points() {
+        let mut a = four_views();
+        let p = |x: f64| [x, 1.0, 0.0];
+        push_curve(
+            &mut a,
+            1,
+            cubic(
+                &[p(0.0), p(1.0), p(2.0), p(3.0)],
+                vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            ),
+        );
+        push_curve(
+            &mut a,
+            2,
+            cubic(
+                &[p(0.0), p(1.0), p(2.0), p(3.0), p(4.0)],
+                vec![0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0],
+            ),
+        );
+        assert_eq!(sel_names(&mut a, "SelLine"), vec![0]);
+        assert_eq!(sel_names(&mut a, "SelPolyline"), Vec::<u32>::new());
+    }
+
+    /// Reference help: the surface filters classify exact shapes by their real topology.
+    /// 0 a planar square (one open plane), 1 a sphere (one closed face), 2 a closed cone
+    /// (two faces).
+    #[cfg(feature = "exact")]
+    #[test]
+    fn exact_shapes_are_classified_by_their_topology() {
+        extern "C" {
+            fn narwhal_geometry_core_kernel_cmds_fixture_v1(
+                kind: u32,
+                size: f64,
+                output: *mut u8,
+                capacity: usize,
+            ) -> i64;
+        }
+        let mut a = four_views();
+        a.ensure_authority().unwrap();
+        for kind in [0, 2, 1] {
+            let call = |o: *mut u8, c: usize| unsafe {
+                narwhal_geometry_core_kernel_cmds_fixture_v1(kind, 0.0, o, c)
+            };
+            let n = call(std::ptr::null_mut(), 0);
+            let mut b = vec![0u8; n as usize];
+            assert_eq!(call(b.as_mut_ptr(), b.len()), n);
+            let g = Geometry::Solid(crate::exact::Source::Master(b));
+            a.history.add(&mut a.scene.doc, g).unwrap();
+        }
+        a.scene.rebuild();
+        a.sync();
+        assert_eq!(sel_names(&mut a, "SelSrf"), vec![0, 1]);
+        assert_eq!(sel_names(&mut a, "SelPolysrf"), vec![2]);
+        assert_eq!(sel_names(&mut a, "SelClosedSrf"), vec![1]);
+        assert_eq!(sel_names(&mut a, "SelOpenSrf"), vec![0]);
+        assert_eq!(sel_names(&mut a, "SelPlanarSrf"), vec![0]);
+        assert_eq!(sel_names(&mut a, "SelClosedPolysrf"), vec![2]);
+        assert_eq!(sel_names(&mut a, "SelOpenPolysrf"), Vec::<u32>::new());
+        // The trim state of an exact face is not read: neither trim filter takes it.
+        assert_eq!(sel_names(&mut a, "SelTrimmedSrf"), Vec::<u32>::new());
+        assert_eq!(sel_names(&mut a, "SelUntrimmedSrf"), Vec::<u32>::new());
+        // EvaluateUVPt on the sphere (r 2 at the origin): its equator a quarter turn
+        // from the seam.
+        a.scene.selected = vec![1];
+        typed(&mut a, "EvaluateUVPt\n0,2,0\n");
+        let said = a.hud.cmd.transcript().last().cloned().unwrap_or_default();
+        assert!(
+            said.starts_with("Surface parameters: u = 1.570796, v = 0.000000")
+                && said.ends_with("Point = (0.000000, 2.000000, 0.000000)"),
+            "{said}"
+        );
+        typed(&mut a, "EvaluateUVPt\nNormalized=Yes\n0,-2,0\n");
+        let said = a.hud.cmd.transcript().last().cloned().unwrap_or_default();
+        assert!(
+            said.starts_with("Surface normalized parameters: u = 0.750000, v = 0.500000"),
+            "{said}"
+        );
     }
 
     /// Lines 0 (0,0)-(4,0) and 1 (2,3)-(6,3) in the Top view.

@@ -931,6 +931,58 @@ fn face_frame(bytes: &[u8], mode: u32, point: P3) -> Result<Option<[P3; 4]>, Str
     Ok(Some([v(0), v(3), v(6), v(9)]))
 }
 
+/// EvaluateUVPt on an exact shape: on the face of BinTools `bytes` nearest `point`
+/// (geometry_core `nearest_face_v1` mode 4) the point at the foot's (u, v), that (u, v),
+/// the face's underlying surface domain `[u0, u1, v0, v1]` and the distance, or `None`
+/// when no face query completes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FaceUv {
+    pub point: P3,
+    pub uv: [f64; 2],
+    pub domain: [f64; 4],
+    pub distance: f64,
+}
+
+#[cfg(feature = "exact")]
+pub fn nearest_face_uv(bytes: &[u8], point: P3) -> Result<Option<FaceUv>, String> {
+    extern "C" {
+        fn narwhal_geometry_core_nearest_face_v1(
+            data: *const u8,
+            length: usize,
+            mode: u32,
+            point: *const f64,
+            out: *mut f64,
+        ) -> i64;
+    }
+    let mut r = [0f64; 13];
+    let status = unsafe {
+        narwhal_geometry_core_nearest_face_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            4,
+            point.as_ptr(),
+            r.as_mut_ptr(),
+        )
+    };
+    if status < 0 {
+        return Err(format!("native nearest face refused ({status})"));
+    }
+    if status != 1 {
+        return Ok(None);
+    }
+    Ok(Some(FaceUv {
+        point: [r[0], r[1], r[2]],
+        uv: [r[3], r[4]],
+        domain: [r[5], r[6], r[7], r[8]],
+        distance: r[9],
+    }))
+}
+
+#[cfg(not(feature = "exact"))]
+pub fn nearest_face_uv(_: &[u8], _: P3) -> Result<Option<FaceUv>, String> {
+    Err("exact solids need the exact build".into())
+}
+
 #[cfg(not(feature = "exact"))]
 pub fn nearest_face_frame(_: &[u8], _: P3) -> Result<Option<[P3; 4]>, String> {
     Err("exact solids need the exact build".into())

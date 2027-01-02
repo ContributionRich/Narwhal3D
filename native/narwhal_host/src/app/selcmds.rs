@@ -706,7 +706,8 @@ impl App {
 
     fn selc_facts(&self, command: u32) -> (Vec<ObjectFacts>, Vec<String>, Vec<String>) {
         let locked: Vec<[u8; 16]> = self.pick_blocked();
-        let mut facts = crate::select::facts(&self.scene.doc, &locked);
+        let mut facts =
+            crate::select::facts_with_closed(&self.scene.doc, &locked, &|id| self.shape_facts(id));
         self.mark_subds(&mut facts);
         let doc = self.history.authority.as_ref().map(|a| &a.doc);
         let layers: Vec<hd::Id> =
@@ -1243,7 +1244,7 @@ impl App {
                     let closed = known && f.flags & sel::OBJECT_CLOSED != 0;
                     match &o.geometry {
                         Geometry::Mesh { .. } => closed,
-                        _ => self.brep_airtight(&o.id).unwrap_or(closed),
+                        _ => self.shape_facts(&o.id).closed.unwrap_or(closed),
                     }
                 }
                 (sel::SELECT_SOLIDS, _) => false,
