@@ -1765,6 +1765,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     // #1847: another name of AlignVertices (`curves1`).
     "AlignMeshVertices",
     "MatchMeshEdge",
+    // Slide (#1991): `curves1::slide`.
+    "Slide",
     "TextObject",
     "RepairMesh",
     "LockViewport",
@@ -2498,6 +2500,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "alignmeshvertices",
     // MatchMeshEdge (#1747): `curves1::match_mesh_edge`.
     "matchmeshedge",
+    "slide",
     // TextObject (#1751): `curves1::text_object`.
     "textobject",
     // RepairMesh (#1792): `curves1::repair_mesh`.
@@ -9840,6 +9843,9 @@ impl App {
             return c;
         }
         if let Some(c) = self.sel_brush_release(x, y) {
+            return c;
+        }
+        if let Some(c) = self.slide_release(x, y) {
             return c;
         }
         if let Some(c) = self.end_bulge_release(x, y) {

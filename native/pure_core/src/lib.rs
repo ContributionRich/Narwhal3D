@@ -163,6 +163,7 @@ pub mod mesh_quads;
 pub mod mesh_reduce;
 pub mod mesh_repair;
 pub mod mesh_self_intersect;
+pub mod mesh_slide;
 pub mod mesh_sphere;
 pub mod mesh_split;
 pub mod mesh_to_nurb;

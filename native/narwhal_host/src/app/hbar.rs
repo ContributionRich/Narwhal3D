@@ -200,6 +200,11 @@ impl App {
     fn hbar_target(&self, x: f64, y: f64) -> Option<P3> {
         let s = &self.crv_tool.as_ref()?.hbar;
         let from = s.bar.as_ref()?.position(s.held?)?;
+        self.held_target(from, x, y)
+    }
+
+    /// Where the cursor has something held that was at `from` (also Slide's second point).
+    pub(super) fn held_target(&self, from: P3, x: f64, y: f64) -> Option<P3> {
         let cam = self.view_camera(x, y)?;
         let snapped = self.snapped(x, y);
         let [o, _, _, n] = cam.cplane;

@@ -791,6 +791,7 @@
       "native/pure_core/src/short_path.rs",
       "native/pure_core/src/mapped_fit.rs",
       "native/pure_core/src/mesh_edit.rs",
+      "native/pure_core/src/mesh_slide.rs",
       "native/pure_core/src/mesh_offset.rs",
       "native/pure_core/src/mesh_repair.rs",
       "native/pure_core/src/mesh_insert.rs",
