@@ -2212,8 +2212,8 @@ pub(crate) mod tests {
         );
     }
 
-    /// A revolved design is compiled by the session and staged like a batch: nothing
-    /// changes, and a refusal reaches the model as the session's receipt.
+    /// A revolved design is compiled by the session and staged like a batch: it waits on
+    /// the approval card (the native host revolves exactly now) and nothing changes yet.
     #[test]
     fn a_revolved_design_is_staged_like_a_batch() {
         let mut doc = crate::authority::Authority::new().unwrap().doc;
@@ -2223,7 +2223,7 @@ pub(crate) mod tests {
             "knots":[0,0,0,1,1,1],
             "axis_start":[0,0,0],"axis_end":[0,0,1],"start_degrees":0,"end_degrees":360,
             "solid":false});
-        let (mut a, fake) = asked(
+        let (mut a, _fake) = asked(
             "0000000000000000000000000000ai07",
             vec![
                 wire("ok", &[]),
@@ -2234,23 +2234,16 @@ pub(crate) mod tests {
         settle(&mut a, &mut doc, &facts);
         assert_eq!(doc.object_ids().len(), 0);
         assert_eq!(doc.undo_count(), undos);
-        // The native host cannot revolve exactly yet: it says so by name, and the model
-        // gets the session's own receipt (anything else ends the turn).
         assert!(
             a.lines
                 .iter()
-                .any(|l| l.text.starts_with("Change not staged: native_")),
+                .any(|l| l.text == "Waiting for your approval of the change"),
             "{:?}",
             a.lines
         );
-        let row = answer(&fake, "\"r\"");
-        assert!(row.contains("modeling_rejected"), "{row}");
         assert!(
-            a.lines
-                .iter()
-                .any(|l| l.role == "assistant" && l.text == "ok"),
-            "the turn continued: {:?}",
-            a.lines
+            a.auto.pending_review().is_some(),
+            "staged for the person to decide"
         );
     }
 

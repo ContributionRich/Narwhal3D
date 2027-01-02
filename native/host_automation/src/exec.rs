@@ -9,6 +9,7 @@
 use crate::{HostAutomation, HostFacts, Staged, reads};
 use narwhal_automation::bevel_edges::{self, BevelEdgePlanRequest, BevelEdgeRef};
 use narwhal_automation::document_settings::{self, CurrentDocumentSettings, DocumentSettingsPlan};
+pub use narwhal_automation::modeling::BooleanKind;
 pub(crate) use narwhal_automation::modeling::transform_matrix;
 use narwhal_automation::modeling::{Action, Batch, Step, Ticket};
 use narwhal_host_document::{
@@ -74,6 +75,48 @@ pub trait Producer {
     ) -> Result<Produced, &'static str> {
         Err("native_kernel_operation_unavailable")
     }
+    /// A boolean, extrusion, revolution, pipe or loft of resolved sources, built exactly
+    /// by the host's recipe kernel. Offered when `supports(op name)`. Returns the object
+    /// and whether it measured as an airtight solid (its volume is only meaningful then).
+    fn op(
+        &mut self,
+        _doc: &Document,
+        _op: &Op<'_>,
+        _layer: Id,
+    ) -> Result<(Produced, bool), &'static str> {
+        Err("native_kernel_operation_unavailable")
+    }
+}
+
+/// An exact op over resolved document objects or unpublished intermediates.
+pub enum Op<'a> {
+    Boolean {
+        a: &'a Object,
+        b: &'a Object,
+        kind: BooleanKind,
+    },
+    /// `dir` is the full extrusion vector.
+    Extrude {
+        profile: &'a Object,
+        dir: [f64; 3],
+        solid: bool,
+    },
+    /// `profile` is already turned to the start angle; `angle` is the sweep in degrees.
+    Revolve {
+        profile: &'a Object,
+        origin: [f64; 3],
+        axis: [f64; 3],
+        angle: f64,
+        solid: bool,
+    },
+    Pipe {
+        rail: &'a Object,
+        radius: f64,
+        cap: bool,
+    },
+    Loft {
+        sections: Vec<&'a Object>,
+    },
 }
 
 /// No solid kernel attached: every solid op is refused by name.
@@ -114,7 +157,16 @@ pub(crate) fn unsupported(
                 }
                 "native_solid_kernel_unavailable"
             }
-            Action::Bevel { .. } if producer.supports(op) => continue,
+            Action::Bevel { .. }
+            | Action::Boolean { .. }
+            | Action::Extrude { .. }
+            | Action::Revolve { .. }
+            | Action::Pipe { .. }
+            | Action::Loft { .. }
+                if producer.supports(op) =>
+            {
+                continue;
+            }
             // Undo is served by the extension path (see extension.rs) before this check.
             Action::Point { .. } => "native_point_object_unavailable",
             Action::Curve { .. } => "native_interpolated_curve_unavailable",
@@ -452,7 +504,27 @@ fn run(
         return run_document_settings(doc, step, &batch.label, undo_name);
     }
     let mut built: HashMap<String, Built> = HashMap::new();
+    // A difference's receipt carries its target's measured volume (automation_core's
+    // check that a cylinder cut really removed material).
+    let mut source_volumes: HashMap<String, f64> = HashMap::new();
     for step in &batch.steps {
+        if let Action::Boolean {
+            left,
+            kind: BooleanKind::Difference,
+            ..
+        } = &step.action
+        {
+            let v = match built.get(left) {
+                Some(Built::Object { volume, .. }) => *volume,
+                _ => Id::parse_uuid(left)
+                    .and_then(|id| doc.object(id))
+                    .and_then(|o| o.master.as_ref())
+                    .and_then(|m| m.summary.get("volume").and_then(Value::as_f64)),
+            };
+            if let Some(v) = v {
+                source_volumes.insert(step.id.clone(), v);
+            }
+        }
         let b = construct(doc, producer, step, &built, layer, tolerance, witnesses)
             .map_err(|c| (c, Some(step.id.clone())))?;
         built.insert(step.id.clone(), b);
@@ -575,7 +647,11 @@ fn run(
                     .document()
                     .object(id)
                     .ok_or(fail("modeling_publication_failed"))?;
-                objects.push(fact(tx.document(), step, stored, closed, volume).map_err(fail)?);
+                let mut row = fact(tx.document(), step, stored, closed, volume).map_err(fail)?;
+                if let Some(v) = source_volumes.get(&step.id) {
+                    row["source_volume"] = json!(v);
+                }
+                objects.push(row);
             }
         }
     }
@@ -818,6 +894,30 @@ enum Source<'a> {
     Intermediate(&'a Object),
 }
 
+impl<'a> Source<'a> {
+    fn object(&self) -> &'a Object {
+        match self {
+            Source::Document(o) | Source::Intermediate(o) => o,
+        }
+    }
+}
+
+/// A kernel op's result as a new batch object on the batch layer, its volume reported
+/// only when it measured as an airtight solid.
+fn kernel_op(
+    doc: &Document,
+    producer: &mut dyn Producer,
+    op: &Op<'_>,
+    layer: Id,
+    named: &dyn Fn(Object, Option<bool>, Option<f64>) -> Built,
+) -> Result<Built, &'static str> {
+    let (Produced { object, volume }, solid) = producer.op(doc, op, layer)?;
+    if solid && !(volume.is_finite() && volume > 0.0) {
+        return Err("modeling_solid_unverified");
+    }
+    Ok(named(object, None, solid.then_some(volume)))
+}
+
 fn construct(
     doc: &Document,
     producer: &mut dyn Producer,
@@ -827,7 +927,7 @@ fn construct(
     tolerance: f64,
     witnesses: &HashMap<String, String>,
 ) -> Result<Built, &'static str> {
-    let named = |mut object: Object, closed, volume| {
+    let named = |mut object: Object, closed: Option<bool>, volume: Option<f64>| {
         object.attributes.name = step.name.clone();
         Built::Object {
             object,
@@ -1057,6 +1157,96 @@ fn construct(
             result.geometry = object.geometry;
             result.master = object.master;
             named(result, None, Some(volume))
+        }
+        Action::Boolean { left, right, kind } => {
+            let (a, b) = (resolve(doc, built, left)?, resolve(doc, built, right)?);
+            let op = Op::Boolean {
+                a: a.object(),
+                b: b.object(),
+                kind: *kind,
+            };
+            kernel_op(doc, producer, &op, layer, &named)?
+        }
+        Action::Extrude {
+            source,
+            distance,
+            direction,
+            solid,
+        } => {
+            let n = direction.iter().map(|v| v * v).sum::<f64>().sqrt();
+            if !(n.is_finite() && n > 0.0 && distance.is_finite() && *distance != 0.0) {
+                return Err("invalid_arguments");
+            }
+            let dir = direction.map(|v| v / n * distance);
+            let src = resolve(doc, built, source)?;
+            let op = Op::Extrude {
+                profile: src.object(),
+                dir,
+                solid: *solid,
+            };
+            kernel_op(doc, producer, &op, layer, &named)?
+        }
+        Action::Revolve {
+            source,
+            axis_start,
+            axis_end,
+            start_degrees,
+            end_degrees,
+            solid,
+        } => {
+            let axis = [0, 1, 2].map(|k| axis_end[k] - axis_start[k]);
+            let angle = end_degrees - start_degrees;
+            if !(angle > 0.0 && angle <= 360.0) || axis.iter().all(|v| *v == 0.0) {
+                return Err("invalid_arguments");
+            }
+            let src = resolve(doc, built, source)?;
+            // The sweep from `start` is the profile turned exactly by `start` about the
+            // same axis (openNURBS transforms its CVs), then revolved by `angle`.
+            let turned;
+            let profile = if start_degrees.abs() > 1e-12 {
+                let m = transform_matrix([0.0; 3], [1.0; 3], *axis_start, *start_degrees, axis);
+                turned = match &src {
+                    Source::Document(o) => doc.transformed_object(o.id, &m),
+                    Source::Intermediate(o) => {
+                        doc.move_source_of(o).and_then(|s| s.transformed(&m))
+                    }
+                }
+                .map_err(|_| "analytic_master_transform_unavailable")?;
+                &turned
+            } else {
+                src.object()
+            };
+            let op = Op::Revolve {
+                profile,
+                origin: *axis_start,
+                axis,
+                angle,
+                solid: *solid,
+            };
+            kernel_op(doc, producer, &op, layer, &named)?
+        }
+        Action::Pipe {
+            source,
+            radius,
+            cap,
+        } => {
+            let src = resolve(doc, built, source)?;
+            let op = Op::Pipe {
+                rail: src.object(),
+                radius: *radius,
+                cap: *cap,
+            };
+            kernel_op(doc, producer, &op, layer, &named)?
+        }
+        Action::Loft { sections } => {
+            let resolved = sections
+                .iter()
+                .map(|s| resolve(doc, built, s))
+                .collect::<Result<Vec<_>, _>>()?;
+            let op = Op::Loft {
+                sections: resolved.iter().map(Source::object).collect(),
+            };
+            kernel_op(doc, producer, &op, layer, &named)?
         }
         Action::CreateLayer {
             name,
