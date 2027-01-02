@@ -177,7 +177,10 @@ mod tests {
     fn control_points_and_mesh_vertices_are_refused_as_not_implemented() {
         let mut a = with_points(&["0,0,0", "1,0,0"]);
         typed(&mut a, "Line\n0,5,0\n1,5,0\n");
-        typed(&mut a, "MeshBox\n0,0,0\n2,3,0\n4\n2\n3\n4\n");
+        typed(
+            &mut a,
+            "MeshBox\nXCount=2\nYCount=3\nZCount=4\n0,0,0\n2,3,0\n4\n",
+        );
         a.scene.selected = vec![2];
         a.sync();
         typed(&mut a, "PointsOn\n");

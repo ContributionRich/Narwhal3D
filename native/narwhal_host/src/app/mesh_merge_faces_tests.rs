@@ -85,7 +85,10 @@ fn merge_faces_of_a_flat_grid() {
 #[test]
 fn merge_faces_of_a_curved_mesh_changes_nothing() {
     let mut a = app();
-    typed(&mut a, "MeshSphere\n0,0,0\n2\n8\n8\n");
+    typed(
+        &mut a,
+        "MeshSphere\nVerticalFaces=8\nAroundFaces=8\n0,0,0\n2\n",
+    );
     a.scene.selected = vec![0];
     typed(&mut a, "MergeFaces\n");
     // Six rings of eight trapezoids, and eight triangles at each pole.
@@ -107,7 +110,10 @@ fn merge_faces_of_a_curved_mesh_changes_nothing() {
 #[test]
 fn merge_faces_of_two_meshes_is_one_step() {
     let mut a = app();
-    typed(&mut a, "MeshBox\n0,0,0\n4,5,0\n3\n2\n2\n2\n");
+    typed(
+        &mut a,
+        "MeshBox\nXCount=2\nYCount=2\nZCount=2\n0,0,0\n4,5,0\n3\n",
+    );
     typed(&mut a, "MeshPlane\nXCount=4\nYCount=4\n9,9,0\n13,13,0\n");
     let before = steps(&a);
     a.scene.selected = vec![0, 1];

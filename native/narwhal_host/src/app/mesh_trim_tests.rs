@@ -123,7 +123,10 @@ fn mesh_trim_refuses_a_cutter_that_does_not_cross_the_mesh() {
 #[test]
 fn mesh_trim_deletes_the_part_that_is_clicked() {
     let mut a = app();
-    typed(&mut a, "MeshBox\n0,0,0\n4,5,0\n3\n1\n1\n1\n");
+    typed(
+        &mut a,
+        "MeshBox\nXCount=1\nYCount=1\nZCount=1\n0,0,0\n4,5,0\n3\n",
+    );
     typed(&mut a, "Line\n-1,-9,1\n5,-9,1\n");
     view(&mut a, "Front");
     cut(&mut a, &[1]);
@@ -150,7 +153,10 @@ fn mesh_trim_deletes_the_part_that_is_clicked() {
 #[test]
 fn mesh_trim_by_a_mesh_and_a_line_together() {
     let mut a = plane_and_line();
-    typed(&mut a, "MeshBox\n1.5,-1,-1\n9,9,-1\n2\n1\n1\n1\n");
+    typed(
+        &mut a,
+        "MeshBox\nXCount=1\nYCount=1\nZCount=1\n1.5,-1,-1\n9,9,-1\n2\n",
+    );
     let before = steps(&a);
     cut(&mut a, &[1, 2]);
     typed(&mut a, "0.5,0.5,0\n");
@@ -264,7 +270,10 @@ fn mesh_trim_asks_again_and_esc_changes_nothing() {
 #[test]
 fn mesh_trim_takes_one_mesh() {
     let mut a = plane_and_line();
-    typed(&mut a, "MeshBox\n9,9,0\n10,10,0\n1\n1\n1\n1\n");
+    typed(
+        &mut a,
+        "MeshBox\nXCount=1\nYCount=1\nZCount=1\n9,9,0\n10,10,0\n1\n",
+    );
     a.scene.selected = vec![0, 2];
     typed(&mut a, "MeshTrim\n");
     assert!(

@@ -246,7 +246,10 @@ mod tests {
     fn repeated_and_unsupported_objects_are_refused_by_name() {
         let mut a = app();
         typed(&mut a, "Line\n0,0,0\n4,0,0\nLine\n2,-1,0\n2,1,0\n");
-        typed(&mut a, "MeshBox\n0,0,0\n2,3,0\n4\n1\n1\n1\nPoint\n0,0,0\n");
+        typed(
+            &mut a,
+            "MeshBox\nXCount=1\nYCount=1\nZCount=1\n0,0,0\n2,3,0\n4\nPoint\n0,0,0\n",
+        );
         assert_eq!(a.scene.doc.objects.len(), 4, "{}", said(&a));
         let name = |a: &App, k: usize| a.label_of(hd::Id(a.scene.doc.objects[k].id));
         let before = undos(&a);
