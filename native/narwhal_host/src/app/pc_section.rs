@@ -6,7 +6,7 @@
 //! OURS (flagged): the line prompts are Section's, the plane of each line goes on past its
 //! ends and is perpendicular to the construction plane; the options, their defaults and the
 //! rule that closes a curve are PointCloudContour's; `Output` (Curves, Points, Both) and the
-//! wording. "Create smooth curves" is not implemented, as there.
+//! wording. A curve fitted smoothly through the points is not built yet, as there.
 use super::exactcmds::{quiet, typed_point, Running};
 use super::pc_contour::polyline;
 use super::{App, Changed};
