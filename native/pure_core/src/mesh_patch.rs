@@ -311,7 +311,7 @@ pub fn mesh_patch(input: &PatchInput, up: P3) -> Result<Patch, Refused> {
             }
             missing = true;
             let (pa, pc) = (b.v2[a], b.v2[c]);
-            let len2 = (pc[0] - pa[0]).powi(2) + (pc[1] - pa[1]).powi(2);
+            let len2 = (pc[0] - pa[0]).dpowi(2) + (pc[1] - pa[1]).dpowi(2);
             // A vertex lying on the segment splits it there.
             let on = (0..b.v2.len()).find(|&k| {
                 if k == a || k == c {

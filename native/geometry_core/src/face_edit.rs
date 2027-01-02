@@ -1398,7 +1398,7 @@ mod tests {
         assert_eq!(deg, 2, "an exact circle");
         assert!((p[2] - 0.4).abs() < 1e-12, "{p:?}");
         assert!(
-            (p[0].hypot(p[1]) - 0.2 * 96f64.sqrt()).abs() < 1e-12,
+            (narwhal_detmath::DetMath::dhypot(p[0], p[1]) - 0.2 * 96f64.sqrt()).abs() < 1e-12,
             "{p:?}"
         );
         assert_eq!(
@@ -1421,7 +1421,10 @@ mod tests {
             Err(ERROR_SMOOTHNESS_CREASE)
         );
         let parallel = ends(&silhouette(&fixture(8), [0.0, 0.0, -1.0]).unwrap());
-        assert!((parallel[0].1[0].hypot(parallel[0].1[1]) - 2.0).abs() < 1e-12);
+        assert!(
+            (narwhal_detmath::DetMath::dhypot(parallel[0].1[0], parallel[0].1[1]) - 2.0).abs()
+                < 1e-12
+        );
     }
 
     /// The edge (0-based) whose loop is one degree-`degree` edge, of `count` edges.
