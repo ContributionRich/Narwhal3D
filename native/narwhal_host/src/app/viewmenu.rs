@@ -203,7 +203,7 @@ impl App {
         };
         rows.iter()
             .map(|r| match *r {
-                Row::Header => format!("{}{}", crate::ui::POPUP_HEADER, v.camera.label()),
+                Row::Header => format!("{}{}", crate::ui::POPUP_HEADER, v.title()),
                 Row::Maximize if self.scene.maximized => lab(false, true, "Restore"),
                 Row::Maximize => lab(false, true, "Maximize"),
                 Row::Display(n) => lab(v.mode.name() == n, crate::render::parse_mode(n).is_ok(), n),

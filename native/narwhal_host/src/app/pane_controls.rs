@@ -91,7 +91,7 @@ impl App {
             .iter()
             .find(|(n, _)| n.eq_ignore_ascii_case(v.name))
             .map_or(cplane, |(_, p)| [cplane[0], p[1], p[2], p[3]]);
-        view.name = v.name.to_string();
+        view.rename(v.name);
         true
     }
 }

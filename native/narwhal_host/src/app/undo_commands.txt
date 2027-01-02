@@ -638,6 +638,7 @@ exact +Box1;RoundHole;Through=Yes;Radius=0.4;0,-2,3; >> +*;RotateHole;0,-2,3;;0.
 exact +Box1;RoundHole;Through=Yes;Radius=0.4;0,-2,3; >> +*;ArrayHolePolar;0,-2,3;;0.5,-2,3;2;
 view SetActiveViewport Top
 view NextViewport
+view NewViewport;CloseViewport
 view SetMaximizedViewport Right
 exact SplitFace;@0,-2,3;IsoCurves;0.5,-1.5,3
 exact SplitFace;@0,-2,3;-5,-1.5,3;5,-1.5,3;

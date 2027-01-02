@@ -204,23 +204,47 @@ pub struct View {
 }
 
 impl View {
-    /// OURS (#1617 follow-up): this pane is the Perspective view by role -- its
-    /// name, not its projection. Its `PERSP`/`ORTHO` chip only flips the camera
-    /// between a perspective and a parallel look, so a parallel Perspective pane
-    /// keeps its title, its orbiting right drag and its view gizmo.
-    pub fn is_perspective_pane(&self) -> bool {
-        self.name == "Perspective"
+    /// The number NewViewport (#2018) gave this viewport: the 2 of `Top 2`.
+    fn number(&self) -> Option<u64> {
+        let (_, number) = self.name.rsplit_once(' ')?;
+        number.parse().ok().filter(|n| *n > 1)
     }
 
-    /// The pane's title and tab label: the camera's label (see
-    /// `Camera::label`), except that the Perspective pane stays "Perspective" in
-    /// its parallel look.
+    /// OURS (#1617 follow-up): this pane is a Perspective view by role -- its
+    /// name (a number after it does not count), not its projection. Its `PERSP`/`ORTHO`
+    /// chip only flips the camera between a perspective and a parallel look, so a
+    /// parallel Perspective pane keeps its title, its orbiting right drag and its view gizmo.
+    pub fn is_perspective_pane(&self) -> bool {
+        match self.number() {
+            Some(_) => self.name.starts_with("Perspective "),
+            None => self.name == "Perspective",
+        }
+    }
+
+    /// What the pane shows: the camera's label (see `Camera::label`), except that a
+    /// Perspective pane stays "Perspective" in its parallel look.
     pub fn label(&self) -> &'static str {
         if self.is_perspective_pane() {
             "Perspective"
         } else {
             self.camera.label()
         }
+    }
+
+    /// The pane's title and its tab: [`Self::label`], and its number if it has one.
+    pub fn title(&self) -> String {
+        match self.number() {
+            Some(n) => format!("{} {n}", self.label()),
+            None => self.label().into(),
+        }
+    }
+
+    /// The name follows another view; the number stays.
+    pub(crate) fn rename(&mut self, name: &str) {
+        self.name = match self.number() {
+            Some(n) => format!("{name} {n}"),
+            None => name.into(),
+        };
     }
 
     /// What the pane's pixels depend on besides the document and the frame size.
@@ -633,16 +657,29 @@ impl Scene {
     /// SplitViewportHorizontal (`true`) / SplitViewportVertical: the active view splits;
     /// the new half is a copy of it (camera and construction plane) and becomes active.
     pub fn split_view(&mut self, horizontal: bool) -> Result<(), String> {
-        if self.maximized {
-            self.maximize(false);
-        }
         let k = layout::split(&mut self.rects, self.active, horizontal)?;
+        self.maximized = false;
         let id = self.free_view_id();
         let copy = self.views[self.active].clone();
         self.views.push(View { id, ..copy });
         self.active = k;
         self.layout_views();
         self.refresh_wires();
+        Ok(())
+    }
+
+    /// NewViewport (#2018): the active view splits along its longer side in pixels (OURS: a
+    /// square one side by side). The new view has the first number no other view has in its
+    /// name, so that every title stays its own.
+    pub fn new_view(&mut self) -> Result<(), String> {
+        let r = self.rects[self.active];
+        let (wide, tall) = ((r[2] - r[0]) * self.area[2], (r[3] - r[1]) * self.area[3]);
+        self.split_view(tall > wide)?;
+        let free = (2..)
+            .find(|n| self.views.iter().all(|v| v.number() != Some(*n)))
+            .expect("fewer views than numbers");
+        let new = &mut self.views[self.active];
+        new.name = format!("{} {free}", new.label());
         Ok(())
     }
 

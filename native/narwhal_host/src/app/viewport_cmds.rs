@@ -420,7 +420,7 @@ impl App {
             .or_else(|| {
                 views
                     .iter()
-                    .position(|v| v.camera.label().eq_ignore_ascii_case(name))
+                    .position(|v| v.title().eq_ignore_ascii_case(name))
             })
     }
 

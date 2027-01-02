@@ -63,7 +63,7 @@ impl App {
         let labels: Vec<&str> = self.scene.views.iter().map(|v| v.label()).collect();
         marks.tabs = tab_order(&labels)
             .into_iter()
-            .map(|k| (labels[k].to_string(), Some(k), k == self.scene.active))
+            .map(|k| (self.scene.views[k].title(), Some(k), k == self.scene.active))
             .collect();
         marks.tabs.push((TAB_ADD.to_string(), None, false));
     }
@@ -142,7 +142,7 @@ impl App {
         self.mode = self.scene.views[k].mode;
         self.sync_cplane();
         if changed {
-            let label = self.scene.views[k].label();
+            let label = self.scene.views[k].title();
             self.hud
                 .cmd
                 .message(format!("Activated the {label} viewport"));

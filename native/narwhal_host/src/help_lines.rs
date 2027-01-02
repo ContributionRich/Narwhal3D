@@ -363,6 +363,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("NamedView", "Save, restore, rename and delete named views of the active viewport on the command line (-NamedView Save / Restore / Delete / Rename / List)."),
     ("NetworkSrf", "Build one exact NURBS surface through a network of curves crossing in two directions (Gordon surface, passes through every curve)."),
     ("New", "Start a new, empty model."),
+    ("NewViewport", "Add one more viewport: the active one is split in half along its longer side, and the new half shows the same view."),
     ("Offset", "Offset a curve by a distance."),
     ("OffsetMultiple", "Offset several curves by one distance, each to its own side."),
     ("OffsetMesh", "Make a mesh with every vertex moved Distance along its normal. Solid=Yes closes the space between; BothSides, DeleteInput."),

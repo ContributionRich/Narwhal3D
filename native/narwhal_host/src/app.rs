@@ -222,6 +222,8 @@ mod srf_to_boundary;
 mod status_menus;
 mod step_cmds;
 // Inset, SolidRepair, ReplaceEdge, ModelBasePoint (#1725, #1724, #1714, #1727).
+#[cfg(test)]
+mod new_viewport_tests;
 mod selection_filter;
 #[cfg(test)]
 mod show_z_buffer_tests;
@@ -1743,6 +1745,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "SelVolumeSphere",
     "SetActiveViewport",
     "NextViewport",
+    "NewViewport",
     "SetMaximizedViewport",
     // OneView (#1755): `view_command`, the MaxViewport toggle.
     "OneView",
@@ -2049,6 +2052,7 @@ pub const HOST_CHROME_KEYS: &[&str] = &[
     "splitviewporthorizontal",
     "splitviewportvertical",
     "closeviewport",
+    "newviewport",
 ];
 
 /// RT-03: chrome keys whose EXACT typed name reaches a host handler in `run_name`
@@ -3791,6 +3795,9 @@ impl App {
         if name.eq_ignore_ascii_case("SplitViewportVertical") {
             return Some(s.split_view(false));
         }
+        if name.eq_ignore_ascii_case("NewViewport") {
+            return Some(s.new_view().map_err(|e| format!("NewViewport: {e}")));
+        }
         if name.eq_ignore_ascii_case("CloseViewport") {
             return Some(s.close_view().map_err(|e| format!("CloseViewport: {e}")));
         }
@@ -5524,9 +5531,9 @@ impl App {
             }
         }
         for (slot, k) in marks.views.iter_mut().zip(self.scene.visible_views()) {
-            // The title follows the camera (see `Camera::label`).
+            // The title follows the camera (see `View::title`).
             let v = &self.scene.views[k];
-            slot.1 = v.label().to_string();
+            slot.1 = v.title();
             // WalkAbout (#1889): MEASURED (help) the title changes to "WalkAbout".
             if self.walking(k) {
                 slot.1 = walkabout::NAME.to_string();
