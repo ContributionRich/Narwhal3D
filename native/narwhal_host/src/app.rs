@@ -243,6 +243,8 @@ mod open_display_tests;
 #[cfg(test)]
 mod open_save_tests;
 mod pc_contour;
+// PointCloudSection (#96).
+mod pc_section;
 #[cfg(test)]
 mod pick_latency;
 #[cfg(test)]
@@ -1366,6 +1368,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "Contour",
     // PointCloudContour (#1930): `pc_contour`.
     "PointCloudContour",
+    // PointCloudSection (#96): `pc_section`.
+    "PointCloudSection",
     "Section",
     "MergeEdge",
     "JoinEdge",
@@ -2089,6 +2093,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "extractsrf",
     "contour",
     "pointcloudcontour",
+    "pointcloudsection",
     "section",
     "mergeedge",
     // JoinEdge (#1545): `join_edge`.

@@ -53,6 +53,8 @@ pub(super) enum Kind {
     Contour,
     // PointCloudContour (#1930): `pc_contour`.
     PointCloudContour,
+    // PointCloudSection (#96): `pc_section`.
+    PointCloudSection,
     Section,
     MergeEdge,
     JoinEdge,
@@ -93,6 +95,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("ExtractSrf", Kind::ExtractSrf),
     ("Contour", Kind::Contour),
     ("PointCloudContour", Kind::PointCloudContour),
+    ("PointCloudSection", Kind::PointCloudSection),
     ("Section", Kind::Section),
     ("MergeEdge", Kind::MergeEdge),
     ("JoinEdge", Kind::JoinEdge),
@@ -336,7 +339,7 @@ pub(super) struct Running {
     /// Contour: the objects.
     pub(super) set: Vec<hd::Id>,
     /// Section: the picked lines (start, end, unit plane normal).
-    lines: Vec<(P3, P3, P3)>,
+    pub(super) lines: Vec<(P3, P3, P3)>,
     /// Section: ExtendSection.
     extend: bool,
     /// Section: AssignProperties, Output and GroupObjectsBySectionPlane.
@@ -362,7 +365,9 @@ pub(super) struct Running {
     pub(super) delete_input: bool,
     /// Contour: Range -- only the planes from the base point to the direction point.
     pub(super) range: bool,
-    /// PointCloudContour: MaxDistanceToPlane and MinDistanceBetweenPoints.
+    /// PointCloudSection: Output.
+    pub(super) pc_output: super::pc_section::Output,
+    /// PointCloudContour, PointCloudSection: MaxDistanceToPlane and MinDistanceBetweenPoints.
     pub(super) slab: f64,
     pub(super) min_gap: f64,
     /// Inset: Depth (its distance is `limit`).
@@ -387,7 +392,7 @@ pub(super) fn edited() -> Changed {
     }
 }
 
-fn typed_point(text: &str) -> Option<P3> {
+pub(super) fn typed_point(text: &str) -> Option<P3> {
     let v: Vec<f64> = text
         .split(',')
         .filter_map(|t| t.trim().parse().ok())
@@ -456,7 +461,7 @@ pub(super) fn stations(lo: P3, hi: P3, base: P3, n: P3, distance: f64) -> Option
 
 /// The first point step after the objects: Contour's base point, Section's line start.
 fn first_point_step(kind: Kind) -> Step {
-    if kind == Kind::Section {
+    if matches!(kind, Kind::Section | Kind::PointCloudSection) {
         Step::SecStart
     } else {
         Step::Base
@@ -526,6 +531,7 @@ impl App {
             delete_input: true,
             range: false,
             // OURS defaults (the help gives none).
+            pc_output: super::pc_section::Output::default(),
             slab: super::pc_contour::DEFAULT_SLAB,
             min_gap: 0.0,
             depth: 0.0,
@@ -588,8 +594,14 @@ impl App {
             Kind::JoinEdge => return Some(self.join_edge_start(r)),
             // NEW (#1560): preselected edges are the first ones.
             Kind::EdgeContinuity => return Some(self.edge_continuity_start(r)),
-            Kind::Contour | Kind::Section | Kind::PointCloudContour => {
+            Kind::Contour | Kind::Section | Kind::PointCloudContour | Kind::PointCloudSection => {
                 let ids = self.selected_ids();
+                if kind == Kind::PointCloudSection && !ids.is_empty() {
+                    if let Err(e) = self.pc_section_points(&ids) {
+                        self.hud.cmd.message(e);
+                        return Some(quiet());
+                    }
+                }
                 if !ids.is_empty() {
                     r.set = ids;
                     r.step = first_point_step(kind);
@@ -672,6 +684,9 @@ impl App {
             Step::Objects if r.kind == Kind::PointCloudContour => {
                 "Select points or point clouds for contours. Press Enter when done:".into()
             }
+            Step::Objects if r.kind == Kind::PointCloudSection => {
+                "Select points or point clouds for sections. Press Enter when done:".into()
+            }
             Step::Objects | Step::Tolerance => {
                 "Select objects for contours. Press Enter when done:".into()
             }
@@ -683,6 +698,9 @@ impl App {
             ),
             Step::Direction(_) => "Direction perpendicular to contour planes:".into(),
             Step::Distance(..) => "Distance between contours <1>:".into(),
+            Step::SecStart if r.kind == Kind::PointCloudSection => {
+                super::pc_section::start_prompt(r)
+            }
             Step::SecStart => format!(
                 "Start of section. Press Enter when done ( ExtendSection={}  {} ):",
                 yn(r.extend),
@@ -894,7 +912,7 @@ impl App {
         }
     }
 
-    fn exc_point(&mut self, p: P3) -> Changed {
+    pub(super) fn exc_point(&mut self, p: P3) -> Changed {
         let Some(r) = self.exc.as_mut() else {
             return Changed::default();
         };
@@ -913,13 +931,13 @@ impl App {
             }
             Step::SecStart => r.step = Step::SecEnd(p),
             Step::SecEnd(a) => {
+                let name = r.kind.name();
                 let z = self.scene.camera().cplane[3];
                 let Some(n) = unit(cross(sub(p, a), z)) else {
-                    return self.exc_say(
-                        "Section: the section line must not be on its start or along the \
+                    return self.exc_say(format!(
+                        "{name}: the section line must not be on its start or along the \
                          CPlane Z axis -- pick another end"
-                            .into(),
-                    );
+                    ));
                 };
                 let r = self.exc.as_mut().expect("running");
                 r.lines.push((a, p, n));
@@ -1067,10 +1085,19 @@ impl App {
                 if ids.is_empty() {
                     return self.exc_end(format!("{name} cancelled"), false);
                 }
+                if r.kind == Kind::PointCloudSection {
+                    if let Err(e) = self.pc_section_points(&ids) {
+                        return self.exc_end(e, false);
+                    }
+                }
+                let r = self.exc.as_mut().expect("running");
                 r.set = ids;
                 r.step = first_point_step(r.kind);
                 self.sync();
                 quiet()
+            }
+            Step::SecStart | Step::SecEnd(_) if r.kind == Kind::PointCloudSection => {
+                self.pc_section_input(text)
             }
             Step::SecStart | Step::SecEnd(_) => self.section_input(text),
             Step::Base
@@ -1389,7 +1416,10 @@ impl App {
 
     /// Section's dynamic preview: the picked lines and the rubber band to the cursor.
     pub(super) fn section_preview(&self, cursor: P3) -> Option<Vec<Vec<P3>>> {
-        let r = self.exc.as_ref().filter(|r| r.kind == Kind::Section)?;
+        let r = self
+            .exc
+            .as_ref()
+            .filter(|r| matches!(r.kind, Kind::Section | Kind::PointCloudSection))?;
         let mut out: Vec<Vec<P3>> = r.lines.iter().map(|&(a, b, _)| vec![a, b]).collect();
         if let Step::SecEnd(a) = r.step {
             out.push(vec![a, cursor]);

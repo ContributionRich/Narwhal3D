@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! PointCloudContour (#1930): polylines where parallel planes pass through points.
+//! PointCloudContour (#1930): polylines where parallel planes pass through points, and
+//! PointCloudSection (#96): the same on single planes.
 //!
 //! MEASURED (help, PointCloudContour): the contour planes are perpendicular to the picked
 //! direction and `distance` apart from the base point; "Maximum distance to plane" is the
@@ -63,8 +64,41 @@ fn dist(a: P3, b: P3) -> f64 {
     dot(d, d).sqrt()
 }
 
-/// The contours of `points`. An empty plane makes nothing and the others still come.
-pub fn contours(points: &[P3], r: &Request) -> Result<Vec<Contour>, String> {
+/// What one plane takes from the points.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Section {
+    /// Every sample used, in the plane, in the order of the points.
+    pub samples: Vec<P3>,
+    /// The chains through them, and whether each closes. A sample too far from the others
+    /// is in none.
+    pub chains: Vec<(Vec<P3>, bool)>,
+}
+
+/// The section of `points` by the plane through `base` with the unit normal `normal`, by
+/// the rules of [`contours`].
+pub fn section(
+    points: &[P3],
+    base: P3,
+    normal: P3,
+    max_to_plane: f64,
+    min_between: f64,
+) -> Result<Section, String> {
+    let r = Request {
+        base,
+        normal,
+        distance: 1.0,
+        range: Some(0.0),
+        max_to_plane,
+        min_between,
+    };
+    check(points, &r)?;
+    let s: Vec<f64> = points.iter().map(|p| dot(sub(*p, base), normal)).collect();
+    let samples = samples_at(points, &s, &r, 0.0);
+    let chains = chains(samples.clone());
+    Ok(Section { samples, chains })
+}
+
+fn check(points: &[P3], r: &Request) -> Result<(), String> {
     let n = r.normal;
     let len = dot(n, n).sqrt();
     if len.is_nan() || (len - 1.0).abs() >= 1e-9 {
@@ -82,6 +116,39 @@ pub fn contours(points: &[P3], r: &Request) -> Result<Vec<Contour>, String> {
     if points.is_empty() {
         return Err("there are no points".into());
     }
+    Ok(())
+}
+
+/// The samples of the plane at `station`, moved into it. `s`: the points' own stations.
+fn samples_at(points: &[P3], s: &[f64], r: &Request, station: f64) -> Vec<P3> {
+    let n = r.normal;
+    let mut kept: Vec<P3> = Vec::new();
+    for (p, &d) in points.iter().zip(s) {
+        if (d - station).abs() > r.max_to_plane {
+            continue;
+        }
+        let mut q = [
+            p[0] - n[0] * (d - station),
+            p[1] - n[1] * (d - station),
+            p[2] - n[2] * (d - station),
+        ];
+        // Along a world axis the plane coordinate is set, so the point is in the plane
+        // with no rounding at all.
+        if let Some(i) = (0..3).find(|&i| n[i].abs() == 1.0) {
+            q[i] = r.base[i] + n[i] * station;
+        }
+        if r.min_between > 0.0 && kept.iter().any(|&o| dist(o, q) < r.min_between) {
+            continue;
+        }
+        kept.push(q);
+    }
+    kept
+}
+
+/// The contours of `points`. An empty plane makes nothing and the others still come.
+pub fn contours(points: &[P3], r: &Request) -> Result<Vec<Contour>, String> {
+    check(points, r)?;
+    let n = r.normal;
     let s: Vec<f64> = points.iter().map(|p| dot(sub(*p, r.base), n)).collect();
     let (lo, hi) = match r.range {
         Some(end) => (end.min(0.0), end.max(0.0)),
@@ -109,26 +176,7 @@ pub fn contours(points: &[P3], r: &Request) -> Result<Vec<Contour>, String> {
     let mut k = k0;
     while k <= k1 {
         let station = k * r.distance;
-        let mut kept: Vec<P3> = Vec::new();
-        for (p, &d) in points.iter().zip(&s) {
-            if (d - station).abs() > r.max_to_plane {
-                continue;
-            }
-            let mut q = [
-                p[0] - n[0] * (d - station),
-                p[1] - n[1] * (d - station),
-                p[2] - n[2] * (d - station),
-            ];
-            // Along a world axis the plane coordinate is set, so the point is in the plane
-            // with no rounding at all.
-            if let Some(i) = (0..3).find(|&i| n[i].abs() == 1.0) {
-                q[i] = r.base[i] + n[i] * station;
-            }
-            if r.min_between > 0.0 && kept.iter().any(|&o| dist(o, q) < r.min_between) {
-                continue;
-            }
-            kept.push(q);
-        }
+        let kept = samples_at(points, &s, r, station);
         out.extend(chains(kept).into_iter().map(|(points, closed)| Contour {
             points,
             closed,
@@ -261,6 +309,48 @@ mod tests {
             c.iter().map(|c| c.station).collect::<Vec<_>>(),
             vec![0.0, 1.0]
         );
+    }
+
+    /// One slanted plane: every sample is in it, a stray sample is in no chain, and the
+    /// planes beside it take nothing.
+    #[test]
+    fn a_section_is_one_plane_with_its_samples() {
+        let n = [0.6, 0.0, 0.8];
+        let base = [1.0, 2.0, 3.0];
+        let u = [0.8, 0.0, -0.6];
+        let at = |a: f64, b: f64, h: f64| {
+            [0, 1, 2].map(|i| base[i] + a * u[i] + [0.0, b, 0.0][i] + h * n[i])
+        };
+        let mut p: Vec<P3> = (0..10)
+            .map(|k| at(k as f64, 0.5, if k % 2 == 0 { 0.04 } else { -0.04 }))
+            .collect();
+        p.push(at(100.0, 0.0, 0.0));
+        p.push(at(3.0, 0.5, 1.0));
+        p.push(at(3.0, 0.5, 0.06));
+        let s = section(&p, base, n, 0.05, 0.0).unwrap();
+        assert_eq!(s.samples.len(), 11);
+        for (k, q) in s.samples.iter().take(10).enumerate() {
+            assert!(dist(*q, at(k as f64, 0.5, 0.0)) < 1e-12);
+        }
+        assert_eq!(s.chains.len(), 1);
+        assert_eq!(s.chains[0].0.len(), 10);
+        assert!(!s.chains[0].1);
+        // 1.5 apart at least: every other point of the row.
+        let s = section(&p, base, n, 0.05, 1.5).unwrap();
+        assert_eq!(s.samples.len(), 6);
+        assert!(section(&p, [0.0, 0.0, 90.0], n, 0.05, 0.0)
+            .unwrap()
+            .samples
+            .is_empty());
+        // Along an axis the samples get the plane's own coordinate, without rounding.
+        let p: Vec<P3> = (0..50)
+            .map(|k| [k as f64, 0.0, 0.1 + k as f64 / 7.0])
+            .collect();
+        let s = section(&p, [0.0, 0.0, 0.1], [0.0, 0.0, 1.0], 10.0, 0.0).unwrap();
+        assert!(s.samples.len() == 50 && s.samples.iter().all(|q| q[2] == 0.1));
+        assert!(section(&p, base, [0.0; 3], 0.05, 0.0).is_err());
+        assert!(section(&p, base, n, 0.0, 0.0).is_err());
+        assert!(section(&[], base, n, 0.05, 0.0).is_err());
     }
 
     #[test]

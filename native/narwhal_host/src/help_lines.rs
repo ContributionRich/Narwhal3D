@@ -445,6 +445,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Ribbon", "Create a surface between an open curve and its offset."),
     ("RibbonOffset", "Offset a closed curve and create a ruled surface between the curve and its offset."),
     ("PointCloudContour", "Create planar contour polylines through points and point clouds."),
+    ("PointCloudSection", "Cut points and point clouds with planes through picked lines: polylines, or the points in each plane."),
     ("Rotate", "Rotate selected objects about the CPlane normal: center, then an angle or two reference points."),
     ("Rotate3D", "Rotate selected objects about an axis given by two points."),
     ("RoundHole", "Drill round holes into a solid: pick each hole's centre on its faces."),

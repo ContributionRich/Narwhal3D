@@ -9,7 +9,7 @@
 //! [`DEFAULT_SLAB`] and MinDistanceBetweenPoints to 0; "Create smooth curves" is not
 //! implemented (the curves are polylines through the samples, and say so); a curve closes by
 //! the rule in `point_contour`.
-use super::exactcmds::{quiet, Running};
+use super::exactcmds::{quiet, Kind, Running};
 use super::{App, Changed};
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
@@ -30,7 +30,7 @@ pub(super) fn base_prompt(r: &Running) -> String {
     )
 }
 
-fn polyline(p: &[P3], closed: bool) -> NurbsCurve {
+pub(super) fn polyline(p: &[P3], closed: bool) -> NurbsCurve {
     let mut pts = p.to_vec();
     if closed {
         pts.push(p[0]);
@@ -44,7 +44,7 @@ fn polyline(p: &[P3], closed: bool) -> NurbsCurve {
 }
 
 impl App {
-    /// An option typed at the base point prompt.
+    /// An option typed at the base point prompt, or at PointCloudSection's line prompts.
     pub(super) fn pc_contour_option(&mut self, text: &str) -> Changed {
         let (opt, val) = match text.split_once('=') {
             Some((o, v)) => (o.trim(), Some(v.trim())),
@@ -57,6 +57,7 @@ impl App {
         let Some(r) = self.exc.as_mut() else {
             return Changed::default();
         };
+        let (name, sections) = (r.kind.name(), r.kind == Kind::PointCloudSection);
         let e = if opt.eq_ignore_ascii_case("MaxDistanceToPlane") {
             match number(val) {
                 Some(x) if x > 0.0 => {
@@ -77,14 +78,25 @@ impl App {
             .iter()
             .any(|o| o.eq_ignore_ascii_case(opt))
         {
+            let what = if sections { "sections" } else { "contours" };
             Some(format!(
-                "{opt} is not implemented yet; the contours are polylines"
+                "{opt} is not implemented yet; the {what} are polylines"
             ))
+        } else if sections && opt.eq_ignore_ascii_case("Output") {
+            match r.pc_output.pick(val) {
+                Some(o) => {
+                    r.pc_output = o;
+                    None
+                }
+                None => Some("Output must be Curves, Points or Both".to_string()),
+            }
+        } else if sections {
+            Some(format!("{text} is not a point or an option"))
         } else {
             Some(format!("{text} is not a point"))
         };
         match e {
-            Some(e) => self.exc_say(format!("PointCloudContour: {e}")),
+            Some(e) => self.exc_say(format!("{name}: {e}")),
             None => {
                 self.sync();
                 quiet()
