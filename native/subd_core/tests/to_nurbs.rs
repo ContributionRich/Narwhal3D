@@ -4,7 +4,7 @@
 //!
 //! openNURBS has no public SubD -> brep (MEASURED in S3), so there is no
 //! patch-count oracle: packed counts come from the construction (one patch per
-//! box side, as Rhino documents for packed faces).
+//! box side, as the reference help documents for packed faces).
 
 mod common;
 

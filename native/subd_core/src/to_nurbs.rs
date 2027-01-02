@@ -58,13 +58,13 @@ pub const SAMPLE_LEVELS: u32 = 2;
 /// 4 x 4 fine quads, so its two corner blocks never overlap.
 pub const MIN_LEVELS: u32 = 2;
 
-/// openNURBS / RhinoCommon `SubDToBrepOptions.ExtraordinaryVertexProcessOption`
-/// (MEASURED, RhinoCommon.xml).
+/// openNURBS / reference API `SubDToBrepOptions.ExtraordinaryVertexProcessOption`
+/// (MEASURED, reference API docs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EvProcess {
     /// Patches as fitted; may not be G1 at the vertex, smallest deviation.
     None,
-    /// Patches modified to be G1 at the vertex (RhinoCommon default).
+    /// Patches modified to be G1 at the vertex (reference API default).
     LocalG1,
     /// Not implemented yet.
     LocalG1x,
@@ -86,7 +86,7 @@ impl EvProcess {
     }
 }
 
-/// Conversion options. `Default` is RhinoCommon `SubDToBrepOptions.Default`
+/// Conversion options. `Default` is the reference API `SubDToBrepOptions.Default`
 /// (unpacked, LocalG1) with a 0.001 absolute tolerance.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ToNurbsOptions {

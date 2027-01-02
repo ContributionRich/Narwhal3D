@@ -301,6 +301,9 @@ run "Rust library-core format" cargo +1.95.0 fmt --manifest-path native/library_
 run "Rust library-core Clippy" cargo +1.95.0 clippy --manifest-path native/library_core/Cargo.toml --all-targets --offline --locked -- -D warnings
 run "Rust library-core tests" cargo +1.95.0 test --manifest-path native/library_core/Cargo.toml --offline --locked
 run "Rust library-core build" cargo +1.95.0 build --release --manifest-path native/library_core/Cargo.toml --offline --locked
+run "Rust SubD-core format" cargo +1.95.0 fmt --manifest-path native/subd_core/Cargo.toml --check
+run "Rust SubD-core Clippy" cargo +1.95.0 clippy --manifest-path native/subd_core/Cargo.toml --all-targets --offline --locked -- -D warnings
+run "Rust SubD-core cage, subdivision, limit and NURBS tests" cargo +1.95.0 test --release --manifest-path native/subd_core/Cargo.toml --offline --locked
 export NARWHAL_LIBRARY_CORE="$ROOT/native/library_core/target/release/narwhal-library-core"
 run "Rust pure-core source gate" scripts/source_tools.sh pure-gate
 PURE_CORE="$ROOT/native/pure_core/target/x86_64-unknown-linux-gnu/release/libnarwhal_pure_core.so"
