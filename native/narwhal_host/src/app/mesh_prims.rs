@@ -253,6 +253,9 @@ pub(super) struct Session {
     /// The first corner / base centre.
     first: Option<P3>,
     radius: Option<f64>,
+    /// MeshPlane: a length typed at the second step (reference help: "Other corner or
+    /// length"); the width is asked next.
+    length: Option<f64>,
     counts: [u32; 2],
     around: u32,
     vertical: u32,
@@ -268,6 +271,7 @@ impl Default for Session {
         Self {
             first: None,
             radius: None,
+            length: None,
             counts: [10, 10],
             around: 10,
             vertical: 10,
@@ -339,6 +343,7 @@ pub(super) fn prompt(r: &Running) -> &'static str {
     match (r.kind, s.first.is_some(), s.radius.is_some()) {
         (Kind::MeshPlane, false, _) if s.center => "Center of plane:",
         (Kind::MeshPlane, false, _) => "First corner of plane:",
+        (Kind::MeshPlane, true, _) if s.length.is_some() => "Width. Press Enter to use length:",
         (Kind::MeshPlane, true, _) => "Other corner or length:",
         (_, false, _) => "Center of base:",
         (_, true, false) if s.diameter => "Diameter:",
@@ -375,6 +380,10 @@ impl App {
             return self.mesh_prim_option(&opt, value);
         }
         if text.is_empty() {
+            // Enter at the width step makes a square of the typed length.
+            if let (Kind::MeshPlane, Some(len)) = (kind, r.mesh_prim.length) {
+                return self.mesh_plane_sized(len, len);
+            }
             return self.curve_tool_cancel();
         }
         if let Some(q) = super::typed_point(text) {
@@ -400,9 +409,16 @@ impl App {
                     false,
                 ),
             },
-            (Kind::MeshPlane, Some(_)) => {
-                self.curve_tool_say(format!("{name}: pick or type the other corner"), false)
+            (Kind::MeshPlane, Some(_)) if !(v.is_finite() && v.abs() > 1e-9) => {
+                self.curve_tool_say(format!("{name}: the length must not be zero"), false)
             }
+            (Kind::MeshPlane, Some(_)) => match s.length {
+                None => {
+                    self.mesh_prim().length = Some(v);
+                    self.mesh_prim_ask()
+                }
+                Some(len) => self.mesh_plane_sized(len, v),
+            },
             (_, None) => {
                 self.curve_tool_say(format!("{name}: pick or type the base centre"), false)
             }
@@ -502,6 +518,12 @@ impl App {
         let d: P3 = std::array::from_fn(|i| q[i] - first[i]);
         let along = d[0] * z[0] + d[1] * z[1] + d[2] * z[2];
         if kind == Kind::MeshPlane {
+            if let Some(len) = s.length {
+                // A picked width point after a typed length: its CPlane Y offset.
+                let [_, _, y, _] = self.scene.camera().cplane;
+                let w = d[0] * y[0] + d[1] * y[1] + d[2] * y[2];
+                return self.mesh_plane_sized(len, w);
+            }
             return self.mesh_plane_build(first, q);
         }
         if s.radius.is_none() {
@@ -515,6 +537,23 @@ impl App {
             return self.mesh_prim_ask();
         }
         self.mesh_prim_build(along)
+    }
+
+    /// A typed length (along the CPlane X) and width (along Y), signed; with
+    /// `Center=Yes` they are the full sides about the centre.
+    fn mesh_plane_sized(&mut self, len: f64, width: f64) -> Changed {
+        let s = self.mesh_prim().clone();
+        let Some(first) = s.first else {
+            return super::quiet();
+        };
+        let [_, x, y, _] = self.scene.camera().cplane;
+        let (du, dv) = if s.center {
+            (len / 2.0, width / 2.0)
+        } else {
+            (len, width)
+        };
+        let q = std::array::from_fn(|i| first[i] + du * x[i] + dv * y[i]);
+        self.mesh_plane_build(first, q)
     }
 
     fn mesh_plane_build(&mut self, first: P3, q: P3) -> Changed {
@@ -863,6 +902,21 @@ mod flow_tests {
                 [2.0, 3.0, 0.0]
             ]
         );
+    }
+
+    #[test]
+    fn mesh_plane_typed_length_then_width() {
+        let mut a = app();
+        typed(&mut a, "MeshPlane\nXCount=1\nYCount=1\n0,0,0\n5\n");
+        assert!(a.scene.doc.objects.is_empty(), "{}", last(&a));
+        assert!(!last(&a).contains("other corner"), "{}", last(&a));
+        typed(&mut a, "2\n");
+        assert_eq!(last(&a), "Created MeshPlane");
+        let v = mesh(&a).0;
+        assert!(v.contains(&[5.0, 2.0, 0.0]), "{v:?}");
+        // Enter at the width step: a square of the length.
+        typed(&mut a, "MeshPlane\nXCount=1\nYCount=1\n0,0,0\n3\n\n");
+        assert!(mesh(&a).0.contains(&[3.0, 3.0, 0.0]), "{}", last(&a));
     }
 
     #[test]

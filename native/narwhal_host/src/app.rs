@@ -126,6 +126,7 @@ mod interaction_kernel_tests;
 mod intersect;
 mod intersect_self;
 mod join_edge;
+mod join_meshes;
 mod keymap;
 #[cfg(test)]
 mod keymap_tests;
@@ -637,6 +638,10 @@ pub struct App {
     gum_last_click: Option<(std::time::Instant, (u32, i32))>,
     /// A running SelWindow / SelCrossing / SelVisible: its first corner once given.
     sel_rect_cmd: Option<(RectSelect, Option<P3>)>,
+    /// The pixel of the clicked first corner of a SelWindow / SelCrossing / SelVisible
+    /// rectangle: the rubber band is drawn from it, and a release away from it is the
+    /// opposite corner (reference help: drag a selection rectangle).
+    sel_rect_anchor: Option<[f64; 2]>,
     /// The objects the last command created (SelLast), by name.
     last_created: Vec<String>,
     /// After a Gumball drag in a live session: the moved selection (ids), the document
@@ -3169,6 +3174,7 @@ impl App {
             gum_follow: None,
             gum_last_click: None,
             sel_rect_cmd: None,
+            sel_rect_anchor: None,
             sel_parts: Vec::new(),
             part_kinds: [true; 3],
             sel_type_filter: None,
@@ -7632,6 +7638,7 @@ impl App {
                 .cmd
                 .message("First corner of the selection rectangle:".to_string());
             self.sel_rect_cmd = Some((what, None));
+            self.sel_rect_anchor = None;
             return Some(redraw);
         }
         let command = if is("SelLast") {
@@ -7922,6 +7929,40 @@ impl App {
             upload: true,
             ..Default::default()
         }
+    }
+
+    /// The rubber band of a SelWindow / SelCrossing / SelVisible rectangle from its
+    /// clicked first corner to the pointer, ordered so the overlay colours it as the
+    /// command's mode (left to right: Window; right to left: Crossing).
+    fn sel_rect_band(&self, x: f64, y: f64) -> Option<[f64; 4]> {
+        let (what, Some(_)) = self.sel_rect_cmd? else {
+            return None;
+        };
+        let [ax, ay] = self.sel_rect_anchor?;
+        let (lo, hi) = (ax.min(x), ax.max(x));
+        Some(if what == RectSelect::Window {
+            [lo, ay, hi, y]
+        } else {
+            [hi, ay, lo, y]
+        })
+    }
+
+    /// A press-drag-release: the release away from the pressed first corner is the
+    /// opposite corner.
+    fn sel_rect_drag_release(&mut self, x: f64, y: f64) -> Option<Changed> {
+        let [ax, ay] = self.sel_rect_anchor?;
+        if !matches!(self.sel_rect_cmd, Some((_, Some(_)))) {
+            return None;
+        }
+        if (x - ax).hypot(y - ay) <= 3.0 {
+            // A click: the opposite corner is the next click.
+            return None;
+        }
+        let cam = self.scene.views[self.scene.active].camera;
+        let p = snap::plane_point(&cam, x, y)?;
+        self.sel_rect_anchor = None;
+        self.hud.sel_rect = None;
+        Some(self.sel_rect_point(p))
     }
 
     fn select_command(&mut self, line: &str) -> Option<Changed> {
@@ -9119,6 +9160,9 @@ impl App {
             (!narwhal_host_select::press_is_pick(at, [x, y], on, m.alt))
                 .then_some([at[0], at[1], x, y])
         });
+        if let Some(r) = self.sel_rect_band(x, y) {
+            self.hud.sel_rect = Some(r);
+        }
         self.sync();
         Changed {
             redraw: true,
@@ -9459,6 +9503,9 @@ impl App {
             }
         }
         if let Some(c) = self.gizmo_release(x, y) {
+            return c;
+        }
+        if let Some(c) = self.sel_rect_drag_release(x, y) {
             return c;
         }
         // A VariableFilletSrf / ChamferSrf / OffsetSrf handle dragged (B38.36).
@@ -10329,8 +10376,17 @@ impl App {
             }
             Click::Viewport if self.sel_rect_cmd.is_some() => {
                 let cam = self.scene.views[self.scene.active].camera;
+                let first = self.sel_rect_cmd.is_some_and(|(_, f)| f.is_none());
                 match snap::plane_point(&cam, x, y) {
-                    Some(p) => self.sel_rect_point(p),
+                    Some(p) => {
+                        let c = self.sel_rect_point(p);
+                        self.sel_rect_anchor =
+                            (first && self.sel_rect_cmd.is_some()).then_some([x, y]);
+                        if !first {
+                            self.hud.sel_rect = None;
+                        }
+                        c
+                    }
                     None => Changed::default(),
                 }
             }
@@ -16029,6 +16085,40 @@ mod mouse_selection {
     /// #1031: a press ON an object is a pick however the hand jitters (5 px here,
     /// beyond the 3 px click tolerance, would otherwise be a tiny rectangle that
     /// selects nothing); Alt forces the rectangle.
+    /// SelWindow / SelCrossing: press, drag (the rectangle is drawn), release (reference
+    /// help: drag a selection rectangle); clicking two corners still works.
+    #[test]
+    fn sel_window_and_crossing_drag_a_rectangle() {
+        let mut a = two_lines();
+        let (p, q) = (at(&a, [-2.0, -2.0, 0.0]), at(&a, [5.0, 6.0, 0.0]));
+        typed(&mut a, "SelWindow\n");
+        a.press_with(p.0, p.1, false, false);
+        a.cursor(q.0, q.1);
+        assert_eq!(a.hud.sel_rect, Some([p.0, p.1, q.0, q.1]), "band shown");
+        a.release(q.0, q.1);
+        assert_eq!(a.hud.sel_rect, None);
+        assert!(a.sel_rect_cmd.is_none());
+        assert_eq!(a.scene.selected, vec![0]);
+        // Crossing, dragged left to right: drawn right to left (green) and catches both.
+        a.scene.selected.clear();
+        typed(&mut a, "SelCrossing\n");
+        let r = at(&a, [3.0, 6.0, 0.0]);
+        a.press_with(p.0, p.1, false, false);
+        a.cursor(r.0, r.1);
+        assert_eq!(a.hud.sel_rect, Some([r.0, p.1, p.0, r.1]));
+        a.release(r.0, r.1);
+        assert_eq!(a.scene.selected, vec![0, 1]);
+        // Two clicks: the band follows the pointer between them.
+        a.scene.selected.clear();
+        typed(&mut a, "SelWindow\n");
+        a.click(p.0, p.1);
+        assert!(a.sel_rect_cmd.is_some());
+        a.cursor(q.0, q.1);
+        assert!(a.hud.sel_rect.is_some());
+        a.click(q.0, q.1);
+        assert_eq!((a.hud.sel_rect, a.scene.selected.clone()), (None, vec![0]));
+    }
+
     #[test]
     fn a_press_on_an_object_is_a_pick_despite_5px_jitter_and_alt_forces_a_window() {
         let mut a = two_lines();
