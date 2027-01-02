@@ -4065,7 +4065,7 @@ mod tests {
     #[test]
     fn centroids_of_a_mesh_box() {
         let mut a = app();
-        typed(&mut a, "MeshBox\n0,0,0\n2,3,0\n4\n2\n3\n4\n");
+        typed(&mut a, "MeshBox\nXCount=2\nYCount=3\nZCount=4\n0,0,0\n2,3,0\n4\n");
         let k = a.scene.doc.objects.len() as u32 - 1;
         for cmd in ["AreaCentroid", "VolumeCentroid"] {
             select(&mut a, &[k]);

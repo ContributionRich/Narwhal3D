@@ -1274,7 +1274,7 @@ mod tests {
     #[test]
     fn extract_wireframe_gives_mesh_edges_as_lines() {
         let mut a = app();
-        typed(&mut a, "MeshBox\n0,0,0\n2,3,0\n1\n1\n1\n1\n");
+        typed(&mut a, "MeshBox\nXCount=1\nYCount=1\nZCount=1\n0,0,0\n2,3,0\n1\n");
         a.scene.selected = vec![0];
         a.sync();
         typed(&mut a, "ExtractWireframe\n");
