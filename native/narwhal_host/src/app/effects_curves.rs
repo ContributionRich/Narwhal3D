@@ -61,6 +61,12 @@ pub(super) struct Made {
 }
 
 impl Made {
+    /// `shown` as a new object, with its own archive.
+    pub(super) fn of(shown: Geometry) -> Result<Self, String> {
+        let archive = crate::authority::encode(&shown)?;
+        Ok(Self { shown, archive })
+    }
+
     /// A joined chain ([`join_all`]) as a new object.
     pub(super) fn from_joined((shown, archive): Joined) -> Self {
         Made { shown, archive }

@@ -760,6 +760,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Curve", "Derive and Extract", "shortpath", "Shortest Path on Surface"),
     ("Curve", "Derive and Extract", "contour", "Contour"),
     ("Curve", "Derive and Extract", "pointcloudcontour", "Contour Through Points"),
+    ("Curve", "Derive and Extract", "pointcloudsection", "Section Through Points"),
     ("Curve", "Derive and Extract", "section", "Section"),
     ("Curve", "Derive and Extract", "csec", "Cross-Section Curves"),
     ("Curve", "Derive and Extract", "silhouette", "Silhouette"),
