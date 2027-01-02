@@ -449,7 +449,10 @@ mod tests {
     }
 
     fn cube(a: &mut App) -> String {
-        typed(a, "MeshBox\nXCount=1\nYCount=1\nZCount=1\n0,0,0\n2,2,0\n2\n");
+        typed(
+            a,
+            "MeshBox\nXCount=1\nYCount=1\nZCount=1\n0,0,0\n2,2,0\n2\n",
+        );
         a.scene.selected.clear();
         a.scene.doc.objects.last().unwrap().id_string()
     }

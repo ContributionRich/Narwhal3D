@@ -207,7 +207,10 @@ mod tests {
         assert_eq!(ends(&line_of(&a, 1)), [[5.0, 0.0, 0.0], [5.0, 4.0, 0.0]]);
         // Mesh vertices: a 4x1x1 box, fitted along its long axis through the centroid.
         let mut a = app();
-        typed(&mut a, "MeshBox\nXCount=1\nYCount=1\nZCount=1\n0,0,0\n4,1,0\n1\n");
+        typed(
+            &mut a,
+            "MeshBox\nXCount=1\nYCount=1\nZCount=1\n0,0,0\n4,1,0\n1\n",
+        );
         a.scene.selected = vec![0];
         a.sync();
         typed(&mut a, "LineThroughPt\n");

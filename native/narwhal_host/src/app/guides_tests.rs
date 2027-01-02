@@ -175,7 +175,10 @@ fn a_guide_meets_a_drawn_curve_and_the_cache_follows_the_guides() {
 #[test]
 fn a_shaded_solid_over_a_guide_hides_no_snap() {
     let mut a = views(&[Mode::Near]);
-    typed(&mut a, "MeshBox\nXCount=1\nYCount=1\nZCount=1\n-4,-4,2\n4,4,2\n3\n");
+    typed(
+        &mut a,
+        "MeshBox\nXCount=1\nYCount=1\nZCount=1\n-4,-4,2\n4,4,2\n3\n",
+    );
     assert_eq!(a.scene.doc.objects.len(), 1);
     a.activate_at(at(&a, 1, [0.0; 3]).0, at(&a, 1, [0.0; 3]).1);
     typed(&mut a, "SetDisplayMode\nShaded\n");
