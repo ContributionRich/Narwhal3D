@@ -30,6 +30,8 @@ pub(super) enum Purpose {
     Print,
     /// The layer colour dialog for this Layers row.
     LayerColor(u64),
+    /// The Document Notes window.
+    Notes,
     /// The Options window (AutoSave).
     Options,
     /// The keyboard shortcuts.
@@ -177,6 +179,9 @@ impl App {
     }
 
     pub(super) fn dialog_key(&mut self, key: Key, mods: u32, text: &str) -> Option<Changed> {
+        if let Some(c) = self.notes_key(key, mods, text) {
+            return Some(c);
+        }
         let rebuild = matches!(self.hud.dialog.as_ref()?, Dialog::Rebuild(_));
         let keyboard = matches!(self.hud.dialog.as_ref()?, Dialog::Keyboard(_));
         let shift = mods & MOD_SHIFT != 0;
@@ -234,7 +239,7 @@ impl App {
         self.dialog_input(DialogInput::Key(k))
     }
 
-    fn dialog_outcome(&mut self, outcome: Outcome) -> Changed {
+    pub(super) fn dialog_outcome(&mut self, outcome: Outcome) -> Changed {
         if outcome == Outcome::Pending {
             self.print_preview_refresh();
             return redraw();
@@ -291,6 +296,7 @@ impl App {
                 self.library_import_package(&path, true)
             }
             (Some(Purpose::LibraryReplace(_)), _) => redraw(),
+            (Some(Purpose::Notes), answer) => self.notes_answer(answer),
             (Some(Purpose::Rebuild), Outcome::Rebuild(d)) => self.rebuild_answer(Some(d)),
             (Some(Purpose::Rebuild), _) => self.rebuild_answer(None),
             (Some(Purpose::Print), Outcome::Print(s)) => {

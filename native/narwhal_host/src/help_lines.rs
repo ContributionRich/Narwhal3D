@@ -269,6 +269,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("JoinEdge", "Join two naked edges that are slightly apart, after showing how far."),
     ("Layer", "Show the Layers panel; -Layer types a name to create a layer, or Rename OldName->NewName, Current <name>, Delete <name>."),
     ("LayerBook", "Page through the layers, showing the objects of one layer at a time."),
+    ("DocumentNotes", "Write notes that are kept with the model, and lock them; -DocumentNotes works on the command line (Set, Add, Clear, Locked)."),
     ("ImportAnnotationStyles", "Copy the annotation styles of a .3dm file into this document; Overwrite=Yes replaces styles of the same name, No keeps them."),
     ("LayerStateManager", "Save, restore, rename, delete, list, or import layer states from the command line; panel UI pending."),
     ("Layout", "Add a layout page with a name and a size: Width, Height, Units. Details are not implemented yet."),

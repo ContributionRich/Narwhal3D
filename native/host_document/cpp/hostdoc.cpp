@@ -711,6 +711,9 @@ Bytes export_model(const ONX_Model& m) {
     o.u8(m.m_settings.m_AnnotationSettings.IsHatchScalingEnabled() ? 1 : 0);
     o.f64(m.m_settings.m_AnnotationSettings.WorldViewHatchScale());
     put_held(o, m);
+    // the document notes: text, locked, HTML
+    const ON_3dmNotes& notes = m.m_properties.m_Notes;
+    o.str(notes.m_notes); o.u8(notes.m_bLocked ? 1 : 0); o.u8(notes.m_bHTML ? 1 : 0);
     return o.b;
 }
 
@@ -2485,6 +2488,11 @@ static int save_model(const void* model, const uint8_t* plan, size_t n, const ch
             fresh.m_settings.m_AnnotationSettings.EnableHatchScaling(hatch_on);
             fresh.m_settings.m_AnnotationSettings.SetWorldViewHatchScale(hatch_scale);
         }
+        // the document notes; the file's own window place and visibility stay
+        if (in.u8() == 1) {
+            ON_3dmNotes& notes = fresh.m_properties.m_Notes;
+            notes.m_notes = in.str(); notes.m_bLocked = in.u8() != 0; notes.m_bHTML = in.u8() != 0;
+        }
         if (in.at != n) throw std::runtime_error("host plan has trailing bytes");
 
         // Every object is re-added in the plan's (the document's) order: an edited object
@@ -2644,6 +2652,36 @@ int nhd_testing_write_styles_fixture(const char* path, int inches, char** error)
         ON_TextLog log;
         if (!model.Write(ON_wString(path), archive_3dm_version, &log)) throw std::runtime_error("write");
     });
+}
+
+// Test fixture for DocumentNotes: a file whose notes another application wrote, with its window's place.
+int nhd_testing_write_notes_fixture(const char* path, const char* text, int html, int locked, char** error) {
+    return guard(error, [&] {
+        ONX_Model model;
+        model.m_settings.m_ModelUnitsAndTolerances.m_unit_system.SetUnitSystem(ON::LengthUnitSystem::Millimeters);
+        model.AddDefaultLayer(L"Default", ON_Color::Black);
+        ON_3dmNotes& n = model.m_properties.m_Notes;
+        n.m_notes = ON_wString(text); n.m_bHTML = html != 0; n.m_bLocked = locked != 0; n.m_bVisible = true;
+        n.m_window_left = 11; n.m_window_top = 22; n.m_window_right = 333; n.m_window_bottom = 444;
+        ON_TextLog log;
+        if (!model.Write(ON_wString(path), archive_3dm_version, &log)) throw std::runtime_error("write");
+    });
+}
+
+// Test support: everything a .3dm file keeps with its notes, in words.
+uint8_t* nhd_testing_notes(const char* path, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        ONX_Model m;
+        if (!m.Read(ON_wString(path), nullptr)) throw std::runtime_error("read");
+        const ON_3dmNotes& n = m.m_properties.m_Notes;
+        ON_wString t;
+        t.Format(L"html %d locked %d visible %d window %d %d %d %d: ", n.m_bHTML ? 1 : 0, n.m_bLocked ? 1 : 0,
+                 n.m_bVisible ? 1 : 0, n.m_window_left, n.m_window_top, n.m_window_right, n.m_window_bottom);
+        const ON_String words(t + n.m_notes);
+        r = give(Bytes(words.Array(), words.Array() + words.Length()), size);
+    });
+    return r;
 }
 
 // Test support: style `name` of a .3dm file in words, settings host_document does not model included.

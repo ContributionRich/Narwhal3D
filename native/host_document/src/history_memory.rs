@@ -53,6 +53,7 @@ fn json(v: &serde_json::Value) -> usize {
 fn tables(t: &Tables) -> usize {
     size_of::<Tables>()
         + strings(&t.document_text)
+        + t.notes.text.capacity()
         + t.cplanes.capacity() * size_of::<crate::NamedCPlane>()
         + t.cplanes
             .iter()

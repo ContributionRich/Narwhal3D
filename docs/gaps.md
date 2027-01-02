@@ -28,7 +28,7 @@ A visible command or control must not imply behavior that does not exist.
 | New/Open/Save/Save As/Exit | Partial | Template chooser, save options, Save a Copy, richer format options |
 | Autosave/recovery/recent files | Partial | Public recovery UI, storage controls, low-disk and interrupted-write tests |
 | Templates | Partial | Connect catalog to New Model, units/properties transfer, configured locations |
-| Document Notes | Missing integration | Persisted notes, lock state, print placement, undo, panel and command |
+| Document Notes | Partial | `DocumentNotes` edits the notes kept with the model, with their lock and Undo; printing them on a page is missing |
 | Object/document user text | Partial | Editable panels, aggregate edits, import/export/match UI |
 | Units and tolerance | Partial | Layout units, angle tolerance, custom units, precision/display settings |
 | User settings | Partial | One versioned atomic store for UI, aliases, recent files, templates, and preferences |

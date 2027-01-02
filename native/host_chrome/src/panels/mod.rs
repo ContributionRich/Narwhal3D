@@ -7,6 +7,7 @@ pub mod dialog;
 pub mod display;
 pub mod keyboard_dialog;
 pub mod library;
+pub mod notes_dialog;
 pub mod options_dialog;
 pub mod print_dialog;
 pub mod rebuild_dialog;

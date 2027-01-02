@@ -149,6 +149,7 @@ edit CPlane;All=Yes;Elevation=2;
 edit CPlane;All=Yes;Rotate;0,0,0;0,0,1;30
 edit NamedCPlane;SaveAs;Base
 edit ImportAnnotationStyles;$DIR/styles.3dm
+edit -DocumentNotes;Add;Site visit on Monday
 edit LayerStateManager;Save;One
 edit Layout;Width=420;Plan
 edit Layout;Plan >> Layouts;Rename;Plan;Roof

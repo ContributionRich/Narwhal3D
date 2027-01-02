@@ -208,6 +208,7 @@ pub(crate) struct Export {
     /// openNURBS `ON_3dmAnnotationSettings`: (hatch scaling enabled, model space hatch scale).
     pub hatch_scaling: (bool, f64),
     pub held: crate::Held,
+    pub notes: crate::Notes,
 }
 
 pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
@@ -434,6 +435,11 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
         hatch_patterns: (0..r.u32()?).map(|_| r.id()).collect::<Result<_>>()?,
         embedded: (0..r.u32()?).map(|_| r.str()).collect::<Result<_>>()?,
     };
+    let notes = crate::Notes {
+        text: r.str()?,
+        locked: r.u8()? != 0,
+        html: r.u8()? != 0,
+    };
     if r.at != bytes.len() {
         return Err(Error::new("native document export has trailing bytes"));
     }
@@ -463,6 +469,7 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
         hatch_patterns,
         hatch_scaling,
         held,
+        notes,
     })
 }
 
@@ -876,6 +883,15 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
     let (hatch_on, hatch_scale) = doc.hatch_scaling();
     w.u8(hatch_on as u8);
     w.f64(hatch_scale);
+    // notes: 0 keep / 1 replace
+    if doc.notes == doc.base.notes {
+        w.u8(0);
+    } else {
+        w.u8(1);
+        w.str(&doc.notes.text);
+        w.u8(doc.notes.locked as u8);
+        w.u8(doc.notes.html as u8);
+    }
     w.0
 }
 

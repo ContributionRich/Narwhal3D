@@ -78,6 +78,19 @@ impl TextBox {
         }
     }
 
+    /// A multi-line box holding `text` exactly, characters that cannot be typed included
+    /// (no-break spaces, joiners); the caret at the start.
+    pub fn verbatim(text: &str) -> Self {
+        let mut field = TextField::new(&[], true, None);
+        field.assign_text(&cps(text));
+        Self { field }
+    }
+
+    /// Puts the caret at character `k`; `shift` extends the selection.
+    pub fn place(&mut self, k: usize, shift: bool) {
+        self.field.set_caret(k as i64, shift);
+    }
+
     pub fn text(&self) -> String {
         string(self.field.text())
     }
