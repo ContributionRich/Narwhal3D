@@ -1049,6 +1049,8 @@ mod sub_object_tests {
 
 #[cfg(test)]
 mod kernel_op_tests {
+    // The kernel helpers serve the exact-only tests; the default build keeps the refusals.
+    #![cfg_attr(not(feature = "exact"), allow(dead_code, unused_imports))]
     //! The AI ops served by the recipe kernel, and the array/mirror master fix (ai-eval B1,
     //! B3, B4, B5, B7, B8).
     use super::*;
@@ -1136,6 +1138,7 @@ mod kernel_op_tests {
 
     /// B3: every array/mirror copy of an exact solid measures at ITS place, not the
     /// source's (the copy used to keep the source master).
+    #[cfg(feature = "exact")]
     #[test]
     fn array_and_mirror_copies_carry_moved_masters() {
         let mut r = Rig::new();
@@ -1201,6 +1204,7 @@ mod kernel_op_tests {
     }
 
     /// B1: a box minus a through cylinder is ONE exact drilled solid.
+    #[cfg(feature = "exact")]
     #[test]
     fn boolean_difference_and_union_are_exact() {
         let mut r = Rig::new();
@@ -1251,6 +1255,7 @@ mod kernel_op_tests {
     }
 
     /// B5/B4/B7/B8: extrude, revolve, pipe and loft of curve steps are exact.
+    #[cfg(feature = "exact")]
     #[test]
     fn extrude_revolve_pipe_and_loft_are_exact() {
         let mut r = Rig::new();
