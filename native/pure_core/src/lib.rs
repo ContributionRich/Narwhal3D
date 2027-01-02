@@ -106,6 +106,7 @@ pub mod fit_crv;
 pub mod fit_patch;
 pub mod fit_to_surface;
 pub mod fixed_length_edit;
+pub mod flow_curve;
 pub mod flow_surface;
 pub mod gridsnap;
 pub mod ground_shadow;

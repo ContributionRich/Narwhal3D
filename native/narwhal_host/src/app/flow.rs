@@ -12,11 +12,15 @@
 //! * Rigid=Yes: each object moves by the rigid frame-to-frame map at the station of its
 //!   exact bounding-box centre (the closest base point), so a cylinder stays three exact
 //!   faces with its volume;
-//! * points (Rigid=No) move exactly to their flowed place.
+//! * otherwise (Rigid=No along a curved base or target) points move exactly to their
+//!   flowed place, and curves and untrimmed surfaces are refitted within the model
+//!   tolerance (`narwhal_pure_core::flow_curve`), the largest deviation measured and said;
+//!   never a faceted result.
 //!
-//! OURS (intended, reported): Copy=No, Rigid=No and Stretch=No to start; deforming curves,
-//! surfaces or solids along a curved base or target (Rigid=No) is not implemented yet and
-//! refuses the run by name; an object whose station would fall past the target's end
+//! OURS (intended, reported): Copy=No, Rigid=No and Stretch=No to start; deforming solids,
+//! polysurfaces, trimmed surfaces or meshes along a curved base or target (Rigid=No) is not
+//! implemented yet and refuses the run by name, as does a curve or surface that cannot be
+//! refitted within the tolerance; an object whose station would fall past the target's end
 //! (Stretch=No) is refused by name; Line, Local, PreserveStructure, TargetSurface,
 //! RigidGroups and Roadlike are not implemented yet. A run is ONE Undo record.
 use super::super::quiet;
@@ -146,20 +150,17 @@ impl App {
                 names.len()
             ));
         }
-        // Otherwise each object at its own station: rigid, or a point placed exactly.
         let closed = super::super::is_closed(&cb);
+        if !rigid {
+            return self.flow_deform(&names, (&nb, base.1), (&nt, target.1), k, closed, copy);
+        }
+        // Rigid=Yes: each object moved as it is at its own station.
         let mut stations = Vec::new();
         for (id, _) in &names {
             let label = self.label_of(*id);
             let g = self.geometry_of(*id).ok_or("an object is gone")?;
             let centre = match g {
                 Geometry::Point(p) => p,
-                _ if !rigid => {
-                    return Err(format!(
-                        "'{label}': deforming along a curved base or target is not \
-                         implemented yet (Rigid=Yes moves objects exactly)"
-                    ))
-                }
                 _ => {
                     let a = self.history.authority.as_ref().ok_or("no document")?;
                     let b = a
@@ -216,6 +217,78 @@ impl App {
         self.scene.rebuild();
         let verb = if copy { "Copied" } else { "Flowed" };
         Ok(format!("Flow: {verb} {count} object(s) along the curve"))
+    }
+
+    /// Rigid=No along a curved base or target: points go exactly to their place; curves
+    /// and untrimmed surfaces are refitted within the model tolerance (the reference help
+    /// describes Flow as a refit), saying the largest deviation measured; anything else,
+    /// or anything that cannot be fitted, is refused by name. ONE Undo record.
+    fn flow_deform(
+        &mut self,
+        names: &[(hd::Id, String)],
+        base: (&Nurbs<'_>, bool),
+        target: (&Nurbs<'_>, bool),
+        stretch: f64,
+        closed: bool,
+        copy: bool,
+    ) -> Result<String, String> {
+        use crate::app::curves1::bend::{with_net, New};
+        use narwhal_pure_core::flow_curve::{CurveFlow, Refusal};
+        let [_, _, y, z] = self.scene.camera().cplane;
+        let flow = CurveFlow::new(base, target, stretch, closed, z, y)
+            .ok_or("the curves have no frame somewhere")?;
+        let tolerance = self.model_tolerance();
+        let mut new = Vec::new();
+        let mut off = 0.0f64;
+        for (id, _) in names {
+            let label = self.label_of(*id);
+            let no = |e: Refusal| match e {
+                Refusal::Past => format!(
+                    "'{label}' would land past the target curve's end (Stretch=Yes fits it); \
+                     flowing past the end is not implemented yet"
+                ),
+                Refusal::TooFine => {
+                    format!("'{label}' cannot be refitted within the model tolerance {tolerance}")
+                }
+                Refusal::Invalid => format!("'{label}' has invalid data"),
+            };
+            if self.cage_binding_of(id.0).is_some() {
+                return Err(format!(
+                    "'{label}' is a cage, whose objects would not follow"
+                ));
+            }
+            let g = self.geometry_of(*id).ok_or("an object is gone")?;
+            if let Geometry::Point(p) = g {
+                new.push((*id, New::Shape(Geometry::Point(flow.point(p).map_err(no)?))));
+                continue;
+            }
+            let net = self.net_of(*id, &g).ok_or_else(|| {
+                format!(
+                    "'{label}': deforming a solid, polysurface, trimmed surface or mesh \
+                     along a curved base or target is not implemented yet (Rigid=Yes moves \
+                     objects exactly)"
+                )
+            })?;
+            let made = flow.net(&net, tolerance).map_err(no)?;
+            off = off.max(made.deviation);
+            new.push((*id, New::Shape(with_net(g, made.net))));
+        }
+        let count = new.len();
+        if copy {
+            self.bend_copies("Flow", new)?;
+        } else {
+            self.bend_in_place(new)?;
+        }
+        self.scene.rebuild();
+        let verb = if copy { "Copied" } else { "Flowed" };
+        let how = if off > 0.0 {
+            crate::app::curves1::approx_deviation(off)
+        } else {
+            "exact".to_string()
+        };
+        Ok(format!(
+            "Flow: {verb} {count} object(s) along the curve; {how}"
+        ))
     }
 
     /// Copy=Yes at each object's own station: every copy from its source's exact archive
@@ -389,7 +462,7 @@ mod tests {
         assert!(
             said(
                 &a,
-                "deforming along a curved base or target is not implemented yet"
+                "along a curved base or target is not implemented yet (Rigid=Yes"
             ),
             "{}",
             log(&a)
@@ -433,6 +506,89 @@ mod tests {
         typed(&mut a, "Undo\n");
         let x = bounds(&a, &o);
         assert!(near(&[x[0], x[3]], &[-1.0, 1.0]), "{x:?}");
+    }
+
+    /// Rigid=No, curved target: a line 2 beside a straight base becomes the concentric arc
+    /// of radius 8, a smooth refit within the model tolerance whose measured deviation is
+    /// said; a flat surface beside it wraps round the same way; one Undo each.
+    #[test]
+    fn curves_and_surfaces_deform_along_an_arc_within_the_tolerance() {
+        let mut a = app();
+        let q = std::f64::consts::FRAC_PI_2 * 10.0;
+        typed(&mut a, &format!("Line\n0,2,0\n{q},2,0\n"));
+        typed(&mut a, &format!("Line\n0,0,0\n{q},0,0\n"));
+        arc(&mut a, 0.0);
+        let (o, b, t) = (name(&a, 0), name(&a, 1), name(&a, 2));
+        let before = geometry(&a, &o);
+        let n = undos(&a);
+        a.scene.selected.clear();
+        typed(&mut a, &format!("Flow\n{o}\n{b}\n{t}\n"));
+        assert!(
+            said(
+                &a,
+                "Flow: Flowed 1 object(s) along the curve; approximate: largest deviation"
+            ),
+            "{}",
+            log(&a)
+        );
+        assert_eq!(undos(&a), n + 1);
+        let tol = a.model_tolerance();
+        let Geometry::Curve(c) = geometry(&a, &o) else {
+            panic!("still a curve")
+        };
+        assert!(c.order >= 4, "a smooth refit, not a polyline: {}", c.order);
+        let nc = super::super::super::nurbs(&c).unwrap();
+        let (t0, t1) = nc.domain();
+        for i in 0..=100 {
+            let p = nc.point(t0 + (t1 - t0) * i as f64 / 100.0);
+            assert!((p[0].hypot(p[1]) - 8.0).abs() <= tol, "{p:?}");
+        }
+        typed(&mut a, "Undo\n");
+        assert_eq!(geometry(&a, &o), before);
+        // A flat surface beside the base, from 1 to 3 across it.
+        let mut cvs = Vec::new();
+        for x in [0.0, q] {
+            for y in [1.0, 3.0] {
+                cvs.extend([x, y, 0.0, 1.0]);
+            }
+        }
+        let s = crate::document::NurbsSurface {
+            order: [2, 2],
+            count: [2, 2],
+            knots: [vec![0.0, 1.0], vec![0.0, 1.0]],
+            cvs,
+            rational: false,
+        };
+        let g = Geometry::Brep {
+            faces: vec![crate::document::Face {
+                surface: s,
+                planar: true,
+                outer_loop: Vec::new(),
+                inner_loops: Vec::new(),
+                uv_loops: Vec::new(),
+            }],
+            edges: Vec::new(),
+        };
+        a.history.add(&mut a.scene.doc, g).unwrap();
+        a.scene.rebuild();
+        let srf = a.scene.doc.objects.last().unwrap().id_string();
+        a.scene.selected.clear();
+        typed(&mut a, &format!("Flow\n{srf}\n{b}\n{t}\n"));
+        assert!(said(&a, "approximate: largest deviation"), "{}", log(&a));
+        let Geometry::Brep { faces, .. } = geometry(&a, &srf) else {
+            panic!("still a surface")
+        };
+        assert!(!faces[0].planar && faces[0].surface.order[0] >= 4);
+        let sf = &faces[0].surface;
+        let net = narwhal_pure_core::mapped_fit::Net {
+            order: sf.order,
+            count: sf.count,
+            knots: sf.knots.clone(),
+            cvs: sf.cvs.clone(),
+        };
+        let mid = |d: usize| 0.5 * (sf.knots[d][0] + sf.knots[d].last().unwrap());
+        let p = narwhal_pure_core::mapped_fit::point(&net, [mid(0), sf.knots[1][0]]).unwrap();
+        assert!((p[0].hypot(p[1]) - 9.0).abs() <= tol, "{p:?}");
     }
 
     /// Copy=Yes leaves the original and adds the flowed copy in one record; a point on
