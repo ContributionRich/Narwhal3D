@@ -3406,7 +3406,12 @@ impl Renderer {
                 // object's edges THROUGH other objects in front of it, dimmed. The
                 // others' faces first, then those edges where they are hidden (depth
                 // Greater), then the selected faces (their own back edges stay hidden).
-                faces(&mut pass, 0..split);
+                // ShadeSelected, reference help: "in any shaded kind of display mode,
+                // objects will only be shaded when they are selected" -- the unselected
+                // faces (the buffer before the split) are skipped; their wires remain.
+                if !self.shade_selected.get() {
+                    faces(&mut pass, 0..split);
+                }
                 let marks = |p: &&ModePart| matches!(p.mode, Mode::Shaded | Mode::Monochrome);
                 let marked: Vec<&ModePart> = parts.iter().filter(marks).collect();
                 if self.moving.is_none() {
