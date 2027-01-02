@@ -82,6 +82,9 @@ pub struct DividePlan {
     pub items: Vec<[f64; 3]>,
     pub marks: Vec<[f64; 3]>,
     pub delete_last: bool,
+    /// Measured from the picked end: the remainder piece is the FIRST one, so
+    /// `delete_last` drops the first piece instead (effect row value 2).
+    pub remainder_first: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -112,7 +115,11 @@ impl DivideRequest {
             rows.push([
                 plan.items.len() as f64,
                 plan.marks.len() as f64,
-                if plan.delete_last { 1.0 } else { 0.0 },
+                match (plan.delete_last, plan.remainder_first) {
+                    (false, _) => 0.0,
+                    (true, false) => 1.0,
+                    (true, true) => 2.0,
+                },
             ]);
             rows.extend_from_slice(&plan.items);
             rows.extend_from_slice(&plan.marks);
@@ -496,12 +503,27 @@ pub fn plan(
     delete_remainder: bool,
     mark_ends: bool,
 ) -> Result<DividePlan, String> {
-    let (params, remainder) = stations(curve, mode, value)?;
+    let closed = curve.closed();
+    // Reference help (Divide): "Click the curve to start measuring from the other end".
+    // Length and EqualChordLength measure from the picked end: the stations are solved on
+    // the exactly reversed curve and mapped back (`t = a + b - t'`), ascending.
+    let from_end =
+        curve.picked_near_end() && !closed && mode != Mode::Count && !curve.knots.is_empty();
+    let (params, remainder) = if from_end {
+        let (a, b) = (curve.knots[0], curve.knots[curve.knots.len() - 1]);
+        let (rev, remainder) = stations(&curve.reversed(), mode, value)?;
+        (rev.iter().rev().map(|t| a + b - t).collect(), remainder)
+    } else {
+        stations(curve, mode, value)?
+    };
     let nurbs = curve.nurbs().ok_or("the curve has no NURBS form")?;
     let (t0, t1) = nurbs.domain();
-    let closed = curve.closed();
     let (items, delete_last) = if split {
-        let mut cuts: Vec<f64> = params.iter().skip(1).copied().filter(|&t| t < t1).collect();
+        let mut cuts: Vec<f64> = params
+            .iter()
+            .copied()
+            .filter(|&t| t > t0 && t < t1)
+            .collect();
         // A closed curve is also cut at its seam, so n cuts give n pieces.
         if closed {
             cuts.insert(0, t0);
@@ -533,6 +555,7 @@ pub fn plan(
         items,
         marks,
         delete_last,
+        remainder_first: from_end,
     })
 }
 

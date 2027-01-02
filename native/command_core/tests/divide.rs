@@ -2,7 +2,9 @@
 //! `DivideCmd`, and every station solved on the exact fed curve. Expected positions are
 //! closed forms (a circle's angles, a line's arc lengths, a semicircle's chords), never the
 //! code under test.
-use narwhal_command_core::curve_input::{CurveData, CURVE_CLOSED, CURVE_NOT_A_CURVE};
+use narwhal_command_core::curve_input::{
+    CurveData, CURVE_CLOSED, CURVE_NOT_A_CURVE, CURVE_PICKED_NEAR_END,
+};
 use narwhal_command_core::divide::{
     applied_message, DivideRequest, DIVIDE_CHORD, DIVIDE_HAS_VALUE, DIVIDE_LENGTH, DIVIDE_SPLIT,
     DIVIDE_SUBCRV, ROLE_CURVES, ROLE_SUBCRV, ROLE_VALUE, SPLIT_WITH_SUBCRV,
@@ -212,6 +214,63 @@ fn length_mode_relabels_and_splits_with_the_remainder_deleted() {
         done.message,
         "Split 1 curve(s) into 3 piece(s); deleted the shorter remainder piece of 1 curve(s)"
     );
+}
+
+/// Reference help (Divide): "Click the curve to start measuring from the other end". A
+/// line 0..10 picked near x=10, Length 4: points at 10, 6, 2 (not 0, 4, 8); split with
+/// DeleteRemainder drops the FIRST piece (0..2), the remainder on that side.
+#[test]
+fn length_and_chord_measure_from_the_picked_end() {
+    let picked = |name: &str| {
+        let cvs = [0.0, 0.0, 0.0, 1.0, 10.0, 0.0, 0.0, 1.0];
+        CurveData::new(name, CURVE_PICKED_NEAR_END, 1, 0, &[0.0, 1.0], &cvs).unwrap()
+    };
+    let (mut d, _) = Drive::with(&["L"]);
+    d.line("Length");
+    let req = request(&d.run(&["4"], vec![picked("L")]));
+    let xs: Vec<f64> = req.plans[0].items.iter().map(|p| p[0]).collect();
+    assert_eq!(xs.len(), 3, "{xs:?}");
+    for (got, want) in xs.iter().zip([2.0, 6.0, 10.0]) {
+        assert!((got - want).abs() < 1e-12, "{xs:?}");
+    }
+    let (mut d, _) = Drive::with(&["L"]);
+    d.line("Length");
+    d.line("Split=Yes");
+    d.line("DeleteRemainder=Yes");
+    let req = request(&d.run(&["4"], vec![picked("L")]));
+    let cuts: Vec<f64> = req.plans[0].items.iter().map(|c| c[0]).collect();
+    assert_eq!(cuts.len(), 2, "{cuts:?}");
+    for (got, want) in cuts.iter().zip([0.2, 0.6]) {
+        assert!((got - want).abs() < 1e-14, "{cuts:?}");
+    }
+    assert!(req.plans[0].delete_last && req.plans[0].remainder_first);
+    assert_eq!(req.rows()[1][2], 2.0);
+    // EqualChordLength from the end of a semicircle: the first point is the end (-10, 0).
+    let (mut d, _) = Drive::with(&["S"]);
+    d.line("EqualChordLength");
+    let s = semicircle("S", 10.0);
+    let s = CurveData::new("S", CURVE_PICKED_NEAR_END, 2, 1, &s.knots, &s.cvs).unwrap();
+    let req = request(&d.run(&["7"], vec![s]));
+    let pts = &req.plans[0].items;
+    let last = pts[pts.len() - 1];
+    assert!(
+        (last[0] + 10.0).abs() < 1e-12 && last[1].abs() < 1e-12,
+        "{pts:?}"
+    );
+    let first = pts[0];
+    assert!(
+        (first[0] - 10.0).abs() > 1e-6,
+        "the remainder is at the start: {pts:?}"
+    );
+    for w in pts.windows(2) {
+        let chord = ((w[1][0] - w[0][0]).dpowi(2) + (w[1][1] - w[0][1]).dpowi(2)).sqrt();
+        assert!((chord - 7.0).abs() < 1e-9, "{chord}");
+    }
+    // Count is the same set either way; a closed curve has no picked end.
+    let (mut d, _) = Drive::with(&["L"]);
+    let req = request(&d.run(&["2"], vec![picked("L")]));
+    assert_eq!(req.plans[0].items.len(), 3);
+    assert!(!req.plans[0].remainder_first);
 }
 
 #[test]

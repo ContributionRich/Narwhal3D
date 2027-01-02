@@ -88,7 +88,7 @@ Remaining work includes:
 
 | Family | Status | Remaining work |
 |---|---|---|
-| Analytic primitives | Partial | Remaining construction modes (Torus, Tube, Ellipsoid, TruncatedCone) and editable parameters |
+| Analytic primitives | Partial | Remaining construction modes (Ellipsoid, Pyramid, `FixInnerDimension` of Torus) and editable parameters |
 | Booleans | Partial | Multi-result transactions, Boolean split, merge-face behavior, history/edit workflows |
 | Shell/cap | Partial | Exact planar Cap preserves analytic/NURBS walls with supervised native admission and verified recipes. Nonplanar filling, general healing and broader B-rep adoption remain unsupported. |
 | Edge fillet/chamfer | Partial | Variable/asymmetric values, chains, setback/corner controls, exact preview and editing |
@@ -139,7 +139,7 @@ Missing:
 | Capability | Status | Remaining work |
 |---|---|---|
 | Wireframe/Shaded/Rendered viewport modes | Partial | Additional settings, saved presets, consistent reset behavior |
-| Ghosted/X-Ray/Technical/Pen/Artistic | Partial | Implemented as viewport modes; settings and presets remain. Arctic and Raytraced are refused as not implemented |
+| Ghosted/X-Ray/Technical/Pen/Artistic/Monochrome | Partial | Implemented as viewport modes; settings and presets remain. Arctic and Raytraced are refused as not implemented |
 | Diagnostic display (Diffuse, Chrome, Zebra, Curvature, Min Radius) | Missing | Modes and shader parameters are registered but not drawn; curvature display would be approximate, never a measurement |
 | Materials/textures/lights/environments | Missing | Document types, editors, persistence, import/export |
 | Render output | Missing | Settings, camera/output workflow, color management and file output |

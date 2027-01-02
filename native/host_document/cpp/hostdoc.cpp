@@ -256,10 +256,95 @@ void take_view(In& in, ON_3dmView& v) {
     if (!v.m_vp.IsValid(&log)) throw std::runtime_error("a named view's viewport is not valid: " + log_string(why));
 }
 
+// The indices of the layout pages in the viewport table, in page order (#1779).
+std::vector<int> layout_pages(const ONX_Model& m) {
+    const auto& views = m.m_settings.m_views;
+    std::vector<int> pages;
+    for (int i = 0; i < views.Count(); ++i) if (views[i].m_view_type == ON::page_view_type) pages.push_back(i);
+    std::stable_sort(pages.begin(), pages.end(), [&](int a, int b) {
+        return views[a].m_page_settings.m_page_number < views[b].m_page_settings.m_page_number;
+    });
+    return pages;
+}
+// A new layout page: seen from the top, the whole page in the frame, in the page's units.
+void show_page(ON_3dmView& v, const ON_UUID& id, double width, double height) {
+    v.m_view_type = ON::page_view_type;
+    v.m_vp.SetViewportId(id);
+    v.m_vp.SetProjection(ON::parallel_view);
+    v.m_vp.SetCameraDirection(-ON_3dVector::ZAxis);
+    v.m_vp.SetCameraUp(ON_3dVector::YAxis);
+    v.m_vp.SetCameraLocation(ON_3dPoint(width / 2, height / 2, 100.0));
+    v.m_vp.SetFrustum(-width / 2, width / 2, -height / 2, height / 2, 1.0, 1000.0);
+    v.m_vp.SetTargetPoint(ON_3dPoint(width / 2, height / 2, 0.0));
+    v.m_vp.SetScreenPort(0, 1000, std::max(static_cast<int>(std::lround(1000.0 * height / width)), 1), 0, 0, 0xff);
+    if (!v.m_vp.IsValid()) throw std::runtime_error("a layout page's view is not valid");
+}
+
 ON_UUID component_id(const ONX_Model& m, ON_ModelComponent::Type type, int index) {
     if (index < 0) return ON_nil_uuid;
     const ON_ModelComponent* c = m.ComponentFromIndex(type, index).ModelComponent();
     return c ? c->Id() : ON_nil_uuid;
+}
+
+// What a file uses that the document's own tables do not show, so Purge keeps it (#67):
+// dimension styles a centre mark is drawn in; the current hatch pattern and those of section
+// styles; the embedded files named by a material's other
+// textures, by render content, or as a background or view image.
+// Names are compared without their folder and case.
+void put_held(Out& o, const ONX_Model& m) {
+    auto each = [&](ON_ModelComponent::Type type, const std::function<void(const ON_ModelComponent&)>& f) {
+        ONX_ModelComponentIterator it(m, type);
+        for (const ON_ModelComponent* c = it.FirstComponent(); c; c = it.NextComponent()) f(*c);
+    };
+    std::vector<ON_UUID> styles, patterns;
+    ON_wString uses;
+    auto section = [&](const ON_SectionStyle* s) {
+        if (s) patterns.push_back(component_id(m, ON_ModelComponent::Type::HatchPattern, s->HatchIndex()));
+    };
+    auto names = [&](const ON_wString& text) { uses += text; uses += L"\n"; };
+    each(ON_ModelComponent::Type::Layer, [&](const ON_ModelComponent& c) { section(ON_Layer::Cast(&c)->CustomSectionStyle()); });
+    each(ON_ModelComponent::Type::ModelGeometry, [&](const ON_ModelComponent& c) {
+        const auto* g = ON_ModelGeometryComponent::Cast(&c);
+        if (!g) return;
+        if (const auto* a = g->Attributes(nullptr)) section(a->CustomSectionStyle());
+        if (const auto* mark = ON_Centermark::Cast(g->Geometry(nullptr))) styles.push_back(mark->DimensionStyleId());
+    });
+    patterns.push_back(m.m_settings.CurrentHatchPatternId());
+    each(ON_ModelComponent::Type::RenderMaterial, [&](const ON_ModelComponent& c) {
+        const ON_Material* mat = ON_Material::Cast(&c);
+        // the first bitmap texture is the one the document shows and edits (`texture`)
+        const int shown = mat->FindTexture(nullptr, ON_Texture::TYPE::bitmap_texture);
+        for (int i = 0; i < mat->m_textures.Count(); ++i)
+            if (i != shown) names(mat->m_textures[i].m_image_file_reference.FullPath());
+    });
+    // render content (textures, environments, decals' textures) is this document data's XML
+    for (int i = 0; i < m.m_userdata_table.Count(); ++i) {
+        ON_wString xml;
+        if (m.m_userdata_table[i] && ONX_Model::GetRDKDocumentInformation(*m.m_userdata_table[i], xml)) names(xml);
+    }
+    names(m.m_settings.m_RenderSettings.m_background_bitmap_filename);
+    for (const auto* views : {&m.m_settings.m_views, &m.m_settings.m_named_views})
+        for (int i = 0; i < views->Count(); ++i) {
+            names((*views)[i].m_wallpaper_image.m_image_file_reference.FullPath());
+            names((*views)[i].m_trace_image.m_image_file_reference.FullPath());
+        }
+    uses.MakeUpperOrdinal();
+    o.u32(static_cast<uint32_t>(styles.size()));
+    for (const ON_UUID& id : styles) o.id(id);
+    o.u32(static_cast<uint32_t>(patterns.size()));
+    for (const ON_UUID& id : patterns) o.id(id);
+    std::vector<ON_wString> files;
+    each(ON_ModelComponent::Type::EmbeddedFile, [&](const ON_ModelComponent& c) {
+        const ON_wString full = ON_EmbeddedFile::Cast(&c)->Filename();
+        ON_wString name = full.Mid(std::max(full.ReverseFind(L'/'), full.ReverseFind(L'\\')) + 1);
+        name.MakeUpperOrdinal();
+        ON_wString in_xml(name);
+        in_xml.Replace(L"&", L"&AMP;");
+        const bool background = c.Id() == m.m_settings.m_RenderSettings.m_embedded_image_file_id;
+        if (background || name.IsEmpty() || uses.Find(name) >= 0 || uses.Find(in_xml) >= 0) files.push_back(full);
+    });
+    o.u32(static_cast<uint32_t>(files.size()));
+    for (const ON_wString& name : files) o.str(name);
 }
 
 void put_attributes(Out& o, const ON_3dmObjectAttributes& a, const ONX_Model& m) {
@@ -543,8 +628,28 @@ Bytes export_model(const ONX_Model& m) {
     for (int i = 0; i < m.m_settings.m_named_cplanes.Count(); ++i) put_cplane(o, m.m_settings.m_named_cplanes[i]);
     o.u32(static_cast<uint32_t>(m.m_settings.m_named_views.Count()));
     for (int i = 0; i < m.m_settings.m_named_views.Count(); ++i) put_view(o, m.m_settings.m_named_views[i]);
-    o.u32(static_cast<uint32_t>(m.m_settings.m_views.Count()));
-    for (int i = 0; i < m.m_settings.m_views.Count(); ++i) put_view(o, m.m_settings.m_views[i]);
+    // model viewports, then the layout pages: [index, id, name, width, height in mm, objects on it]
+    const auto& table = m.m_settings.m_views;
+    const std::vector<int> pages = layout_pages(m);
+    o.u32(static_cast<uint32_t>(table.Count()) - static_cast<uint32_t>(pages.size()));
+    for (int i = 0; i < table.Count(); ++i) if (table[i].m_view_type != ON::page_view_type) put_view(o, table[i]);
+    std::map<std::string, uint32_t> on_page;
+    auto page_key = [](const ON_UUID& id) { return std::string(reinterpret_cast<const char*>(&id), 16); };
+    if (!pages.empty()) {
+        ONX_ModelComponentIterator gi(m, ON_ModelComponent::Type::ModelGeometry);
+        for (const ON_ModelComponent* c = gi.FirstComponent(); c; c = gi.NextComponent()) {
+            const auto* g = ON_ModelGeometryComponent::Cast(c);
+            const auto* a = g ? g->Attributes(nullptr) : nullptr;
+            if (a && a->m_space == ON::page_space) ++on_page[page_key(a->m_viewport_id)];
+        }
+    }
+    o.u32(static_cast<uint32_t>(pages.size()));
+    for (int i : pages) {
+        const ON_3dmView& v = table[i];
+        o.u32(static_cast<uint32_t>(i)); o.id(v.m_vp.ViewportId()); o.str(v.m_name);
+        o.f64(v.m_page_settings.m_width_mm); o.f64(v.m_page_settings.m_height_mm);
+        o.u32(on_page[page_key(v.m_vp.ViewportId())]);
+    }
     // linetypes: id, name, segments [length, 1 line / 2 space], then AlwaysModelDistances
     // (1: the pattern is model units; 0: millimetres, ON_Linetype's print lengths)
     Out lts; uint32_t nlt = 0;
@@ -605,6 +710,7 @@ Bytes export_model(const ONX_Model& m) {
     // annotation settings: hatch scaling enabled, model space hatch scale
     o.u8(m.m_settings.m_AnnotationSettings.IsHatchScalingEnabled() ? 1 : 0);
     o.f64(m.m_settings.m_AnnotationSettings.WorldViewHatchScale());
+    put_held(o, m);
     return o.b;
 }
 
@@ -2159,6 +2265,7 @@ static int save_model(const void* model, const uint8_t* plan, size_t n, const ch
         }
         // dimension styles: [id, flag 0 keep / 1 edit / 2 new or replaced, (2) name, archive,
         // text height, arrow size]; current id
+        // after them the hatch patterns and styles purged from the opened file
         const uint32_t nds = in.u32();
         for (uint32_t i = 0; i < nds; ++i) {
             const ON_UUID id = in.id();
@@ -2188,6 +2295,54 @@ static int save_model(const void* model, const uint8_t* plan, size_t n, const ch
             const ON_ModelComponent* c = fresh.ComponentFromId(ON_ModelComponent::Type::DimStyle, current).ModelComponent();
             if (!c) throw std::runtime_error("the current dimension style is not in the document");
             fresh.m_settings.SetCurrentDimensionStyleId(current);
+        }
+        // Styles and patterns purged from the opened file: [id, name]. By name when the id is
+        // not there: openNURBS makes up a style, with a new id at every read, for a file that
+        // has none.
+        auto purged = [&](ON_ModelComponent::Type type) {
+            std::vector<ON_UUID> ids;
+            for (uint32_t i = 0, count = in.u32(); i < count; ++i) {
+                const ON_UUID id = in.id();
+                const ON_wString name = in.str();
+                ON_UUID found = ON_nil_uuid;
+                ONX_ModelComponentIterator it(fresh, type);
+                for (const ON_ModelComponent* c = it.FirstComponent(); c; c = it.NextComponent())
+                    if (c->Id() == id || (found == ON_nil_uuid && c->Name() == name)) found = c->Id();
+                if (found == ON_nil_uuid) throw std::runtime_error("a purged entry is not in the opened file");
+                ids.push_back(found);
+            }
+            return ids;
+        };
+        auto drop = [&](ON_ModelComponent::Type type, const std::vector<ON_UUID>& gone, const char* refused) {
+            for (const ON_UUID& id : gone)
+                if (fresh.RemoveModelComponent(type, id).IsEmpty()) throw std::runtime_error(refused);
+        };
+        drop(ON_ModelComponent::Type::DimStyle, purged(ON_ModelComponent::Type::DimStyle), "openNURBS refused to delete a dimension style");
+        const std::vector<ON_UUID> gone_patterns = purged(ON_ModelComponent::Type::HatchPattern);
+        // MEASURED: openNURBS writes a section style's hatch pattern as the bare index of this
+        // model (ON_SectionStyle::Write), not as the pattern's place in the new file as a
+        // hatch's is. So a style behind a removed pattern gets the new place itself.
+        std::map<int, int> moved_patterns;
+        {
+            int place = 0;
+            ONX_ModelComponentIterator it(fresh, ON_ModelComponent::Type::HatchPattern);
+            for (const ON_ModelComponent* c = it.FirstComponent(); c; c = it.NextComponent())
+                if (std::find(gone_patterns.begin(), gone_patterns.end(), c->Id()) == gone_patterns.end()) moved_patterns[c->Index()] = place++;
+        }
+        drop(ON_ModelComponent::Type::HatchPattern, gone_patterns, "openNURBS refused to delete a hatch pattern");
+        auto follow_pattern = [&](auto& holder) {  // a layer or an object's attributes
+            const ON_SectionStyle* own = holder.CustomSectionStyle();
+            if (!own) return;
+            const auto at = moved_patterns.find(own->HatchIndex());
+            if (at == moved_patterns.end() || at->second == at->first) return;
+            ON_SectionStyle style(*own);
+            style.SetHatchIndex(at->second);
+            holder.SetCustomSectionStyle(style);
+        };
+        {
+            ONX_ModelComponentIterator it(fresh, ON_ModelComponent::Type::Layer);
+            for (const ON_ModelComponent* c = it.FirstComponent(); c; c = it.NextComponent())
+                follow_pattern(*const_cast<ON_Layer*>(ON_Layer::Cast(c)));
         }
         if (in.u8() == 1) {  // current layer
             const ON_UUID current = in.id();
@@ -2287,12 +2442,39 @@ static int save_model(const void* model, const uint8_t* plan, size_t n, const ch
         // Live viewport table; named views remain independent. Preserve page/display
         // settings of existing panes while updating their camera and standard mode id.
         const uint32_t nvp = in.u32();
+        const ON_ClassArray<ON_3dmView> table = fresh.m_settings.m_views;
         ON_ClassArray<ON_3dmView> panes;
+        int next = 0;
         for (uint32_t i = 0; i < nvp; ++i) {
             ON_3dmView& v = panes.AppendNew();
-            if (i < static_cast<uint32_t>(fresh.m_settings.m_views.Count())) v = fresh.m_settings.m_views[i];
+            while (next < table.Count() && table[next].m_view_type == ON::page_view_type) ++next;
+            if (next < table.Count()) v = table[next++];
             take_view(in, v);
             v.m_display_mode_id = in.id();
+        }
+        // layout pages: flag 0 keep / 1 replace with [source index or -1, id, name, width, height in mm]
+        if (in.u8() == 0) {
+            for (int i = 0; i < table.Count(); ++i)
+                if (table[i].m_view_type == ON::page_view_type) panes.Append(table[i]);
+        } else {
+            const double mm = ON::UnitScale(ON::LengthUnitSystem::Millimeters,
+                                            fresh.m_settings.m_PageUnitsAndTolerances.m_unit_system.UnitSystem());
+            const uint32_t np = in.u32();
+            for (uint32_t i = 0; i < np; ++i) {
+                const int32_t from = in.i32();
+                const ON_UUID id = in.id();
+                const ON_wString name = in.str();
+                const double width = in.f64(), height = in.f64();
+                if (!(width > 0.0) || !(height > 0.0)) throw std::runtime_error("a layout page needs a size");
+                ON_3dmView& v = panes.AppendNew();
+                if (from >= table.Count()) throw std::runtime_error("a layout page's source is not in the opened file");
+                if (from >= 0) v = table[from];
+                if (from < 0) show_page(v, id, width * mm, height * mm);
+                else if (v.m_vp.ViewportId() != id) v.m_vp.ChangeViewportId(id);
+                v.m_name = name;
+                v.m_page_settings.m_width_mm = width; v.m_page_settings.m_height_mm = height;
+                v.m_page_settings.m_page_number = static_cast<int>(i);
+            }
         }
         fresh.m_settings.m_views = panes;
         // annotation settings: hatch scaling enabled, model space hatch scale
@@ -2323,10 +2505,12 @@ static int save_model(const void* model, const uint8_t* plan, size_t n, const ch
                 const auto it = held.find(key(a.id));
                 const auto* g = it == held.end() ? nullptr : ON_ModelGeometryComponent::Cast(it->second.ModelComponent());
                 if (!g) throw std::runtime_error("a kept object is not in the opened file");
+                follow_pattern(*const_cast<ON_3dmObjectAttributes*>(g->Attributes(nullptr)));
                 ref = fresh.AddModelGeometryComponentForExperts(
                     false, const_cast<ON_Geometry*>(g->Geometry(nullptr)),
                     false, const_cast<ON_3dmObjectAttributes*>(g->Attributes(nullptr)), false);
             } else {
+                follow_pattern(*a.attrs);
                 ref = fresh.AddManagedModelGeometryComponent(a.geom.get(), a.attrs.get(), false);
                 if (!ref.IsEmpty()) { a.geom.release(); a.attrs.release(); }
             }
@@ -2475,6 +2659,57 @@ uint8_t* nhd_testing_dim_style(const char* path, const char* name, size_t* size,
                  s->TextHeight(), s->ArrowSize(), s->ExtOffset(), s->LengthResolution(),
                  static_cast<const wchar_t*>(s->Suffix()), static_cast<int>(s->ArrowType1()),
                  static_cast<unsigned>(s->UnitSystem()));
+        const ON_String u(t);
+        const auto* p = reinterpret_cast<const uint8_t*>(static_cast<const char*>(u));
+        r = give(Bytes(p, p + u.Length()), size);
+    });
+    return r;
+}
+
+// Test fixture: a model viewport "Top" after two layout pages, stored out of their order. "Sheet A"
+// (page 0, 420 x 297 mm) has a line on it; "Sheet B" (page 1, 297 x 210 mm, printer "Plotter") has not.
+int nhd_testing_write_layout_fixture(const char* path, char** error) {
+    return guard(error, [&] {
+        ONX_Model model;
+        model.m_settings.m_ModelUnitsAndTolerances.m_unit_system.SetUnitSystem(ON::LengthUnitSystem::Millimeters);
+        model.m_settings.m_PageUnitsAndTolerances.m_unit_system.SetUnitSystem(ON::LengthUnitSystem::Millimeters);
+        model.AddDefaultLayer(L"Default", ON_Color::Black);
+        const auto id = [](uint8_t tag) { ON_UUID u = ON_nil_uuid; u.Data4[6] = 0xAE; u.Data4[7] = tag; return u; };
+        const auto page = [&](uint8_t tag, const wchar_t* name, int number, double w, double h) {
+            ON_3dmView v; show_page(v, id(tag), w, h); v.m_name = name;
+            v.m_page_settings.m_width_mm = w; v.m_page_settings.m_height_mm = h; v.m_page_settings.m_page_number = number;
+            v.m_page_settings.m_printer_name = L"Plotter";
+            model.m_settings.m_views.Append(v);
+        };
+        page(2, L"Sheet B", 1, 297.0, 210.0);
+        page(1, L"Sheet A", 0, 420.0, 297.0);
+        ON_3dmView top; show_page(top, id(3), 100.0, 100.0); top.m_view_type = ON::model_view_type; top.m_name = L"Top";
+        model.m_settings.m_views.Append(top);
+        ON_3dmObjectAttributes* a = new ON_3dmObjectAttributes();
+        a->m_uuid = id(9); a->m_space = ON::page_space; a->m_viewport_id = id(1);
+        model.AddManagedModelGeometryComponent(new ON_LineCurve(ON_3dPoint(0, 0, 0), ON_3dPoint(9, 0, 0)), a, false);
+        ON_TextLog log;
+        if (!model.Write(ON_wString(path), archive_3dm_version, &log)) throw std::runtime_error("write");
+    });
+}
+
+// Test support: the viewport table of a .3dm file in words, one view a line.
+uint8_t* nhd_testing_view_table(const char* path, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        ONX_Model m;
+        if (!m.Read(ON_wString(path), nullptr)) throw std::runtime_error("read");
+        ON_wString t;
+        for (int i = 0; i < m.m_settings.m_views.Count(); ++i) {
+            const ON_3dmView& v = m.m_settings.m_views[i];
+            if (v.m_view_type != ON::page_view_type) { t += L"model "; t += v.m_name; t += L"\n"; continue; }
+            double l, rt, b, tp; v.m_vp.GetFrustum(&l, &rt, &b, &tp);
+            ON_wString line;
+            line.Format(L"page %d '%ls' %.6g x %.6g mm shown %.6g x %.6g printer '%ls'\n", v.m_page_settings.m_page_number,
+                        static_cast<const wchar_t*>(v.m_name), v.m_page_settings.m_width_mm, v.m_page_settings.m_height_mm,
+                        rt - l, tp - b, static_cast<const wchar_t*>(v.m_page_settings.m_printer_name));
+            t += line;
+        }
         const ON_String u(t);
         const auto* p = reinterpret_cast<const uint8_t*>(static_cast<const char*>(u));
         r = give(Bytes(p, p + u.Length()), size);
@@ -2914,4 +3149,5 @@ extern "C" double nhd_unit_scale(uint32_t from, uint32_t to) {
         return 0.0;
     return ON::UnitScale(a, b);
 }
+#include "purge_fixture.inc"
 #include "annotation.inc"

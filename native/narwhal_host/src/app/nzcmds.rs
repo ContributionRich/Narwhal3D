@@ -365,6 +365,7 @@ impl App {
                 proto,
                 picked: None,
             });
+            self.nzc_mode_display(Some(kind));
             self.nzc_ask();
             return Some(quiet());
         }
@@ -442,6 +443,13 @@ impl App {
 
     pub(super) fn nzc_cancel(&mut self) -> Changed {
         let name = self.nzc.as_ref().map(|r| r.name).unwrap_or_default();
+        if self
+            .nzc
+            .as_ref()
+            .is_some_and(|r| matches!(r.kind, Kind::ShowSelected | Kind::UnlockSelected))
+        {
+            self.nzc_mode_display(None);
+        }
         self.nzc_end(Some(format!("{name} cancelled")), false)
     }
 
@@ -729,6 +737,7 @@ impl App {
                     .filter_map(|n| self.nzc_resolve(n))
                     .collect();
                 self.nzc = None;
+                self.nzc_mode_display(None);
                 return match self.nzc_mode_plan(kind, mp::MODE_PLAN_CONFIRM, &ids) {
                     Ok(Some(c)) => c,
                     Ok(None) => self.nzc_end(None, false),
@@ -948,16 +957,9 @@ impl App {
         if let Some(r) = refusal {
             return Ok((r, false));
         }
-        let mut o = o.expect("found");
-        o.geometry
-            .user_strings
-            .retain(|(k, _)| !hd::same_text_key(k, key));
-        if !removing {
-            o.geometry
-                .user_strings
-                .push((key.to_string(), new.to_string()));
-        }
-        a.step("SetUserText", |t| t.replace_object(o))?;
+        let id = o.expect("found").id;
+        let value = (!new.is_empty()).then_some(new);
+        a.step("SetUserText", |t| t.set_geometry_user_text(id, key, value))?;
         Ok((
             if removing {
                 format!("SetUserText: removed {} from {shown} geometry", repr(key))
@@ -1080,6 +1082,37 @@ impl App {
                  options are not exported"
             ),
         }
+    }
+
+    /// The display while ShowSelected / UnlockSelected asks for objects (`Some`), or the
+    /// normal display again (`None`). DOCS (reference help ShowSelected: "All hidden
+    /// objects temporarily display and normally visible objects are hidden"; UnlockSelected:
+    /// select the locked objects to unlock): ShowSelected draws only the hidden objects, and
+    /// UnlockSelected lets locked objects be picked, so both can be clicked.
+    fn nzc_mode_display(&mut self, prompt: Option<Kind>) {
+        let Some(a) = self.history.authority.as_ref() else {
+            return;
+        };
+        let shown = match prompt {
+            Some(Kind::ShowSelected) => {
+                crate::authority::display_cache_swapped(&a.doc, a.page, true)
+            }
+            _ => crate::authority::display_cache_of(&a.doc, a.page),
+        };
+        let Ok(mut shown) = shown else {
+            return;
+        };
+        if prompt == Some(Kind::UnlockSelected) {
+            // Layer-locked objects stay unpickable: UnlockSelected does not unlock layers.
+            shown.locked.retain(|id| {
+                a.doc
+                    .object(hd::Id(*id))
+                    .is_none_or(|o| o.attributes.mode != hd::MODE_LOCKED)
+            });
+        }
+        self.scene.selected.clear();
+        self.scene.doc = shown;
+        self.scene.rebuild();
     }
 
     /// ShowSelected / UnlockSelected through `mode_plan::decide`: `Ok(None)` opens the
@@ -1537,6 +1570,101 @@ mod tests {
             .unwrap();
         typed(&mut a, &format!("UnlockSelected\n{n2}\n\n"));
         assert_eq!(doc(&a).object(c2).unwrap().attributes.mode, 0);
+    }
+
+    fn click_at(a: &mut App, p: [f64; 3]) {
+        let (x, y) = crate::snap::project(a.scene.camera(), p).unwrap();
+        a.click(x, y);
+    }
+
+    fn shown(a: &App) -> Vec<[u8; 16]> {
+        a.scene.doc.objects.iter().map(|o| o.id).collect()
+    }
+
+    /// Reference help ShowSelected: "All hidden objects temporarily display and normally
+    /// visible objects are hidden" -- so a hidden object can be clicked.
+    #[test]
+    fn show_selected_displays_the_hidden_objects_to_click() {
+        let mut a = app();
+        let c1 = add(&mut a, 0.0);
+        let c2 = add(&mut a, 3.0);
+        let auth = a.history.authority.as_mut().unwrap();
+        auth.set_modes(&[c1], 1, None, "Hide").unwrap();
+        a.history.refresh_all(&mut a.scene.doc).unwrap();
+        a.scene.rebuild();
+        assert_eq!(shown(&a), vec![c2.0]);
+        typed(&mut a, "ShowSelected\n");
+        assert_eq!(shown(&a), vec![c1.0], "only the hidden object is drawn");
+        // Esc restores the normal display and changes nothing.
+        a.nzc_cancel();
+        assert_eq!(shown(&a), vec![c2.0]);
+        assert_eq!(doc(&a).object(c1).unwrap().attributes.mode, 1);
+        typed(&mut a, "ShowSelected\n");
+        click_at(&mut a, [0.0, 0.5, 0.0]);
+        typed(&mut a, "\n");
+        assert_eq!(
+            doc(&a).object(c1).unwrap().attributes.mode,
+            0,
+            "{}",
+            last(&a)
+        );
+        let mut both = shown(&a);
+        both.sort();
+        let mut want = vec![c1.0, c2.0];
+        want.sort();
+        assert_eq!(both, want);
+    }
+
+    /// Reference help UnlockSelected: the locked objects are selected to unlock them.
+    #[test]
+    fn unlock_selected_lets_locked_objects_be_clicked() {
+        let mut a = app();
+        let c1 = add(&mut a, 0.0);
+        let _c2 = add(&mut a, 3.0);
+        let auth = a.history.authority.as_mut().unwrap();
+        auth.set_modes(&[c1], 2, None, "Lock").unwrap();
+        a.history.refresh_all(&mut a.scene.doc).unwrap();
+        a.scene.rebuild();
+        typed(&mut a, "UnlockSelected\n");
+        click_at(&mut a, [0.0, 0.5, 0.0]);
+        typed(&mut a, "\n");
+        assert_eq!(
+            doc(&a).object(c1).unwrap().attributes.mode,
+            0,
+            "{}",
+            last(&a)
+        );
+        assert!(!a.scene.doc.locked.contains(&c1.0));
+    }
+
+    /// Reference help HideSwap: "conceals all visible objects" -- an object on a layer
+    /// that is off is not visible, so it is not hidden.
+    #[test]
+    fn hide_swap_leaves_objects_on_layers_that_are_off() {
+        let mut a = app();
+        let c1 = add(&mut a, 0.0);
+        let c2 = add(&mut a, 3.0);
+        let c3 = add(&mut a, 6.0);
+        let auth = a.history.authority.as_mut().unwrap();
+        let off = auth.new_layer(hd::Id::NIL).unwrap();
+        auth.step("move", |t| t.set_object_layer(c1, off)).unwrap();
+        auth.set_layer_flags(off, Some(false), None).unwrap();
+        auth.set_modes(&[c2], 1, None, "Hide").unwrap();
+        a.history.refresh_all(&mut a.scene.doc).unwrap();
+        a.scene.rebuild();
+        typed(&mut a, "HideSwap\n");
+        assert_eq!(
+            doc(&a).object(c1).unwrap().attributes.mode,
+            0,
+            "{}",
+            last(&a)
+        );
+        assert_eq!(doc(&a).object(c2).unwrap().attributes.mode, 0);
+        assert_eq!(doc(&a).object(c3).unwrap().attributes.mode, 1);
+        let auth = a.history.authority.as_mut().unwrap();
+        auth.set_layer_flags(off, Some(true), None).unwrap();
+        a.history.refresh_all(&mut a.scene.doc).unwrap();
+        assert!(shown(&a).contains(&c1.0), "visible again with its layer on");
     }
 
     #[test]

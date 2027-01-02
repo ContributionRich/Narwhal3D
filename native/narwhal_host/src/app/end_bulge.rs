@@ -379,7 +379,7 @@ pub(super) fn srf_taper(
 
 /// Isocurves of `s` for the preview (display only), with the two through `through` (the
 /// picked place, so the preview passes through the cursor).
-fn srf_wires(s: &NurbsSurface, through: Option<[f64; 2]>) -> Vec<Vec<P3>> {
+pub(super) fn srf_wires(s: &NurbsSurface, through: Option<[f64; 2]>) -> Vec<Vec<P3>> {
     let ((u0, u1), (v0, v1)) = (srf_domain(s, 0), srf_domain(s, 1));
     let lin = |a: f64, b: f64, n: u32| -> Vec<f64> {
         (0..=n)

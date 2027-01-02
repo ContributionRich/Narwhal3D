@@ -92,6 +92,10 @@ fn class(g: &Geometry) -> ObjectClass {
 }
 
 /// `type(geom).__name__` for a refusal line.
+/// ProjectToCPlane's translated block instance: its name, layer, moved display
+/// geometry and the (source, translation) copy the authority makes.
+type ProjectedInstance = (String, Option<hd::Id>, Geometry, (hd::Id, [f64; 16]));
+
 fn label(g: &Geometry) -> &'static str {
     match g {
         Geometry::Brep { .. } | Geometry::Solid(_) => "Brep",
@@ -474,6 +478,9 @@ impl App {
         let cp = self.objc_cplane();
         let m = oc::projection(cp.origin, cp.z).map_err(|e| format!("ProjectToCPlane: {e}"))?;
         let mut plan: Vec<(String, Option<hd::Id>, Geometry)> = Vec::new();
+        // Block instances: copied by a translation (reference help: the insertion point
+        // is projected and the instance moves with it), so the definition stays exact.
+        let mut moved: Vec<ProjectedInstance> = Vec::new();
         let mut skipped: Vec<String> = Vec::new();
         for name in names {
             let Some(o) = self.objc_object(name) else {
@@ -499,6 +506,33 @@ impl App {
                     vertices: vertices.iter().map(|v| oc::project_point(&m, *v)).collect(),
                     triangles: triangles.clone(),
                 }),
+                Geometry::Instance(_) => {
+                    let id = hd::Id(o.id);
+                    let at = self
+                        .history
+                        .authority
+                        .as_ref()
+                        .and_then(|a| a.doc.object(id))
+                        .and_then(|h| h.geometry.instance.as_ref())
+                        .map(|i| [i.xform[3], i.xform[7], i.xform[11]]);
+                    match at {
+                        Some(p) => {
+                            let q = oc::project_point(&m, p);
+                            let t =
+                                crate::geom::translation([q[0] - p[0], q[1] - p[1], q[2] - p[2]]);
+                            let mut g = o.geometry.clone();
+                            match crate::geom::transform(&mut g, &t) {
+                                Ok(()) => {
+                                    let layer = self.layer_id_of(id);
+                                    moved.push((name.clone(), layer, g, (id, t)));
+                                    continue;
+                                }
+                                Err(e) => Err(format!("InstanceReference: {e}")),
+                            }
+                        }
+                        None => Err("InstanceReference: its placement could not be read".into()),
+                    }
+                }
                 g @ (Geometry::Brep { .. } | Geometry::Solid(_)) => Err(format!(
                     "{}: not implemented yet -- a singular projection invalidates its trims \
                      or solid topology",
@@ -518,6 +552,14 @@ impl App {
                 Err(e) => skipped.push(format!("{name}: {e}")),
             }
         }
+        // The translated instances go first: the authority pairs the first added objects
+        // with the pending copy queue, one for one.
+        let copies: Vec<(hd::Id, [f64; 16])> = moved.iter().map(|m| m.3).collect();
+        let plan: Vec<(String, Option<hd::Id>, Geometry)> = moved
+            .into_iter()
+            .map(|(n, l, g, _)| (n, l, g))
+            .chain(plan)
+            .collect();
         if plan.is_empty() {
             return Err(format!(
                 "ProjectToCPlane: nothing projected -- {}",
@@ -534,7 +576,14 @@ impl App {
             .into_iter()
             .map(|(_, layer, g)| ("Projection", layer, g))
             .collect();
-        self.objc_publish(items, &remove)?;
+        if let Some(a) = self.history.authority.as_mut() {
+            a.pending_copies = copies;
+        }
+        let published = self.objc_publish(items, &remove);
+        if let Some(a) = self.history.authority.as_mut() {
+            a.pending_copies.clear();
+        }
+        published?;
         let extra = if delete {
             "; inputs deleted"
         } else {
@@ -1229,6 +1278,53 @@ mod tests {
             last(&a),
             "PlaneThroughPt: points are collinear or coincident, so no plane can be fit"
         );
+    }
+
+    /// Reference help (ProjectToCPlane): a block instance's insertion point is projected
+    /// and the instance moves with it -- a copy of the SAME definition, translated only.
+    #[test]
+    fn project_to_cplane_moves_a_block_instance_by_its_insertion_point() {
+        assert!(hd::opennurbs_available(), "this test must not skip");
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        let auth = a.history.authority.as_mut().unwrap();
+        let plane = hd::annotation::AnnotationPlane::WORLD_XY;
+        let block = auth
+            .step("Block", |t| {
+                let p = t.add_text("inside", None, &plane)?;
+                Ok(t.create_block("Tag", [9., 8., 5.], &[p])?.1)
+            })
+            .unwrap();
+        a.history.refresh(&mut a.scene.doc).unwrap();
+        a.scene.rebuild();
+        let v = add(&mut a, line([1.0, 1.0, 3.0], [2.0, 1.0, 4.0]));
+        let b = block.to_uuid_string();
+        let n = a.history.authority.as_ref().unwrap().doc.undo_count();
+        typed(&mut a, &format!("ProjectToCPlane\n{b}\n{v}\n\nNo\n"));
+        let msg = last(&a);
+        assert!(msg.starts_with("Projected 2 object(s)"), "{msg}");
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        assert_eq!(doc.undo_count(), n + 1, "one Undo step");
+        let old = doc
+            .object(block)
+            .unwrap()
+            .geometry
+            .instance
+            .clone()
+            .unwrap();
+        let copies: Vec<hd::Instance> = doc
+            .objects()
+            .filter(|o| o.id != block)
+            .filter_map(|o| o.geometry.instance.clone())
+            .collect();
+        assert_eq!(copies.len(), 1, "{msg}");
+        let new = &copies[0];
+        assert_eq!(new.definition, old.definition, "the same definition");
+        assert_eq!([new.xform[3], new.xform[7], new.xform[11]], [9.0, 8.0, 0.0]);
+        let mut shifted = old.xform;
+        shifted[11] -= 5.0;
+        assert_eq!(new.xform, shifted, "translated only, by -5 in z");
+        assert_eq!(a.scene.doc.objects.len(), 4, "inputs kept");
     }
 
     #[test]

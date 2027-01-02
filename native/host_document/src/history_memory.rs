@@ -58,6 +58,11 @@ fn tables(t: &Tables) -> usize {
             .iter()
             .map(|v| v.name.capacity() + ALLOCATION)
             .sum::<usize>()
+        + t.layouts.capacity() * size_of::<crate::layouts::LayoutPage>()
+        + t.layouts
+            .iter()
+            .map(|v| v.name.capacity() + ALLOCATION)
+            .sum::<usize>()
         + t.views.capacity() * size_of::<crate::NamedView>()
         + t.views
             .iter()
@@ -79,6 +84,19 @@ fn tables(t: &Tables) -> usize {
         + t.dim_styles
             .iter()
             .map(|v| v.name.capacity() + v.archive.as_ref().map_or(0, |a| a.len()) + 2 * ALLOCATION)
+            .sum::<usize>()
+        + t.hatch_patterns.capacity() * size_of::<crate::HatchPattern>()
+        + t.hatch_patterns
+            .iter()
+            .map(|v| {
+                v.name.capacity()
+                    + 2 * ALLOCATION
+                    + v.lines.capacity() * size_of::<crate::HatchLine>()
+                    + v.lines
+                        .iter()
+                        .map(|l| l.dashes.capacity() * size_of::<f64>() + ALLOCATION)
+                        .sum::<usize>()
+            })
             .sum::<usize>()
         + t.blocks.capacity() * size_of::<crate::BlockDefinition>()
         + t.blocks

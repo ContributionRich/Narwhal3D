@@ -5864,6 +5864,26 @@ impl Session {
         Ok(self.array_linear.preview_offsets(&self.protocol, cursor))
     }
 
+    /// The selection's names with the copies' offsets the `ArrayLinear` live preview
+    /// draws for `cursor` (`None` when there is nothing to draw: not at the second
+    /// reference point, Preview=No, or a degenerate vector).
+    pub fn array_linear_preview_copies(
+        &self,
+        cursor: [f64; 3],
+    ) -> Option<(Vec<String>, Vec<[f64; 3]>)> {
+        if self.state != State::Active {
+            return None;
+        }
+        let offsets = self.array_linear_preview(cursor).ok()?;
+        if offsets.is_empty() {
+            return None;
+        }
+        Some((
+            array_linear::ArrayLinearState::names(&self.protocol),
+            offsets,
+        ))
+    }
+
     /// `(count, preview)` to remember: only once an `ArrayLinear` array was created.
     pub fn remembered_array_linear(&self) -> Option<(u32, bool)> {
         if self.command == Some(CommandId::ArrayLinear) {
@@ -7293,6 +7313,10 @@ impl Session {
         }
         if self.command == Some(CommandId::WireCut) {
             let step = next.surface.feed_wire_cut(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::OrientOnSrf) {
+            let step = next.surface.feed_orient(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
         if self.command == Some(CommandId::Shell) {
@@ -8873,6 +8897,19 @@ impl Session {
         Some(self.array_polar.snapshot(&self.protocol).names)
     }
 
+    /// The current prompt, as the next reply would show it (after a host report such as
+    /// `set_pipe_closed_rail` relabels a step).
+    pub fn current_prompt(&self) -> String {
+        self.reply(0, Transition::Prompt, None, false).prompt
+    }
+
+    /// `Pipe`: the host reports whether every selected rail is closed (one radius then).
+    pub fn set_pipe_closed_rail(&mut self, closed: bool) {
+        if self.command == Some(CommandId::Pipe) && self.state == State::Active {
+            self.pipe.set_closed_rail(&mut self.protocol, closed);
+        }
+    }
+
     /// The selection's bounding-box centre for `ArrayPolar Rotate=No`.
     pub fn set_array_polar_pivot(&mut self, pivot: [f64; 3]) {
         if self.command == Some(CommandId::ArrayPolar) {
@@ -9004,7 +9041,7 @@ impl Session {
             CommandId::Box => self.rectangle.as_ref()?.upright_axis(&self.cplane),
             CommandId::MeshBox if self.protocol.step_index == 2 => Some((*points.last()?, z)),
             // CylinderCmd "End of cylinder" / ConeCmd height: through the base point.
-            CommandId::Cylinder | CommandId::Cone
+            CommandId::Cylinder | CommandId::Cone | CommandId::TruncatedCone | CommandId::Tube
                 if self
                     .prims
                     .mode_height_axis(self.command?, &self.protocol, &self.cplane)
@@ -9013,10 +9050,16 @@ impl Session {
                 self.prims
                     .mode_height_axis(self.command?, &self.protocol, &self.cplane)
             }
-            CommandId::Cylinder | CommandId::Cone => {
+            CommandId::Cylinder | CommandId::Cone | CommandId::TruncatedCone | CommandId::Tube => {
                 let prompt = self.protocol.prompt();
+                let end = [
+                    "End of cylinder",
+                    "End of cone",
+                    "Top of truncated cone",
+                    "End of tube",
+                ];
                 (!crate::primitives::free_direction(&self.protocol)
-                    && (prompt.starts_with("End of cylinder") || prompt.starts_with("End of cone")))
+                    && end.iter().any(|e| prompt.starts_with(e)))
                 .then_some((*points.first()?, z))
             }
             // LineCmd Vertical: the end rides the CPlane normal through the start.

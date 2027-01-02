@@ -1052,6 +1052,8 @@ mod window {
                     ));
                 }
             }
+            // SelLast: note objects made by click-finished commands, Paste, Import.
+            self.app.note_created();
             // P-E6: the Library tile tooltip after the hover delay.
             let c = self.app.library_tick(Instant::now());
             self.apply(c);

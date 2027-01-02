@@ -230,8 +230,18 @@ fn preview_follows_the_cursor_only_at_the_second_point() {
         .array_linear_preview([1.0, 0.0, 0.0])
         .unwrap()
         .is_empty());
+    let (names, copies) = d
+        .session
+        .array_linear_preview_copies([1.0, 2.0, 0.0])
+        .unwrap();
+    assert!(!names.is_empty(), "the preview names what it copies");
+    assert_eq!(copies, vec![[0.0, 2.0, 0.0], [0.0, 4.0, 0.0]]);
     let r = d.line("Preview=No");
     assert_eq!(r.prompt, "Second reference point ( Number=3  Preview=No ):");
+    assert!(d
+        .session
+        .array_linear_preview_copies([1.0, 2.0, 0.0])
+        .is_none());
     assert!(d
         .session
         .array_linear_preview([1.0, 2.0, 0.0])

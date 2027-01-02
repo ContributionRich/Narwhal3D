@@ -662,7 +662,7 @@ impl Authority {
                         None => self.master_object(source, attributes.layer)?,
                     };
                     new.attributes = attributes;
-                    new
+                    self.doc.with_geometry_user_text_of(new, old).map_err(err)?
                 }
                 (Some(_), Some(m)) => {
                     match moves.iter().position(|(k, t, _)| *k == o.id && *t == m) {
@@ -686,7 +686,7 @@ impl Authority {
                         None => self.master_object(source, attributes.layer)?,
                     };
                     new.attributes = attributes;
-                    new
+                    self.doc.with_geometry_user_text_of(new, old).map_err(err)?
                 }
                 (None, _) if copies.len() > 0 => {
                     let (from, m) = copies.next().expect("non-empty");
@@ -696,12 +696,9 @@ impl Authority {
                         // A solid copy: its transformed recipe/master, with ITS source's
                         // attributes (not the current layer's defaults).
                         Geometry::Solid(source) => {
-                            let attributes = self
-                                .doc
-                                .object(from)
-                                .ok_or("a copy's source is gone")?
-                                .attributes
-                                .clone();
+                            let original =
+                                self.doc.object(from).ok_or("a copy's source is gone")?;
+                            let attributes = original.attributes.clone();
                             let mut new = match prepared.iter().position(|(s, _)| s == source) {
                                 Some(k) => {
                                     let p = prepared.swap_remove(k).1;
@@ -710,7 +707,9 @@ impl Authority {
                                 None => self.master_object(source, attributes.layer)?,
                             };
                             new.attributes = attributes;
-                            new
+                            self.doc
+                                .with_geometry_user_text_of(new, original)
+                                .map_err(err)?
                         }
                         _ => self.doc.transformed_object(from, &m).map_err(err)?,
                     }
@@ -741,7 +740,7 @@ impl Authority {
                     };
                     let mut new = self.doc.new_object(bytes, attributes.layer).map_err(err)?;
                     new.attributes = attributes;
-                    new
+                    self.doc.with_geometry_user_text_of(new, old).map_err(err)?
                 }
                 _ => {
                     let bytes = match archive.take().or_else(|| queued.pop_front()) {
@@ -1188,18 +1187,21 @@ impl Authority {
         }
     }
 
-    /// Purge unused block definitions, layers, materials and linetypes as ONE Undo step.
-    pub fn purge(&mut self) -> Result<String, String> {
+    /// Purge the chosen tables' unused block definitions, layers, materials, linetypes
+    /// and empty groups as ONE Undo step.
+    pub fn purge(&mut self, tables: hd::PurgeTables) -> Result<String, String> {
         let mut t = self.doc.begin("Purge");
-        match t.purge() {
+        match t.purge_tables(tables) {
             Ok(r) => {
                 t.commit();
                 Ok(format!(
-                    "Purged {} block definition(s), {} layer(s), {} material(s), {} linetype(s)",
+                    "Purged {} block definition(s), {} layer(s), {} material(s), {} \
+                     linetype(s), {} group(s)",
                     r.blocks.len(),
                     r.layers.len(),
                     r.materials.len(),
-                    r.linetypes.len()
+                    r.linetypes.len(),
+                    r.groups.len()
                 ))
             }
             Err(e) => {
@@ -2150,10 +2152,22 @@ pub fn display_cache_of(
     doc: &hd::Document,
     page: Option<hd::Id>,
 ) -> Result<crate::document::Document, String> {
+    display_cache_swapped(doc, page, false)
+}
+
+/// [`display_cache_of`]; with `swap_hidden` the hidden objects are displayed and the
+/// normally visible ones are not. DOCS (reference help ShowSelected: "All hidden objects
+/// temporarily display and normally visible objects are hidden") -- the display while
+/// ShowSelected asks for objects, so a hidden object can be clicked.
+pub fn display_cache_swapped(
+    doc: &hd::Document,
+    page: Option<hd::Id>,
+    swap_hidden: bool,
+) -> Result<crate::document::Document, String> {
     let mut out = crate::document::Document::default();
     let mut masters = std::collections::HashMap::new();
     for &id in doc.object_ids() {
-        let Some(shown) = display_object_of(doc, id, page)? else {
+        let Some(shown) = display_object_swapped(doc, id, page, swap_hidden)? else {
             continue;
         };
         // `display_of` gives the recipe of an object with a master only when the recipe
@@ -2314,6 +2328,17 @@ fn display_object_of(
     id: hd::Id,
     page: Option<hd::Id>,
 ) -> Result<Option<Object>, String> {
+    display_object_swapped(doc, id, page, false)
+}
+
+/// [`display_object_of`]; with `swap_hidden` a hidden object is displayed and a
+/// normally visible one is not ([`display_cache_swapped`]).
+fn display_object_swapped(
+    doc: &hd::Document,
+    id: hd::Id,
+    page: Option<hd::Id>,
+    swap_hidden: bool,
+) -> Result<Option<Object>, String> {
     let Some(o) = doc.object(id) else {
         return Ok(None);
     };
@@ -2321,8 +2346,8 @@ fn display_object_of(
     // Hidden objects (ON::hidden_object mode or not visible) and objects on hidden
     // layers are not displayed.
     // Block definition members (ON::idef_object) draw only through their instances.
-    if !a.visible
-        || a.mode == hd::MODE_HIDDEN
+    let hidden = !a.visible || a.mode == hd::MODE_HIDDEN;
+    if hidden != swap_hidden
         || a.mode == hd::MODE_BLOCK_MEMBER
         || !page.map_or_else(|| layer_shown(doc, a.layer), |p| p == a.layer)
     {

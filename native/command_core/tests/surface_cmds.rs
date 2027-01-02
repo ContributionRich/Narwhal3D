@@ -1107,3 +1107,105 @@ fn sweeps_take_a_chain_of_edges_for_a_rail() {
         "Sweep1: ChainEdges picks a rail; the rail is already chosen"
     );
 }
+
+/// OrientOnSrf up to its target step: objects, base (0,0,0), reference (2,0,0), surface.
+fn orient(
+    options: &[&'static str],
+    tail: &[Input<'static>],
+) -> (Vec<String>, Option<SurfaceRequest>, String) {
+    let mut inputs: Vec<Input> = vec![Input::Text("o1"), Input::Enter];
+    inputs.extend(options.iter().map(|o| Input::Text(o)));
+    inputs.extend([
+        Input::Point([0.0, 0.0, 0.0]),
+        Input::Point([2.0, 0.0, 0.0]),
+        Input::Text("s1"),
+        Input::Enter,
+    ]);
+    inputs.extend_from_slice(tail);
+    run(CommandId::OrientOnSrf, &inputs)
+}
+
+/// Copy=Yes (the default) keeps asking for target points until Enter: three picks give
+/// three targets in ONE request (one Undo record on the host), each unscaled, unturned.
+#[test]
+fn orient_on_srf_takes_target_points_until_enter() {
+    let t = [[1.0, 0.0, 5.0], [0.0, 1.0, 5.0], [0.0, 0.0, 5.0]];
+    let (p, r, _) = orient(
+        &[],
+        &[
+            Input::Point(t[0]),
+            Input::Point(t[1]),
+            Input::Point(t[2]),
+            Input::Enter,
+        ],
+    );
+    let r = r.expect("Enter places the copies");
+    assert!(p.last().unwrap().contains("Press Enter when done"), "{p:?}");
+    let mut want = vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0]];
+    for q in t {
+        want.extend([q, [1.0; 3], [0.0; 3]]);
+    }
+    assert_eq!(r.picks, want);
+    assert!(r.flag(sc::SURFACE_COPY));
+    // Copy=No places once, at the first target.
+    let (_, r, _) = orient(&["Copy=No"], &[Input::Point(t[0])]);
+    let r = r.expect("Copy=No runs on the first target");
+    assert_eq!(r.picks.len(), 2 + sc::ORIENT_ROWS);
+    assert!(!r.flag(sc::SURFACE_COPY));
+    // Enter before any target places nothing.
+    let (_, r, m) = orient(&[], &[Input::Enter]);
+    assert!(r.is_none() && m.contains("cancelled"), "{m}");
+}
+
+/// Scale and Rotation: fixed values ride on every target; Prompt asks per copy (a typed
+/// factor, or a point whose distance from the target over the reference distance is it).
+#[test]
+fn orient_on_srf_scale_and_rotation_options() {
+    let t = [3.0, 0.0, 5.0];
+    let rows = |r: SurfaceRequest| (r.picks[3], r.picks[4]);
+    let one = |opts: &[&'static str], tail: &[Input<'static>]| {
+        let (p, r, m) = orient(opts, tail);
+        (p, rows(r.unwrap_or_else(|| panic!("no request: {m}"))))
+    };
+    let (_, got) = one(
+        &["Rotation=Angle", "Angle=90", "Copy=No"],
+        &[Input::Point(t)],
+    );
+    assert_eq!(got, ([1.0; 3], [90.0, 0.0, 0.0]));
+    let (_, got) = one(
+        &["Scale=Uniform", "ScaleFactor=2", "Copy=No"],
+        &[Input::Point(t)],
+    );
+    assert_eq!(got, ([2.0; 3], [0.0; 3]));
+    let (_, got) = one(
+        &["Scale=XYZ", "XScale=2", "YScale=3", "ZScale=4", "Copy=No"],
+        &[Input::Point(t)],
+    );
+    assert_eq!(got, ([2.0, 3.0, 4.0], [0.0; 3]));
+    let (p, got) = one(
+        &["Scale=Prompt", "Rotation=Prompt", "Copy=No"],
+        &[Input::Point(t), Input::Text("3"), Input::Text("45")],
+    );
+    assert!(p.iter().any(|s| s.starts_with("Scale factor")), "{p:?}");
+    assert!(p.iter().any(|s| s.starts_with("Rotation angle")), "{p:?}");
+    assert_eq!(got, ([3.0; 3], [45.0, 0.0, 0.0]));
+    // A picked scale point 4 from the target over the reference distance 2: factor 2.
+    let (_, got) = one(
+        &["Scale=Prompt", "Copy=No"],
+        &[Input::Point(t), Input::Point([3.0, 4.0, 5.0])],
+    );
+    assert_eq!(got, ([2.0; 3], [0.0; 3]));
+}
+
+/// The help's other OrientOnSrf options answer by name as not implemented yet.
+#[test]
+fn orient_on_srf_unported_options_say_so() {
+    for name in ["OnSurface", "Rigid", "ConstrainNormal", "IP"] {
+        let (_, r, m) = orient(&[], &[Input::Text(name)]);
+        assert!(r.is_none(), "{name}");
+        assert!(
+            m.contains(name) && m.contains("not implemented yet"),
+            "{name}: {m:?}"
+        );
+    }
+}

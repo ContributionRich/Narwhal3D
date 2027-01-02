@@ -157,7 +157,7 @@ fn it_asks_for_objects_then_for_the_mode() {
     let asks = |all: &str| {
         format!(
             "Display mode ( UseViewport  Wireframe  Shaded  Rendered  Ghosted  XRay  Technical  \
-             Pen  Artistic  Viewport={all} ):"
+             Pen  Artistic  Monochrome  Viewport={all} ):"
         )
     };
     assert_eq!(said(&a), asks("Active"));
@@ -406,11 +406,13 @@ fn picking_follows_the_objects_own_mode() {
         (Mode::Wireframe, "Wireframe"),
         (Mode::Shaded, "UseViewport"),
         (Mode::Wireframe, "Shaded"),
+        (Mode::Monochrome, "UseViewport"),
+        (Mode::Wireframe, "Monochrome"),
     ] {
         a.set_mode(pane);
         run(&mut a, &ids[..1], &format!("SetObjectDisplayMode {own}"));
         a.scene.selected.clear();
-        let solid = own == "Shaded" || own == "UseViewport";
+        let solid = own != "Wireframe";
         let what = format!("{own} in {pane:?}");
         let below = (pane == Mode::Shaded).then_some(1);
         assert_eq!(
@@ -578,7 +580,7 @@ fn objects_draw_as_in_a_pane_of_their_own_mode() {
     let movable = |m| {
         matches!(
             m,
-            Mode::Shaded | Mode::Rendered | Mode::Ghosted | Mode::XRay
+            Mode::Shaded | Mode::Rendered | Mode::Ghosted | Mode::XRay | Mode::Monochrome
         )
     };
     let shift = [
@@ -732,3 +734,7 @@ fn a_build_off_the_event_loop_draws_the_same() {
     });
     assert!(now == later);
 }
+
+// Monochrome (#65): its pictures are taken and compared with the same helpers.
+#[path = "monochrome_tests.rs"]
+mod monochrome;

@@ -2927,3 +2927,134 @@ fn the_manifest_lists_what_is_advertised_and_says_what_dispatch_does() {
         }
     }
 }
+
+/// #83: the summary's revision is another one after every change, undo and redo, and the same
+/// while nothing changes.
+#[test]
+fn the_document_revision_follows_every_change_undo_and_redo() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(true);
+    let read = |r: &mut Rig| {
+        let revision = r.ok("narwhal.document_summary", json!({}))["revision"].clone();
+        let again = r.ok("narwhal.document_summary", json!({}))["revision"].clone();
+        assert_eq!(revision, again, "nothing changed between two reads");
+        let parts = r.ok("narwhal.components", json!({}));
+        assert_eq!(
+            parts["document_revision"], revision,
+            "both reads name one document"
+        );
+        let revision = revision.as_str().expect("a token").to_string();
+        assert!(revision.starts_with("document:"), "{revision}");
+        revision
+    };
+    let mut seen = vec![read(&mut r)];
+    let boxed = step(
+        "b",
+        "Box",
+        true,
+        Value::Null,
+        json!({"op":"box","origin":[1,2,3],"size":[4,5,6]}),
+    );
+    let made = r.model("box1", boxed, true);
+    let id = made["output"]["objects"][0]["object_id"].clone();
+    seen.push(read(&mut r));
+    let moved = step(
+        "m",
+        "Box",
+        true,
+        id.clone(),
+        json!({"op":"transform","source":id,"translation":[10,0,0],
+            "scale":[1,1,1],"center":[0,0,0],"rotation_degrees":0,"axis":[0,0,1]}),
+    );
+    assert_eq!(r.model("move1", moved, true)["is_error"], false);
+    seen.push(read(&mut r));
+    r.doc.undo().unwrap();
+    seen.push(read(&mut r));
+    r.doc.redo().unwrap();
+    seen.push(read(&mut r));
+    let distinct: std::collections::HashSet<_> = seen.iter().collect();
+    assert_eq!(distinct.len(), 5, "start, add, move, undo, redo: {seen:?}");
+
+    // New or Open starts another document, whose own counter may read the same.
+    let token = |generation| {
+        let facts = HostFacts {
+            document_generation: generation,
+            ..Default::default()
+        };
+        r.auto.document_revision(&r.doc, &facts)
+    };
+    assert_eq!(token(1), token(1));
+    assert_ne!(token(1), token(2), "another document");
+}
+
+/// #83: without a part selection from the host the read says so, and a part that the exact
+/// shape does not number has a code and no index.
+#[test]
+fn components_are_unavailable_rather_than_guessed() {
+    if !require_opennurbs() {
+        return;
+    }
+    use narwhal_host_automation::SelectedPart;
+    use narwhal_host_document::SubObjectKind;
+    let mut r = Rig::new(true);
+    let none = r.ok("narwhal.components", json!({}));
+    assert_eq!(
+        (&none["available"], &none["reason"]),
+        (&json!(false), &json!("component_snapshot_not_connected"))
+    );
+    assert!(none.get("components").is_none(), "{none}");
+
+    r.facts.parts = Some(Vec::new());
+    let empty = r.ok("narwhal.components", json!({}));
+    assert_eq!(
+        (
+            &empty["available"],
+            &empty["components"],
+            &empty["total_count"]
+        ),
+        (&json!(true), &json!([]), &json!(0))
+    );
+
+    let boxed = step(
+        "b",
+        "Box",
+        true,
+        Value::Null,
+        json!({"op":"box","origin":[0,0,0],"size":[1,1,1]}),
+    );
+    let made = r.model("box1", boxed, true);
+    let id = made["output"]["objects"][0]["object_id"].as_str().unwrap();
+    let part = |object, index| SelectedPart {
+        object,
+        kind: SubObjectKind::Edge,
+        index,
+    };
+    let gone = Id::new_random();
+    r.facts.parts = Some(vec![
+        part(Id::parse_uuid(id).unwrap(), None),
+        part(gone, Some(1)),
+    ]);
+    let read = r.ok("narwhal.components", json!({}));
+    assert_eq!(
+        read["components"],
+        json!([
+            {"object_id":id,"kind":"edges","available":false,"code":"exact_geometry_required"},
+            {"object_id":gone.to_uuid_string(),"kind":"edges","available":false,
+                "code":"object_not_found"},
+        ])
+    );
+
+    r.facts.parts = Some(vec![part(gone, Some(1)); 65]);
+    let many = r.ok("narwhal.components", json!({}));
+    assert_eq!(many["components"].as_array().unwrap().len(), 64);
+    assert_eq!(
+        (&many["total_count"], &many["truncated"]),
+        (&json!(65), &json!(true))
+    );
+    assert_eq!(
+        r.err("narwhal.components", json!({"x":1})),
+        "invalid_arguments"
+    );
+}

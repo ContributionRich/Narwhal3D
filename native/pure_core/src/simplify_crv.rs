@@ -25,6 +25,10 @@ type P3 = [f64; 3];
 /// Points tested along a span for an arc (OURS).
 pub const ARC_SAMPLES: usize = 64;
 
+/// The largest kink (radians) between a line and an arc, or two arcs, that the tangent
+/// tune-up closes (OURS; the moved arc must also stay within the tolerance).
+pub const TANGENT_TUNE_MAX: f64 = 0.017_453_292_519_943_295;
+
 /// One piece of a simplified curve.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Piece {
@@ -69,6 +73,11 @@ fn cross(a: P3, b: P3) -> P3 {
 fn len(a: P3) -> f64 {
     dot(a, a).sqrt()
 }
+fn unit(a: P3) -> Option<P3> {
+    let l = len(a);
+    (l > 0.0 && l.is_finite()).then(|| mul(a, 1.0 / l))
+}
+
 fn dist(a: P3, b: P3) -> f64 {
     len(sub(a, b))
 }
@@ -180,6 +189,124 @@ fn as_arc(s: &SingleSpanCurve, tol: f64) -> Option<(P3, P3, P3, P3, P3, f64, f64
     (last > 0.0 && last < std::f64::consts::TAU - 1e-9).then_some((a, m, b, o, n, r, last))
 }
 
+/// The arc from `s` leaving along unit `t` and ending at `e`: centre, normal, radius and
+/// sweep, or `None` when `e` lies on the tangent line.
+fn arc_start_tangent(s: P3, t: P3, e: P3) -> Option<(P3, P3, f64, f64)> {
+    let d = sub(e, s);
+    let n = unit(cross(t, d))?;
+    let u = cross(n, t);
+    let h = dot(d, u);
+    if h.abs() < 1e-300 {
+        return None;
+    }
+    let r = dot(d, d) / (2.0 * h);
+    let o = add(s, mul(u, r));
+    let x = mul(sub(s, o), 1.0 / r);
+    let mut sweep = angle(o, n, x, e);
+    if sweep <= 0.0 {
+        sweep += std::f64::consts::TAU;
+    }
+    (r.is_finite() && r > 0.0).then_some((o, n, r, sweep))
+}
+
+/// The unit tangent of an arc (`o`, `n`, `r`) at its point `q`, in the arc's direction.
+fn arc_tangent(o: P3, n: P3, r: f64, q: P3) -> P3 {
+    mul(cross(n, sub(q, o)), 1.0 / r)
+}
+
+/// The angle between unit vectors, accurate near zero.
+fn kink(t: P3, u: P3) -> f64 {
+    len(cross(t, u)).datan2(dot(t, u))
+}
+
+/// True when every point of the arc (`o`, `n`, `r`, from `a` through `sweep`) lies within
+/// `tol` of the old arc (`o0`, `n0`, `r0`).
+fn arc_within(a: P3, new: (P3, P3, f64, f64), old: (P3, P3, f64), tol: f64) -> bool {
+    let ((o, n, r, sweep), (o0, n0, r0)) = (new, old);
+    let x = mul(sub(a, o), 1.0 / r);
+    let y = cross(n, x);
+    (0..=ARC_SAMPLES).all(|k| {
+        let t = sweep * k as f64 / ARC_SAMPLES as f64;
+        let q = add(o, add(mul(x, r * t.dcos()), mul(y, r * t.dsin())));
+        (dist(q, o0) - r0).abs() <= tol && dot(sub(q, o0), n0).abs() <= tol
+    })
+}
+
+/// The tangent tune-up: an arc that meets a line or the arc before it at a small kink is
+/// replaced by the arc with the same end points leaving exactly along the incoming
+/// tangent (or, after a line that follows it, arriving exactly along it), when that arc
+/// stays within `tol`. Each arc is tuned at one end at most. Returns whether any changed.
+fn tune_tangents(out: &mut [Work], tol: f64) -> bool {
+    let mut any = false;
+    let mut tuned = vec![false; out.len()];
+    for i in 1..out.len() {
+        let (head, tail) = out.split_at_mut(i);
+        let (prev, next) = (&mut head[i - 1], &mut tail[0]);
+        // The incoming tangent at the start of `next` (an arc).
+        let into = match prev {
+            Work::Line { a, b, .. } => unit(sub(*b, *a)),
+            Work::Arc { b, o, n, r, .. } => Some(arc_tangent(*o, *n, *r, *b)),
+            Work::Span(_) => None,
+        };
+        if let (
+            Some(t),
+            Work::Arc {
+                a,
+                b,
+                o,
+                n,
+                r,
+                sweep,
+                changed,
+            },
+        ) = (into, &mut *next)
+        {
+            let kink = kink(t, arc_tangent(*o, *n, *r, *a));
+            if !tuned[i] && kink > 1e-15 && kink <= TANGENT_TUNE_MAX {
+                if let Some((o2, n2, r2, s2)) = arc_start_tangent(*a, t, *b) {
+                    if arc_within(*a, (o2, n2, r2, s2), (*o, *n, *r), tol) {
+                        (*o, *n, *r, *sweep, *changed) = (o2, n2, r2, s2, true);
+                        tuned[i] = true;
+                        any = true;
+                    }
+                }
+            }
+            continue;
+        }
+        // An arc followed by a line: arrive along the line.
+        if let (
+            Work::Arc {
+                a,
+                b,
+                o,
+                n,
+                r,
+                sweep,
+                changed,
+            },
+            Work::Line { a: la, b: lb, .. },
+        ) = (prev, &*next)
+        {
+            let Some(t) = unit(sub(*lb, *la)) else {
+                continue;
+            };
+            let kink = kink(t, arc_tangent(*o, *n, *r, *b));
+            if !tuned[i - 1] && kink > 1e-15 && kink <= TANGENT_TUNE_MAX {
+                // Built backwards from the end, leaving along -t, then reversed.
+                if let Some((o2, n2, r2, s2)) = arc_start_tangent(*b, mul(t, -1.0), *a) {
+                    let n2 = mul(n2, -1.0);
+                    if arc_within(*a, (o2, n2, r2, s2), (*o, *n, *r), tol) {
+                        (*o, *n, *r, *sweep, *changed) = (o2, n2, r2, s2, true);
+                        tuned[i - 1] = true;
+                        any = true;
+                    }
+                }
+            }
+        }
+    }
+    any
+}
+
 #[derive(Clone, Debug)]
 enum Work {
     Line {
@@ -281,6 +408,8 @@ pub fn simplify(degree: usize, knots: &[f64], cvs: &[f64], tol: f64) -> Option<V
             out.push(w);
         }
     }
+    // The help: "Tangent joins are tuned up to meet tangent with machine precision."
+    tune_tangents(&mut out, tol);
     let changed = out.iter().any(|w| match w {
         Work::Line { changed, .. } | Work::Arc { changed, .. } => *changed,
         Work::Span(_) => false,
@@ -398,6 +527,106 @@ mod tests {
             simplify(3, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0], &bend, 1e-3),
             None
         );
+    }
+
+    /// A line then a quarter arc whose start tangent is off by 1e-7 rad: after, the arc
+    /// leaves exactly along the line, with both ends where they were.
+    #[test]
+    fn a_nearly_tangent_line_arc_join_is_tuned_exactly_tangent() {
+        let e = 1e-7f64;
+        let rot = |p: [f64; 3], w: f64| {
+            let (c, s) = (e.dcos(), e.dsin());
+            [(c * p[0] - s * p[1]) * w, (s * p[0] + c * p[1]) * w, 0.0, w]
+        };
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        // Degree 2: a line (-5,0)-(0,0) as a quadratic span, then the quarter circle about
+        // (0,1) from (0,0) to (1,1), turned by e about the origin.
+        let cvs: Vec<f64> = [
+            [-5.0, 0.0, 0.0, 1.0],
+            [-2.5, 0.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0, 1.0],
+            rot([1.0, 0.0, 0.0], w),
+            rot([1.0, 1.0, 0.0], 1.0),
+        ]
+        .iter()
+        .flatten()
+        .copied()
+        .collect();
+        let got = simplify(2, &[0.0, 0.0, 1.0, 1.0, 2.0, 2.0], &cvs, 1e-3).unwrap();
+        let [Piece::Line { a, b }, Piece::Arc {
+            start,
+            end,
+            center,
+            normal,
+            radius,
+            ..
+        }] = got.as_slice()
+        else {
+            panic!("{got:?}")
+        };
+        assert!(dist(*a, [-5.0, 0.0, 0.0]) < 1e-12 && dist(*b, [0.0; 3]) < 1e-12);
+        assert!(dist(*start, [0.0; 3]) < 1e-12);
+        assert!(
+            dist(
+                *end,
+                [
+                    rot([1.0, 1.0, 0.0], 1.0)[0],
+                    rot([1.0, 1.0, 0.0], 1.0)[1],
+                    0.0
+                ]
+            ) < 1e-12
+        );
+        let t = arc_tangent(*center, *normal, *radius, *start);
+        assert!(t[1].abs() < 1e-15 && t[0] > 0.0, "start tangent {t:?}");
+        // The arc following a line the other way (arc then line) is tuned at its end.
+        let back: Vec<f64> = [
+            rot([1.0, 1.0, 0.0], 1.0),
+            rot([1.0, 0.0, 0.0], w),
+            [0.0, 0.0, 0.0, 1.0],
+            [-2.5, 0.0, 0.0, 1.0],
+            [-5.0, 0.0, 0.0, 1.0],
+        ]
+        .iter()
+        .flatten()
+        .copied()
+        .collect();
+        let got = simplify(2, &[0.0, 0.0, 1.0, 1.0, 2.0, 2.0], &back, 1e-3).unwrap();
+        let [Piece::Arc {
+            end,
+            center,
+            normal,
+            radius,
+            ..
+        }, Piece::Line { .. }] = got.as_slice()
+        else {
+            panic!("{got:?}")
+        };
+        assert!(dist(*end, [0.0; 3]) < 1e-12);
+        let t = arc_tangent(*center, *normal, *radius, *end);
+        assert!(t[1].abs() < 1e-15 && t[0] < 0.0, "end tangent {t:?}");
+        // A real corner (45 degrees) is never tuned.
+        let corner: Vec<f64> = [[-5.0, 5.0], [-2.5, 2.5], [0.0, 0.0]]
+            .iter()
+            .flat_map(|p| [p[0], p[1], 0.0, 1.0])
+            .chain(
+                rot([1.0, 0.0, 0.0], w)
+                    .into_iter()
+                    .chain(rot([1.0, 1.0, 0.0], 1.0)),
+            )
+            .collect();
+        let got = simplify(2, &[0.0, 0.0, 1.0, 1.0, 2.0, 2.0], &corner, 1e-3).unwrap();
+        let [_, Piece::Arc {
+            start,
+            center,
+            normal,
+            radius,
+            ..
+        }] = got.as_slice()
+        else {
+            panic!("{got:?}")
+        };
+        let t = arc_tangent(*center, *normal, *radius, *start);
+        assert!(t[1].abs() > 1e-8, "a corner stays a corner {t:?}");
     }
 
     /// An exact quadratic rational quarter circle is already an arc: left alone. The

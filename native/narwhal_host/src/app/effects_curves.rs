@@ -67,6 +67,11 @@ impl Made {
         Ok(Self { shown, archive })
     }
 
+    /// A joined chain ([`join_all`]) as a new object.
+    pub(super) fn from_joined((shown, archive): Joined) -> Self {
+        Made { shown, archive }
+    }
+
     /// What is drawn and the exact archive (MeshToNURB tags the archive).
     pub(super) fn parts(self) -> (Geometry, Arc<[u8]>) {
         (self.shown, self.archive)
@@ -628,7 +633,12 @@ impl App {
                 at.push(hi);
                 let mut rows: Vec<[f64; 3]> = at.windows(2).map(|w| [w[0], w[1], 0.0]).collect();
                 if plan.delete_last && rows.len() > 1 {
-                    rows.pop();
+                    // Measured from the picked end, the remainder is the first piece.
+                    if plan.remainder_first {
+                        rows.remove(0);
+                    } else {
+                        rows.pop();
+                    }
                 }
                 let cut = self.split_curve(&plan.name, &rows)?;
                 pieces += cut.len();
@@ -964,7 +974,11 @@ impl App {
                 .new_object(archive, old.attributes.layer)
                 .map_err(|e| e.message().to_string())?;
             o.id = old.id;
-            o.attributes = old.attributes;
+            o.attributes = old.attributes.clone();
+            let o = a
+                .doc
+                .with_geometry_user_text_of(o, &old)
+                .map_err(|e| e.message().to_string())?;
             swaps.push(o);
         }
         let mut adds = Vec::new();
@@ -1803,7 +1817,11 @@ impl App {
                 .new_object(nurbs(&c)?.archive, old.attributes.layer)
                 .map_err(|e| e.message().to_string())?;
             o.id = old.id;
-            o.attributes = old.attributes;
+            o.attributes = old.attributes.clone();
+            let o = a
+                .doc
+                .with_geometry_user_text_of(o, &old)
+                .map_err(|e| e.message().to_string())?;
             swaps.push(o);
         }
         let changed = swaps.len();
@@ -1854,7 +1872,11 @@ impl App {
             .new_object(archive, old.attributes.layer)
             .map_err(|e| e.message().to_string())?;
         o.id = old.id;
-        o.attributes = old.attributes;
+        o.attributes = old.attributes.clone();
+        let o = a
+            .doc
+            .with_geometry_user_text_of(o, &old)
+            .map_err(|e| e.message().to_string())?;
         let mut tx = a.doc.begin(label);
         if let Err(e) = tx.replace_object(o) {
             tx.cancel();
@@ -1918,6 +1940,10 @@ impl App {
                 } else if rename {
                     o.attributes.name = extra[k - 1].clone();
                 }
+                let o = a
+                    .doc
+                    .with_geometry_user_text_of(o, &old)
+                    .map_err(|e| e.message().to_string())?;
                 objects.push((k == 0, o));
             }
         }
@@ -3939,6 +3965,42 @@ mod tests {
         let groups = auth.doc.groups().to_vec();
         assert_eq!(groups.len(), 1, "{:?}", a.hud.cmd.transcript());
         assert_eq!(auth.doc.group_members(groups[0].id).len(), 5);
+    }
+
+    /// Reference help (Divide): "Click the curve to start measuring from the other end".
+    /// A line 0..10 clicked near x=10, Length 4: points at 10, 6, 2. Clicked near x=0 the
+    /// points are at 0, 4, 8; a typed name measures from the start.
+    #[test]
+    fn divide_length_measures_from_the_clicked_end() {
+        let xs = |a: &super::super::App| {
+            let mut v: Vec<i64> = a
+                .scene
+                .doc
+                .objects
+                .iter()
+                .filter_map(|o| match o.geometry {
+                    Geometry::Point(p) => Some((p[0] * 1e9).round() as i64),
+                    _ => None,
+                })
+                .collect();
+            v.sort_unstable();
+            v
+        };
+        let g = 1_000_000_000_i64;
+        for (at, want) in [(9.5, [2 * g, 6 * g, 10 * g]), (0.5, [0, 4 * g, 8 * g])] {
+            let mut a = app();
+            typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+            typed(&mut a, "SelNone\nDivide\nLength\n");
+            let (x, y) = crate::snap::project(a.scene.camera(), [at, 0.0, 0.0]).unwrap();
+            a.click(x, y);
+            typed(&mut a, "\n4\n");
+            assert_eq!(xs(&a), want, "{:?}", a.hud.cmd.transcript());
+        }
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        let l = names(&a)[0].clone();
+        typed(&mut a, &format!("SelNone\nDivide\nLength\n{l}\n\n4\n"));
+        assert_eq!(xs(&a), [0, 4 * g, 8 * g], "{:?}", a.hud.cmd.transcript());
     }
 
     #[test]

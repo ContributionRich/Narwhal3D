@@ -201,6 +201,49 @@ pub fn extruded(wires: &Wires, owners: &[u32], v: P3) -> Shaded {
     out
 }
 
+/// The preview of ONE face extruded by `v`: the walls over its outline (the edges that only
+/// one of its display triangles has) and the face at its far end.
+pub fn extruded_face(face: &[[P3; 3]], owner: u32, v: P3) -> Shaded {
+    let bits = |p: P3| p.map(f64::to_bits);
+    let mut uses = std::collections::HashMap::new();
+    let edges = || {
+        face.iter()
+            .flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])])
+    };
+    let key = |a: P3, b: P3| {
+        let (a, b) = (bits(a), bits(b));
+        if a < b {
+            (a, b)
+        } else {
+            (b, a)
+        }
+    };
+    for (a, b) in edges() {
+        *uses.entry(key(a, b)).or_insert(0) += 1;
+    }
+    let moved = |p: P3| [p[0] + v[0], p[1] + v[1], p[2] + v[2]];
+    let mut out = Shaded::default();
+    let mut add = |points: &[P3], n: P3| {
+        let base = out.positions.len() as u32;
+        out.positions.extend_from_slice(points);
+        out.normals.extend(points.iter().map(|_| n));
+        for k in 2..points.len() as u32 {
+            out.triangles.push([base, base + k - 1, base + k]);
+            out.owner.push(owner);
+            out.tint.push(None);
+        }
+    };
+    let across = |a: P3, b: P3| [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    for (a, b) in edges().filter(|&(a, b)| uses[&key(a, b)] == 1) {
+        add(&[a, b, moved(b), moved(a)], unit(cross(across(a, b), v)));
+    }
+    for t in face {
+        let n = unit(cross(across(t[0], t[1]), across(t[0], t[2])));
+        add(&t.map(moved), n);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,6 +257,26 @@ mod tests {
             owner: vec![owner],
             tint: vec![None],
             ..Default::default()
+        }
+    }
+
+    /// A square of two triangles: a wall over each side, none over the diagonal, and the
+    /// far face; every normal stands square on its triangle.
+    #[test]
+    fn an_extruded_face_has_walls_on_its_outline_only() {
+        let [a, b, c, d] = [[0.0; 3], [2.0, 0.0, 0.0], [2.0, 2.0, 0.0], [0.0, 2.0, 0.0]];
+        let s = extruded_face(&[[a, b, c], [a, c, d]], 7, [1.0, 0.0, 3.0]);
+        assert_eq!(s.triangles.len(), 4 * 2 + 2);
+        assert!(s.owner.iter().all(|o| *o == 7));
+        let far = s.positions.iter().filter(|p| p[2] == 3.0).count();
+        assert_eq!(far, 4 * 2 + 2 * 3);
+        for t in &s.triangles {
+            let [p, q, r] = t.map(|k| s.positions[k as usize]);
+            let side = |a: P3, b: P3| [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let n = unit(cross(side(p, q), side(p, r)));
+            let given = s.normals[t[0] as usize];
+            let along: f64 = (0..3).map(|i| n[i] * given[i]).sum();
+            assert!((along - 1.0).abs() < 1e-12, "{n:?} {given:?}");
         }
     }
 

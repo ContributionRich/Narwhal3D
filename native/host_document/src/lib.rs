@@ -46,6 +46,7 @@ pub use history::{HistorySteps, HistoryUsage, PurgeNotice, DEFAULT_UNDO_BYTES};
 pub use viewport_cplanes::ViewportCPlane;
 mod iges;
 mod io;
+pub mod layouts;
 pub mod properties;
 pub mod read_only_model;
 pub mod states;
@@ -58,6 +59,8 @@ mod narwhal;
 mod occt;
 pub use occt::InsidePart;
 mod open_parity;
+mod purge;
+pub use purge::PurgeTable;
 mod recipe;
 
 use narwhal_document_core::{png::Rgba, preview};
@@ -566,6 +569,17 @@ pub struct EmbeddedFile {
     pub bytes: Arc<[u8]>,
 }
 
+/// What the opened file uses in ways the document's own tables do not show (a centre
+/// mark's style, a section style's hatch pattern, a bump map's image ...): Purge keeps
+/// these. Read once at open, so they stay kept until the file is opened again.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Held {
+    pub dim_styles: std::collections::HashSet<Id>,
+    pub hatch_patterns: std::collections::HashSet<Id>,
+    /// Embedded files, by name.
+    pub embedded: std::collections::HashSet<String>,
+}
+
 /// What `Transaction::purge` deleted.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PurgeReport {
@@ -573,6 +587,30 @@ pub struct PurgeReport {
     pub layers: Vec<Id>,
     pub materials: Vec<Id>,
     pub linetypes: Vec<Id>,
+    pub groups: Vec<Id>,
+}
+
+/// Which tables a purge clears (the reference help's per-table Purge options).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PurgeTables {
+    pub blocks: bool,
+    pub layers: bool,
+    pub materials: bool,
+    pub linetypes: bool,
+    pub groups: bool,
+}
+
+impl Default for PurgeTables {
+    /// Every table the document keeps.
+    fn default() -> Self {
+        Self {
+            blocks: true,
+            layers: true,
+            materials: true,
+            linetypes: true,
+            groups: true,
+        }
+    }
 }
 
 /// A linetype: its pattern as (length, line or space) segments.
@@ -610,7 +648,7 @@ pub struct DimStyle {
     pub(crate) archive: Option<Arc<[u8]>>,
 }
 
-/// A hatch pattern of the file (read-only).
+/// A hatch pattern of the file (read-only, but Purge removes unused ones).
 #[derive(Clone, Debug, PartialEq)]
 pub struct HatchPattern {
     pub id: Id,
@@ -702,6 +740,7 @@ pub(crate) struct Tables {
     pub relative_tolerance: f64,
     pub document_text: Vec<(String, String)>,
     pub cplanes: Vec<NamedCPlane>,
+    pub layouts: Vec<layouts::LayoutPage>,
     pub views: Vec<NamedView>,
     pub materials: Vec<Material>,
     pub layer_materials: HashMap<Id, Id>,
@@ -709,6 +748,7 @@ pub(crate) struct Tables {
     pub layer_linetypes: HashMap<Id, Id>,
     pub dim_styles: Vec<DimStyle>,
     pub current_dim_style: Id,
+    pub hatch_patterns: Vec<HatchPattern>,
     pub blocks: Vec<BlockDefinition>,
     pub current_layer: Id,
     pub embedded: Vec<EmbeddedFile>,
@@ -718,10 +758,13 @@ pub(crate) struct Tables {
 pub(crate) struct SettingsBase {
     pub document_text: Vec<(String, String)>,
     pub cplanes: Vec<NamedCPlane>,
+    pub layouts: Vec<layouts::LayoutPage>,
     pub views: Vec<NamedView>,
     pub layer_materials: HashMap<Id, Id>,
     pub layer_linetypes: HashMap<Id, Id>,
     pub dim_styles: Vec<DimStyle>,
+    /// By id, with the name.
+    pub hatch_patterns: Vec<(Id, String)>,
     pub current_dim_style: Id,
     pub current_layer: Id,
 }
@@ -859,11 +902,13 @@ pub struct Document {
     linetype_scale: f64,
     pub(crate) dim_styles: Vec<DimStyle>,
     pub(crate) current_dim_style: Id,
-    hatch_patterns: Vec<HatchPattern>,
+    pub(crate) hatch_patterns: Vec<HatchPattern>,
+    pub(crate) held: Held,
     pub(crate) base_blocks: std::collections::HashSet<Id>,
     pub(crate) blocks: Vec<BlockDefinition>,
     pub(crate) document_text: Vec<(String, String)>,
     pub(crate) cplanes: Vec<NamedCPlane>,
+    pub(crate) layouts: Vec<layouts::LayoutPage>,
     pub(crate) views: Vec<NamedView>,
     /// Standard .3dm viewport table, separate from named views and Undo.
     viewport_views: Vec<NamedView>,
@@ -1034,15 +1079,22 @@ impl Document {
             base_materials: export.materials.iter().map(|m| (m.id, m.clone())).collect(),
             document_text: export.document_text.clone(),
             cplanes: export.cplanes.clone(),
+            layouts: export.layouts.clone(),
             views: export.views.clone(),
             viewport_views: export.viewport_views,
             base: SettingsBase {
                 document_text: export.document_text,
                 cplanes: export.cplanes,
+                layouts: export.layouts,
                 views: export.views,
                 layer_materials: export.layer_materials.clone(),
                 layer_linetypes: export.layer_linetypes.clone(),
                 dim_styles: export.dim_styles.clone(),
+                hatch_patterns: export
+                    .hatch_patterns
+                    .iter()
+                    .map(|p| (p.id, p.name.clone()))
+                    .collect(),
                 current_dim_style: export.current_dim_style,
                 current_layer: export.current_layer,
             },
@@ -1053,6 +1105,7 @@ impl Document {
             dim_styles: export.dim_styles.clone(),
             current_dim_style: export.current_dim_style,
             hatch_patterns: export.hatch_patterns.clone(),
+            held: export.held,
             base_blocks: export.blocks.iter().map(|b| b.id).collect(),
             layer_materials: export.layer_materials.clone(),
             blocks: export.blocks.clone(),
@@ -1254,6 +1307,7 @@ impl Document {
             relative_tolerance: self.relative_tolerance,
             document_text: self.document_text.clone(),
             cplanes: self.cplanes.clone(),
+            layouts: self.layouts.clone(),
             views: self.views.clone(),
             materials: self.materials.clone(),
             layer_materials: self.layer_materials.clone(),
@@ -1261,6 +1315,7 @@ impl Document {
             layer_linetypes: self.layer_linetypes.clone(),
             dim_styles: self.dim_styles.clone(),
             current_dim_style: self.current_dim_style,
+            hatch_patterns: self.hatch_patterns.clone(),
             blocks: self.blocks.clone(),
             current_layer: self.current_layer,
             embedded: self.embedded.clone(),
@@ -1275,6 +1330,7 @@ impl Document {
         self.document_text = t.document_text.clone();
         self.keep_display_toggles(toggles);
         self.cplanes = t.cplanes.clone();
+        self.layouts = t.layouts.clone();
         self.views = t.views.clone();
         self.materials = t.materials.clone();
         self.layer_materials = t.layer_materials.clone();
@@ -1282,6 +1338,7 @@ impl Document {
         self.layer_linetypes = t.layer_linetypes.clone();
         self.set_dim_styles(&t.dim_styles);
         self.current_dim_style = t.current_dim_style;
+        self.hatch_patterns = t.hatch_patterns.clone();
         self.blocks = t.blocks.clone();
         self.current_layer = t.current_layer;
         self.embedded = t.embedded.clone();
@@ -2114,7 +2171,7 @@ impl Document {
             self.object_from_master(Master::measure(open.into())?, source.attributes.layer, None)?;
         out.id = source.id;
         out.attributes = source.attributes.clone();
-        Ok(out)
+        self.with_geometry_user_text_of(out, source)
     }
 
     /// ShrinkTrimmedSrf: object `id` with the surface of every trimmed face cut back exactly
@@ -2423,29 +2480,55 @@ impl Document {
     /// bounds, level with its lowest y, a gap apart. OURS: the gap is a tenth of the
     /// source's largest extent.
     pub fn faces_unrolled(bytes: &[u8], faces: &[u32], format: u32) -> Result<Vec<Vec<u8>>> {
+        Ok(Self::faces_unrolled_with(bytes, faces, format, false, &[], &[])?.parts)
+    }
+
+    /// UnrollSrf in full ([`Document::faces_unrolled`]'s layout): `joined` (Explode=No)
+    /// keeps faces joined where the source joined them and their developments meet
+    /// exactly (geometry_core op 15: each joined set one polysurface); the curves (exact
+    /// BinTools shapes) `carry` and the `points` lying on a picked face go along with it
+    /// exactly (reference help: "Select curves, text dots, or points on the surface").
+    pub fn faces_unrolled_with(
+        bytes: &[u8],
+        faces: &[u32],
+        format: u32,
+        joined: bool,
+        carry: &[&[u8]],
+        points: &[[f64; 3]],
+    ) -> Result<Unrolled> {
+        let carry = if carry.is_empty() {
+            Vec::new()
+        } else {
+            occt::compound(carry)?
+        };
         let b = occt::bounds(bytes)?;
         let gap = 0.1 * (b[3] - b[0]).max(b[4] - b[1]).max(b[5] - b[2]);
-        let flat = occt::face_edit(bytes, 7, faces, gap, format)?;
-        let m = [
-            1.0,
-            0.0,
-            0.0,
-            b[3] + gap,
-            0.0,
-            1.0,
-            0.0,
-            b[1],
-            0.0,
-            0.0,
-            1.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            1.0,
-        ];
-        let placed = occt::transform(&flat, &m, format)?;
-        occt::compound_parts(&placed, format)
+        let (both, places) = occt::unroll(bytes, faces, &carry, points, gap, joined, format)?;
+        let mut m = [0.0; 16];
+        for k in 0..4 {
+            m[5 * k] = 1.0;
+        }
+        m[3] = b[3] + gap;
+        m[7] = b[1];
+        let halves = occt::compound_parts(&both, format)?;
+        let [flat, carried] = halves.as_slice() else {
+            return Err(Error::new("unroll: the result is not [flat, carried]"));
+        };
+        let parts = occt::compound_parts(&occt::transform(flat, &m, format)?, format)?;
+        let curves = if occt::compound_parts(carried, format)?.is_empty() {
+            None
+        } else {
+            Some(occt::transform(carried, &m, format)?)
+        };
+        let points = places
+            .into_iter()
+            .map(|p| p.map(|p| [p[0] + m[3], p[1] + m[7], p[2]]))
+            .collect();
+        Ok(Unrolled {
+            parts,
+            curves,
+            points,
+        })
     }
 
     /// The top-level children of the BinTools compound `bytes` (a Boolean's separate
@@ -2472,7 +2555,7 @@ impl Document {
         let mut out = self.place_prepared(p, source.attributes.layer)?;
         out.id = source.id;
         out.attributes = source.attributes.clone();
-        Ok(out)
+        self.with_geometry_user_text_of(out, source)
     }
 
     /// Object `id`, a single untrimmed surface (`SrfSeam`), carrying `surface` instead,
@@ -2881,7 +2964,7 @@ impl Document {
         )?;
         out.id = source.id;
         out.attributes = source.attributes.clone();
-        Ok(out)
+        self.with_geometry_user_text_of(out, source)
     }
 
     /// Control points of a trimmed surface (OURS): object `id` (one face, exact master) with
@@ -2906,7 +2989,7 @@ impl Document {
         )?;
         out.id = source.id;
         out.attributes = source.attributes.clone();
-        Ok(out)
+        self.with_geometry_user_text_of(out, source)
     }
 
     /// The BinTools format this document encodes its masters at.
@@ -3408,6 +3491,30 @@ impl Document {
         Ok(out)
     }
 
+    /// `object`, whose geometry was made anew for `source` (the same object edited, or its
+    /// copy), with the user text on `source`'s geometry. Only the user's own entries: recipe,
+    /// master and identity belong to the geometry they were written for.
+    pub fn with_geometry_user_text_of(&self, object: Object, source: &Object) -> Result<Object> {
+        use narwhal_pure_core::user_text_policy::should_preserve_on_geometry_clone;
+        let texts = source.geometry.user_strings.iter();
+        let mut texts = texts
+            .filter(|(k, _)| should_preserve_on_geometry_clone(k))
+            .peekable();
+        if texts.peek().is_none() {
+            return Ok(object);
+        }
+        let mut bytes = match &object.geometry.payload {
+            Payload::Archive(b) => b.clone(),
+            Payload::Source => self.geometry_archive(object.id)?,
+        };
+        for (key, value) in texts {
+            bytes = ffi::set_user_string(&bytes, key, Some(value))?.into();
+        }
+        let mut out = object;
+        out.geometry = geometry_from(bytes)?;
+        Ok(out)
+    }
+
     // ---- selection -------------------------------------------------------------------
     pub fn selection(&self) -> &BTreeSet<Id> {
         &self.selection
@@ -3791,6 +3898,16 @@ pub mod testing {
         let words = ffi::dim_style_in_words(path, name)?;
         Ok(String::from_utf8_lossy(&words).into_owned())
     }
+    /// Layout pages' fixture: Sheet A with a line on it, Sheet B, and a model viewport Top.
+    pub fn write_layout_fixture(path: &Path) -> Result<()> {
+        ffi::write_layout_fixture(path)
+    }
+    /// The viewport table of a `.3dm`, one view a line: "model Top" or a page in words.
+    pub fn view_table(path: &Path) -> Result<Vec<String>> {
+        let words = ffi::view_table(path)?;
+        let words = String::from_utf8_lossy(&words).into_owned();
+        Ok(words.lines().map(str::to_string).collect())
+    }
     /// Write the structures fixture `.3dm`: a material, groups, hidden and locked objects,
     /// a nested block with instances, and text, a linear dimension, a leader and a text dot.
     pub fn write_structures_fixture(path: &Path) -> Result<()> {
@@ -3810,6 +3927,11 @@ pub mod testing {
     /// Write a `.3dm` holding one centermark (ON_Centermark) and one line (#1937).
     pub fn write_centermark_fixture(path: &Path) -> Result<()> {
         ffi::write_centermark_fixture(path)
+    }
+    /// Write the Purge fixture `.3dm` (#67): used and unused dimension styles, hatch
+    /// patterns, groups and embedded files (cpp/purge_fixture.inc).
+    pub fn write_purge_fixture(path: &Path) -> Result<()> {
+        ffi::write_purge_fixture(path)
     }
     /// The bytes [`super::Document::save_3dm_copy`] would write to `path`, without writing
     /// them: the necessary work of a save, for timing (#1263).
@@ -4055,18 +4177,22 @@ mod settings_unit_tests {
             dim_styles: Vec::new(),
             current_dim_style: Id::NIL,
             hatch_patterns: Vec::new(),
+            held: Held::default(),
             base_blocks: std::collections::HashSet::new(),
             blocks: Vec::new(),
             document_text: Vec::new(),
             cplanes: Vec::new(),
+            layouts: Vec::new(),
             views: Vec::new(),
             base: SettingsBase {
                 document_text: Vec::new(),
                 cplanes: Vec::new(),
+                layouts: Vec::new(),
                 views: Vec::new(),
                 layer_materials: HashMap::new(),
                 layer_linetypes: HashMap::new(),
                 dim_styles: Vec::new(),
+                hatch_patterns: Vec::new(),
                 current_dim_style: Id::NIL,
                 current_layer: default_layer.id,
             },
@@ -4157,6 +4283,16 @@ fn bounds_of(m: &Master) -> Result<[f64; 6]> {
         out[k] = v.as_f64().ok_or_else(|| Error::new("no exact bounds"))?;
     }
     Ok(out)
+}
+
+/// UnrollSrf's result ([`Document::faces_unrolled_with`]): the flat pieces (each a
+/// BinTools shape), the carried curves (one placed BinTools compound; None: none carried)
+/// and where each point went (None: on no picked face).
+#[derive(Clone, Debug, Default)]
+pub struct Unrolled {
+    pub parts: Vec<Vec<u8>>,
+    pub curves: Option<Vec<u8>>,
+    pub points: Vec<Option<[f64; 3]>>,
 }
 
 /// An object's exact-shape input ([`Document::exact_shape_input`]): owned, so its OCCT

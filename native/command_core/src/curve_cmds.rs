@@ -63,6 +63,8 @@ pub struct CurveRequest {
     pub delete_input: bool,
     /// `OutputLayer=Input`.
     pub input_layer: bool,
+    /// ExtractWireframe `GroupOutput=Yes`: the results form one new group.
+    pub group_output: bool,
     /// `Curve`: build the periodic closed curve.
     pub closed: bool,
     /// Catenary `Mode` (ThroughPoint, Length, Parameter, Apex).
@@ -195,7 +197,13 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
             build(
                 "ExtractWireframe",
                 "Select surfaces or polysurfaces:",
-                vec![choice("OutputLayer", &["Current", "Input"], "Current")],
+                // MEASURED (reference help extractwireframe.htm): OutputLayer and
+                // GroupOutput ("Groups the resulting objects"). OURS: GroupOutput
+                // defaults to No (the help states no default).
+                vec![
+                    choice("OutputLayer", &["Current", "Input"], "Current"),
+                    option("GroupOutput", OptionKind::Toggle, Some(Value::Bool(false))),
+                ],
             ),
             // MEASURED `CatenaryCmd.steps` / `.options`.
             Arc::new(Descriptor {
@@ -790,6 +798,10 @@ pub fn payload(
             Some(Value::Bool(true))
         ),
         input_layer: text_opt(protocol, "OutputLayer", "Current") == "Input",
+        group_output: matches!(
+            protocol.option_value("GroupOutput"),
+            Some(Value::Bool(true))
+        ),
         closed: false,
         mode: text_opt(protocol, "Mode", "ThroughPoint"),
         value: f64::NAN,

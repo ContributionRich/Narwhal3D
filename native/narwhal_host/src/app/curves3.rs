@@ -111,6 +111,9 @@ struct Coil {
     /// `_CoilCmd._around_radial_hint`: a picked start point's direction, already
     /// projected perpendicular to the spine's start tangent.
     hint: Option<P3>,
+    /// The first radius pick on an axis coil: the reference help's "Pick the first
+    /// radius and start point" -- the coil starts in this point's direction.
+    start_pick: Option<P3>,
     /// `_CoilCmd._around_size_modes`: the Diameter/Radius mode in force when each
     /// radius was committed (Spiral's two radius steps).
     around_size: [Option<bool>; 2],
@@ -815,11 +818,14 @@ impl Running {
     }
 }
 
-/// `_CoilCmd._radial_direction`: the CPlane X (else Y) axis with its axial part removed.
-fn radial_direction(cplane: &CPlane, start: P3, end: P3) -> Result<P3, String> {
+/// `_CoilCmd._radial_direction`: the picked start point's direction (reference help:
+/// "Pick the first radius and start point"), else the CPlane X (else Y) axis, with its
+/// axial part removed.
+fn radial_direction(cplane: &CPlane, start: P3, end: P3, pick: Option<P3>) -> Result<P3, String> {
     let axis = sub(end, start);
     let sq = dot(axis, axis);
-    for d in [cplane.x, cplane.y] {
+    let picked = pick.map(|q| sub(q, start));
+    for d in picked.into_iter().chain([cplane.x, cplane.y]) {
         let k = dot(d, axis) / sq;
         let p = [0, 1, 2].map(|i| d[i] - axis[i] * k);
         if dot(p, p) > 1e-20 {
@@ -1291,6 +1297,9 @@ impl App {
                     return self.curve3_step(step.next, step.message);
                 }
                 if r.radius_steps().contains(&i) {
+                    if i == r.first_radius_step() {
+                        r.coil.start_pick = Some(q);
+                    }
                     // A pick commits a locked typed radius (MEASURED #068 item 2).
                     if let Some(v) = r.coil.locked.take() {
                         let step = r.proto.advance_arg(Arg::Number(v));
@@ -1689,7 +1698,7 @@ impl App {
                             r0
                         };
                         let turns = r.turns(axis_length)?;
-                        let radial = radial_direction(&cplane, start, end)?;
+                        let radial = radial_direction(&cplane, start, end, r.coil.start_pick)?;
                         let flat = spiral && r.coil.flat;
                         let (c, dev) =
                             coil_curve(start, end, radial, r0, r1, turns, r.coil.reverse, flat)?;
@@ -1964,6 +1973,18 @@ impl App {
                                 if let Some(h) = hint {
                                     r.coil.hint = Some(h);
                                 }
+                            } else if !raw.is_empty() {
+                                // A typed start point orients the coil; the locked
+                                // radius still commits.
+                                if let Some((start, _)) = r.axis(&cplane) {
+                                    r.coil.start_pick = text::parse_point(
+                                        raw,
+                                        &cplane,
+                                        Some(start),
+                                        ctx.model_unit,
+                                    )
+                                    .ok();
+                                }
                             }
                             let step = r.proto.advance_arg(Arg::Number(v));
                             return self.curve3_step(step.next, step.message);
@@ -2035,7 +2056,12 @@ impl App {
                 let v = match text::parse_number(raw, ctx.model_unit) {
                     Ok(v) => v,
                     Err(_) => match text::parse_point(raw, &cplane, Some(base), ctx.model_unit) {
-                        Ok(p) => text::dist(base, p),
+                        Ok(p) => {
+                            if i == first {
+                                r.coil.start_pick = Some(p);
+                            }
+                            text::dist(base, p)
+                        }
                         Err(e) => return self.curve3_say(Some(e)),
                     },
                 };
@@ -2724,6 +2750,17 @@ mod tests {
         let (t0, t1) = n.domain();
         assert!(text::dist(n.point(t0), [3.0, 0.0, 0.0]) < 1e-9);
         assert!(text::dist(n.point(t1), [1.0, 0.0, 0.0]) < 1e-6);
+        // Reference help: "Pick the first radius and start point" -- the coil starts at
+        // the pick, not on CPlane X.
+        typed(&mut a, "Helix\nTurns=3\n0,0,0\n0,0,10\n0,5,0\n");
+        let c = curve_at(&a, 2);
+        let n = Nurbs::new(c.order, &c.knots, &c.cvs, false).unwrap();
+        assert!(text::dist(n.point(n.domain().0), [0.0, 5.0, 0.0]) < 1e-9);
+        // A locked typed radius keeps its size and takes the pick's direction.
+        typed(&mut a, "Spiral\nTurns=3\n0,0,0\n0,0,10\n2\n0,5,0\n1\n");
+        let c = curve_at(&a, 3);
+        let n = Nurbs::new(c.order, &c.knots, &c.cvs, false).unwrap();
+        assert!(text::dist(n.point(n.domain().0), [0.0, 2.0, 0.0]) < 1e-9);
         typed(&mut a, "Helix\nAroundCurve\n");
         // MATCH `_CoilCmd._enter_around_curve`: the option enters AroundCurve mode.
         assert!(said(&a, "Helix: AroundCurve -- select a spine curve"));
