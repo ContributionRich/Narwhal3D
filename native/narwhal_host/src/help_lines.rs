@@ -242,7 +242,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("InsertEditPoint", "Add edit points to a curve at picked places without changing its shape; Enter when done."),
     ("InsertKnot", "Insert knots into a curve at picked points; Enter when done."),
     ("InsertControlPoint", "Add a control point to a curve at a picked point on it; Enter when done."),
-    ("InsertPoint", "Add a vertex to a mesh at a point on a face; the face is split into triangles around it."),
+    ("InsertPoint", "Add vertices to a mesh at points on its edges, joined by new edges, or at a point on a face."),
     ("InterpCrv", "Draw a curve through points. Empty input finishes. StartTangent / EndTangent set the end directions exactly from a direction point."),
     ("Intersect", "Create points or curves where the selected objects intersect."),
     ("IntersectSelf", "Mark where each selected curve crosses or runs back over itself."),

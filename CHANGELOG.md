@@ -4,6 +4,10 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **FindText replace:** the new `Replace=` option sets a replacement text; the next search then replaces every match in the visible, unlocked texts, leaders and dimensions, as one Undo step, and selects what changed.
+- **InsertPoint on edges:** points picked on mesh edges add vertices, and two points picked in a row on one face are joined by a new edge that splits it (two points on opposite sides of a quad leave two quads). The command keeps running until Enter, and its Undo option removes the last point.
+- **Convert Output=Arcs:** curves convert to exact circular arcs (and lines where they are straight) within the tolerance, as one smooth-joined curve; a circle becomes four exact quarter arcs.
+- **DimArea:** Type=Leader is now available, and area, length and volume texts use the current annotation style's text height instead of a fixed height of 1.
 - **InsertPoint and PatchSingleFace (native host):** InsertPoint adds a vertex to a mesh at a clicked or typed point on a face and splits the face around it; the shape, the area and the other vertices stay. PatchSingleFace closes a hole with three or four sides with one face; a larger hole is refused with a pointer to FillMeshHole.
 - **Clipping plane Section Style:** the Properties panel's new **Section Style** row fills the cut where a clipping plane slices a solid: By Layer (no fill yet), None, Viewport (the object's colour) or a solid colour. The fill is the exact section of the solid, drawn only in the views the plane clips, with its boundary curves; it cannot be picked. Hatch pattern fills are not implemented yet and say so. The section style is saved with the object in .3dm and .narwhal.
 - **RefitTrim:** a `Degree` below the surface's own degree is now refused by name, saying the surface's degree, instead of being silently raised.

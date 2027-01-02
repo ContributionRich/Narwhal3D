@@ -141,6 +141,7 @@ pub mod mesh_boolean;
 pub mod mesh_boundary;
 pub mod mesh_box;
 pub mod mesh_collapse;
+pub mod mesh_edge_chain;
 pub mod mesh_edit;
 pub mod mesh_extract;
 pub mod mesh_from_points;
