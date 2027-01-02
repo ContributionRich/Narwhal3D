@@ -65,6 +65,10 @@ pub(super) struct Session {
     /// the first the help lists).
     pub(super) vertices: Vec<(hd::Id, u32)>,
     modify_normals: bool,
+    /// InsertPoint (reference help): the mesh whose edges take the picks, its faces as
+    /// polygons, and the chain before each pick still in the document (for `Undo`).
+    pub(super) chain: Option<(hd::Id, narwhal_pure_core::mesh_edge_chain::Chain)>,
+    pub(super) chain_undo: Vec<(hd::Id, narwhal_pure_core::mesh_edge_chain::Chain)>,
 }
 
 impl Session {
@@ -90,6 +94,8 @@ impl Session {
             measuring: None,
             vertices: Vec::new(),
             modify_normals: true,
+            chain: None,
+            chain_undo: Vec::new(),
         }
     }
 
@@ -129,7 +135,8 @@ impl Session {
             Kind::SplitMeshEdge if self.split.is_some() => "Location of the split on the edge:",
             Kind::SplitMeshEdge => "Select mesh edge to split. Press Enter when done:",
             // OURS prompts (#1789, #1791).
-            Kind::InsertPoint => "Point on a mesh face:",
+            // DERIVED (reference help steps: pick points on edges), OURS words.
+            Kind::InsertPoint => "Pick points on mesh edges or faces. Press Enter when done:",
             Kind::PatchSingleFace => "Select a naked edge of the hole:",
             // DERIVED (help steps), OURS words (#1594, #1595).
             Kind::CollapseMeshVertex => "Select mesh vertex to collapse:",
@@ -176,6 +183,8 @@ impl Session {
                 v
             }
             Kind::FillMeshHole => vec![format!("JoinMesh={}", yn(self.join))],
+            // Reference help: Undo removes the last picked point.
+            Kind::InsertPoint if !self.chain_undo.is_empty() => vec!["Undo".into()],
             // MEASURED (extrudemesh.htm): EdgeLoop.
             Kind::ExtrudeMesh => vec!["EdgeLoop".into()],
             Kind::UnweldVertex => vec![format!("ModifyNormals={}", yn(self.modify_normals))],
@@ -446,6 +455,9 @@ impl App {
         if s.kind == Kind::InsertPoint {
             if let Some(p) = super::typed_point(text) {
                 return self.insert_point_typed(p);
+            }
+            if !s.chain_undo.is_empty() && text.eq_ignore_ascii_case("Undo") {
+                return self.insert_point_undo();
             }
         }
         if s.asking_angle {

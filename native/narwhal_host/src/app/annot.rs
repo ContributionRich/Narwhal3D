@@ -492,9 +492,14 @@ impl App {
             (Kind::DimCurveLength, _) if p.leader && n == 0 => "Start of leader (arrow end):",
             (Kind::DimCurveLength, _) if p.leader => "Next point. Press Enter when done:",
             (Kind::DimCurveLength, _) => "Text location:",
+            (Kind::DimArea, _) if p.value.is_none() && p.leader => {
+                "Select closed planar curve, surface, polysurface or mesh for area ( Type=Leader ):"
+            }
             (Kind::DimArea, _) if p.value.is_none() => {
                 "Select closed planar curve, surface, polysurface or mesh for area ( Type=Text ):"
             }
+            (Kind::DimArea, _) if p.leader && n == 0 => "Start of leader (arrow end):",
+            (Kind::DimArea, _) if p.leader => "Next point. Press Enter when done:",
             (Kind::DimArea, _) => "Text location:",
             (Kind::DimVolume, _) if p.value.is_none() && p.leader => {
                 "Select closed surface, polysurface or solid for volume ( Type=Leader ):"
@@ -999,21 +1004,6 @@ impl App {
                 return quiet();
             }
         }
-        if p.kind == Kind::DimArea && p.value.is_none() {
-            let t = line.trim().to_ascii_lowercase().replace(' ', "");
-            let t = t.strip_prefix("type=").unwrap_or(&t);
-            if t == "leader" {
-                self.hud
-                    .cmd
-                    .message("DimArea: Type=Leader is not implemented yet".to_string());
-                self.ask_annotation();
-                return quiet();
-            }
-            if t == "text" {
-                self.ask_annotation();
-                return quiet();
-            }
-        }
         if p.kind == Kind::Boolean2Objects {
             let t = line.trim().to_ascii_lowercase().replace(' ', "");
             let (word, value) = t.split_once('=').unwrap_or((&t, ""));
@@ -1139,7 +1129,7 @@ impl App {
             }
         }
         if (p.value.is_none() && p.kind == Kind::DimCurveLength)
-            || (p.points.is_empty() && p.kind == Kind::DimVolume)
+            || (p.points.is_empty() && matches!(p.kind, Kind::DimVolume | Kind::DimArea))
         {
             let t = line.trim().to_ascii_lowercase().replace(' ', "");
             let t = t.strip_prefix("type=").unwrap_or(&t);
@@ -1168,8 +1158,10 @@ impl App {
                 self.sync();
                 return quiet();
             }
-            if matches!(p.kind, Kind::DimCurveLength | Kind::DimVolume)
-                && p.leader
+            if matches!(
+                p.kind,
+                Kind::DimCurveLength | Kind::DimVolume | Kind::DimArea
+            ) && p.leader
                 && p.points.len() >= 2
             {
                 return self.annotation_finish(None);
@@ -1392,7 +1384,9 @@ impl App {
                         a.step("Leader", |tx| tx.add_leader(pts, &t, &plane_at(o)))
                             .map(|_| "Created leader".into())
                     } else {
-                        a.step("Text", |tx| tx.add_text(&t, Some(1.0), &plane_at(pts[0])))
+                        // Reference help: the text takes the current annotation style, so
+                        // its height is the style's (no own height).
+                        a.step("Text", |tx| tx.add_text(&t, None, &plane_at(pts[0])))
                             .map(|_| "Created text".into())
                     }
                 }
@@ -2681,6 +2675,57 @@ mod tests {
         );
         a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
         assert_eq!(undos(&a), n + 2, "the Line, nothing more");
+    }
+
+    /// Reference help: DimArea Type=Leader makes a leader whose text is the area; Type=Text
+    /// takes the current annotation style's text height (no fixed own height).
+    #[test]
+    fn dim_area_leader_and_style_height() {
+        let mut a = app();
+        typed(&mut a, "Rectangle\n0,0,0\n3,4,0\n");
+        let k = a.scene.doc.objects.len() as u32 - 1;
+        a.scene.selected = vec![k];
+        let n = undos(&a);
+        typed(&mut a, "DimArea\nType=Leader\n");
+        assert_eq!(
+            last(&a),
+            "Start of leader (arrow end):",
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        typed(&mut a, "1,1,0\n");
+        assert_eq!(last(&a), "Next point. Press Enter when done:");
+        typed(&mut a, "5,6,0\n\n");
+        assert_eq!(undos(&a), n + 1);
+        let i = info(&a, newest(&a));
+        assert_eq!(i.kind, K::Leader, "{:?}", a.hud.cmd.transcript());
+        assert!(
+            i.text == "12" || i.text.starts_with("12 square "),
+            "{}",
+            i.text
+        );
+        // The current style is one with text height 8: the area text is drawn at 8, with
+        // no own height.
+        let dir = std::env::temp_dir().join(format!("nw-darea-style-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("mm.3dm");
+        narwhal_host_document::testing::write_styles_fixture(&file, false).unwrap();
+        typed(
+            &mut a,
+            &format!("ImportAnnotationStyles {}\n", file.display()),
+        );
+        std::fs::remove_dir_all(&dir).ok();
+        let auth = a.history.authority.as_mut().unwrap();
+        let mech = auth.doc.dim_styles()[0].clone();
+        assert_eq!(mech.text_height, 8.0, "{}", mech.name);
+        auth.step("Style", |t| t.set_current_dim_style(mech.id))
+            .unwrap();
+        a.history.refresh(&mut a.scene.doc).unwrap();
+        a.scene.selected = vec![k];
+        typed(&mut a, "DimArea\n1,1,0\n");
+        let i = info(&a, newest(&a));
+        assert_eq!(i.kind, K::Text, "{:?}", a.hud.cmd.transcript());
+        assert_eq!((i.text_height_override, i.text_height), (None, 8.0));
     }
 
     /// DimRotated: (0,0)-(10,0) at 60 degrees measures 10 cos 60 = 5 along the turned
