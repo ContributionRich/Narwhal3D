@@ -28,6 +28,9 @@ use crate::{camera, document::Geometry, tess::P3};
 use narwhal_host_select::{Key, PartKind};
 use narwhal_pure_core::cplane_ops::cplane_3point;
 
+#[path = "mplane.rs"]
+mod mplane;
+
 pub(super) struct Pending {
     viewport: usize,
     mode: Mode,
@@ -35,12 +38,15 @@ pub(super) struct Pending {
     all: bool,
     /// Rotate: the first reference point was picked instead of an angle.
     rotate_ref: bool,
-    /// Curve / Surface: the picked object's id.
+    /// Curve / Surface / Mobile: the picked object's id.
     curve: Option<[u8; 16]>,
     /// Surface: Flip reverses the tangent plane (Z and Y negated, X kept).
     flip: bool,
     /// Surface: the whole surface counts, not only the part inside the trims.
     ignore_trims: bool,
+    /// MPlane: the plane follows its object by itself; take the object's own plane.
+    automatic: bool,
+    own_plane: bool,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -55,6 +61,8 @@ enum Mode {
     Surface,
     Vertical,
     ZAxis,
+    /// The MPlane command: `mplane`.
+    Mobile,
 }
 
 pub(super) const WORLD: [(&str, [P3; 4]); 6] = [
@@ -111,22 +119,27 @@ impl App {
         if name.eq_ignore_ascii_case("CopyCPlaneToAll") {
             return Some(self.copy_cplane_to_all(words.next()));
         }
-        if !name.eq_ignore_ascii_case("CPlane") {
+        let mobile = name.eq_ignore_ascii_case(mplane::NAME);
+        if !mobile && !name.eq_ignore_ascii_case("CPlane") {
             return None;
         }
         self.hud.cmd.set_last(line.trim());
         self.cplaning = Some(Pending {
             viewport: self.scene.active,
-            mode: Mode::Origin,
+            mode: if mobile { Mode::Mobile } else { Mode::Origin },
             points: Vec::new(),
             all: false,
             rotate_ref: false,
             curve: None,
             flip: false,
             ignore_trims: false,
+            automatic: self.mplane_automatic(self.scene.active),
+            own_plane: false,
         });
         let args: Vec<_> = words.collect();
-        if args.is_empty() {
+        if mobile && args.is_empty() {
+            self.mplane_start();
+        } else if args.is_empty() {
             self.cplane_prompt();
         }
         for word in args {
@@ -188,6 +201,7 @@ impl App {
             },
             if p.ignore_trims { "Yes" } else { "No" }
         );
+        let mobile = mplane::prompt(p);
         let text = match p.mode {
             Mode::Origin => origin.as_str(),
             Mode::Surface => surface.as_str(),
@@ -208,6 +222,7 @@ impl App {
                 (_, false) => "Angle or first reference point:",
                 (_, true) => "Second reference point:",
             },
+            Mode::Mobile => mobile.as_str(),
             Mode::Three => match p.points.len() {
                 0 => "CPlane origin:",
                 1 => "CPlane X axis direction:",
@@ -285,6 +300,9 @@ impl App {
         };
         let word = line.trim().trim_start_matches('_').to_ascii_lowercase();
         let k = p.viewport;
+        if p.mode == Mode::Mobile {
+            return self.mplane_input(line);
+        }
         if p.mode == Mode::World {
             let hits: Vec<_> = WORLD
                 .iter()
@@ -868,6 +886,9 @@ impl App {
         let Some(p) = &mut self.cplaning else {
             return changed();
         };
+        if p.mode == Mode::Mobile {
+            return self.mplane_point(q);
+        }
         if p.mode == Mode::Origin {
             if p.all {
                 return self.cplane_all_origins(q);
@@ -978,7 +999,7 @@ impl App {
         if self.scene.active != p.viewport {
             self.hud
                 .cmd
-                .message("CPlane: pick in the viewport where the command started");
+                .message("Pick in the viewport where the command started");
             return changed();
         }
         if p.mode == Mode::Object {
@@ -994,11 +1015,14 @@ impl App {
                     }
                 }
             }
-        } else if matches!(p.mode, Mode::Curve | Mode::Surface) && p.curve.is_none() {
-            let surface = p.mode == Mode::Surface;
+        } else if matches!(p.mode, Mode::Curve | Mode::Surface | Mode::Mobile) && p.curve.is_none()
+        {
+            let (surface, mobile) = (p.mode == Mode::Surface, p.mode == Mode::Mobile);
             if let Some(k) = self.pick_object(x, y) {
                 let id = self.scene.doc.objects[k as usize].id;
-                return if surface {
+                return if mobile {
+                    self.mplane_object(id)
+                } else if surface {
                     self.cplane_surface_pick(id)
                 } else {
                     self.cplane_curve_pick(id)

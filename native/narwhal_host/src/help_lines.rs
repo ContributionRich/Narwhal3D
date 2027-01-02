@@ -594,6 +594,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("ZoomNaked", "Zoom the active view to the naked edges of surfaces and polysurfaces."),
     ("ZoomNonManifold", "Zoom the active view to the edges of polysurfaces shared by three or more faces."),
     ("CopyCPlaneToAll", "Copy the active viewport's construction plane to every viewport."),
+    ("MPlane", "Set a construction plane that moves with an object, by three points or the object's own plane (UseObjectPlane). Automatic=No waits for Refresh; Detach returns to the fixed plane."),
     ("DraftAngleAnalysis", "False-colour surfaces by their draft angle to a pull direction (display only; shaded views)."),
     ("DraftAngleAnalysisOff", "Turn off the colours of DraftAngleAnalysis."),
     ("EMap", "Shade surfaces with a reflected built-in environment to judge their smoothness (display only; shaded views)."),
