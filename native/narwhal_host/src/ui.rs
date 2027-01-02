@@ -1188,7 +1188,7 @@ impl Default for HostUi {
 }
 
 /// One clickable part of the Patch/BlendSrf pop-out tool window (OURS, in
-/// the style of XNurbs' tool palette: a modeless floating window that pops
+/// the style of a floating tool palette: a modeless floating window that pops
 /// out while Patch or BlendSrf runs, stays open while picking edges in the
 /// viewport, and drives the same sticky options as the command line).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2613,7 +2613,7 @@ impl HostUi {
         Ok(())
     }
 
-    /// The Patch/BlendSrf pop-out tool window (OURS, XNurbs-palette style),
+    /// The Patch/BlendSrf pop-out tool window (OURS, floating-palette style),
     /// floating over the panes while the command runs. Rows come from
     /// [`patch_tool_rows`]; the App owns the clicks and the drag.
     fn draw_patch_tool(

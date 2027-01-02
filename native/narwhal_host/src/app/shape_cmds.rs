@@ -187,7 +187,7 @@ pub(super) struct Running {
     pub(super) name: &'static str,
     stage: Stage,
     pub(super) picked: Vec<String>,
-    /// Patch (Method=XNurbs/Square): picked surface edges as (object id,
+    /// Patch (Method=LoopFill/Square): picked surface edges as (object id,
     /// OCCT edge index), clicked or preselected before the command.
     pub(super) edges: Vec<(String, u32)>,
     /// ArraySrf / Bounce / ContinueCurve / MoveCrv: their step state.
@@ -776,7 +776,7 @@ impl App {
     pub(super) fn shapec_command(&mut self, word: &str) -> Option<Changed> {
         let name = *NAMES.iter().find(|n| n.eq_ignore_ascii_case(word))?;
         self.hud.cmd.set_last(name);
-        // BlendSrf (Rhino's blend command) runs the Patch flow in XNurbs
+        // BlendSrf (Rhino's blend command) runs the Patch flow in LoopFill
         // mode with its own prompts; a plain Patch run clears the flag.
         let name = if name == "BlendSrf" {
             self.shapec_sticky.patch.method = 1;
@@ -871,7 +871,7 @@ impl App {
             }
         };
         // Patch: edge parts selected before the command seed the picked
-        // edges (used by Method=XNurbs/Square; the method may be typed
+        // edges (used by Method=LoopFill/Square; the method may be typed
         // after the command starts).
         let edges_seed: Vec<(String, u32)> = if name == "Patch" {
             let mut v: Vec<(String, u32)> = Vec::new();
@@ -1903,7 +1903,7 @@ impl App {
             Stage::Objects | Stage::Solid => {
                 // Patch: a click on a surface edge picks that edge (the
                 // loop's boundary), not the whole surface (switching the
-                // method to XNurbs); a click elsewhere picks objects as
+                // method to LoopFill); a click elsewhere picks objects as
                 // before.
                 if stage == Stage::Objects
                     && self

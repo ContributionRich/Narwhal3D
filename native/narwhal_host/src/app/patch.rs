@@ -43,11 +43,11 @@ pub(super) struct Sticky {
     /// None = Auto (OURS).
     pub spacing: Option<f64>,
     pub preserve: bool,
-    /// Method: 0 = Plate (OCCT plate fit), 1 = XNurbs (trimmed loop fill,
-    /// geometry_core `patch_xnurbs`), 2 = Square (four-sided untrimmed,
+    /// Method: 0 = Plate (OCCT plate fit), 1 = LoopFill (trimmed loop fill,
+    /// geometry_core `patch_loopfill`), 2 = Square (four-sided untrimmed,
     /// geometry_core `patch_square`).
     pub method: u8,
-    /// Continuity for XNURBS surface sides: 0 = G0, 1 = G1, 2 = G2.
+    /// Continuity for LoopFill surface sides: 0 = G0, 1 = G1, 2 = G2.
     pub continuity: u8,
     /// Per-edge continuity overrides for the two-edge blend (None = Auto,
     /// i.e. use `continuity`): first/second picked edge.
@@ -58,7 +58,7 @@ pub(super) struct Sticky {
     pub bulge_b: Option<f64>,
     /// Running as the BlendSrf command (Rhino's prompts/behaviour).
     pub blend_srf: bool,
-    /// The pop-out tool window (XNurbs-palette style) shows while Patch or
+    /// The pop-out tool window (floating-palette style) shows while Patch or
     /// BlendSrf runs. `ToolWindow=On/Off` (or the window's close button).
     pub tool_window: bool,
 }
@@ -111,7 +111,7 @@ fn options(s: &Sticky) -> String {
         yes(s.start),
         yes(s.preserve),
         yes(s.delete),
-        ["Plate", "XNurbs", "Square"][s.method as usize],
+        ["Plate", "LoopFill", "Square"][s.method as usize],
         ["G0", "G1", "G2"][s.continuity as usize],
         s.cont_a.map_or("Auto", |c| ["G0", "G1", "G2"][c as usize]),
         s.cont_b.map_or("Auto", |c| ["G0", "G1", "G2"][c as usize]),
@@ -160,7 +160,7 @@ pub(super) fn prompt(s: &Sticky, empty: bool, edges: usize) -> String {
         } else {
             format!(
                 "Select curves, points, point clouds and meshes to fit surface through (or click surface \
-                 edges around an opening for Method=XNurbs) {}. Press Enter when done",
+                 edges around an opening for Method=LoopFill) {}. Press Enter when done",
                 options(s)
             )
         }
@@ -216,13 +216,13 @@ pub(super) fn option(word: &str, s: &mut Sticky) -> Result<(), String> {
             },
         },
         "method" => match v.as_deref() {
-            Some("xnurbs") | Some("x") => s.method = 1,
+            Some("loopfill" | "loop" | "x") => s.method = 1,
             Some("square") => s.method = 2,
             Some("plate") => s.method = 0,
             None => s.method = if s.method == 0 { 1 } else { 0 },
             Some(o) => {
                 return Err(format!(
-                    "Patch: {word}: Method must be Plate, XNurbs or Square, not {o}"
+                    "Patch: {word}: Method must be Plate, LoopFill or Square, not {o}"
                 ))
             }
         },
@@ -393,13 +393,13 @@ pub(super) fn message(r: &[f64; 9], has_curves: bool, has_points: bool, has_edge
     msg
 }
 
-/// geometry_core `patch_xnurbs_v1`: the trimmed face (BinTools) and its report
+/// geometry_core `patch_loopfill_v1`: the trimmed face (BinTools) and its report
 /// (loop deviation, guide deviation, max tangency angle, spans u/v, trimmed,
 /// degree, side count, samples).
 #[cfg(feature = "exact")]
-pub(super) fn fit_xnurbs(input: &Value) -> Result<(Vec<u8>, [f64; 9]), String> {
+pub(super) fn fit_loopfill(input: &Value) -> Result<(Vec<u8>, [f64; 9]), String> {
     extern "C" {
-        fn narwhal_geometry_core_patch_xnurbs_v1(
+        fn narwhal_geometry_core_patch_loopfill_v1(
             input: *const u8,
             input_length: usize,
             output: *mut u8,
@@ -416,7 +416,7 @@ pub(super) fn fit_xnurbs(input: &Value) -> Result<(Vec<u8>, [f64; 9]), String> {
         let mut report = [f64::NAN; 9];
         let mut detail = vec![0u8; 1024];
         let n = unsafe {
-            narwhal_geometry_core_patch_xnurbs_v1(
+            narwhal_geometry_core_patch_loopfill_v1(
                 payload.as_ptr(),
                 payload.len(),
                 out.as_mut_ptr(),
@@ -430,7 +430,7 @@ pub(super) fn fit_xnurbs(input: &Value) -> Result<(Vec<u8>, [f64; 9]), String> {
             let end = detail.iter().position(|&b| b == 0).unwrap_or(detail.len());
             let d = String::from_utf8_lossy(&detail[..end]).into_owned();
             return Err(if d.is_empty() {
-                format!("the XNURBS patch failed ({n})")
+                format!("the loop-fill patch failed ({n})")
             } else {
                 d
             });
@@ -444,19 +444,19 @@ pub(super) fn fit_xnurbs(input: &Value) -> Result<(Vec<u8>, [f64; 9]), String> {
     }
 }
 #[cfg(not(feature = "exact"))]
-pub(super) fn fit_xnurbs(_: &Value) -> Result<(Vec<u8>, [f64; 9]), String> {
+pub(super) fn fit_loopfill(_: &Value) -> Result<(Vec<u8>, [f64; 9]), String> {
     Err("needs the exact (OCCT) build of the native host".into())
 }
 
-/// The XNURBS result line: the loop fit and tangency achieved, reported.
-pub(super) fn message_xnurbs(r: &[f64; 9], has_surfaces: bool, continuity: u8) -> String {
+/// The LoopFill result line: the loop fit and tangency achieved, reported.
+pub(super) fn message_loopfill(r: &[f64; 9], has_surfaces: bool, continuity: u8) -> String {
     let g = |x: f64| narwhal_pure_core::coords_message::py_format_g(x.max(1e-12));
     if r[5] == 0.0 {
         // Untrimmed loft (2 edges, or sections): report slots carry CV
         // counts and both degrees.
         let deg_v = if r[7] > 0.0 { r[7] as u64 } else { r[6] as u64 };
         return format!(
-            "Patch (XNURBS): 1 surface created ({} x {} CVs, degree {} x {}); \
+            "Patch (loop fill): 1 surface created ({} x {} CVs, degree {} x {}); \
              boundary fit within {}",
             r[3] as u64,
             r[4] as u64,
@@ -466,7 +466,7 @@ pub(super) fn message_xnurbs(r: &[f64; 9], has_surfaces: bool, continuity: u8) -
         );
     }
     let mut msg = format!(
-        "Patch (XNURBS): 1 trimmed surface created ({} x {} CVs, degree {}); \
+        "Patch (loop fill): 1 trimmed surface created ({} x {} CVs, degree {}); \
          loop fit within {}",
         r[3] as u64 + r[6] as u64,
         r[4] as u64 + r[6] as u64,
@@ -600,7 +600,7 @@ impl App {
         }
         self.hud.patch_tool_view = Some(crate::ui::PatchToolView {
             title: if s.blend_srf { "BlendSrf" } else { "Patch" }.into(),
-            method: ["Plate", "XNurbs", "Square"][s.method as usize].into(),
+            method: ["Plate", "LoopFill", "Square"][s.method as usize].into(),
             continuity: g(s.continuity),
             cont_a: auto_g(s.cont_a),
             cont_b: auto_g(s.cont_b),
@@ -663,7 +663,7 @@ impl App {
         let s = &self.shapec_sticky.patch;
         let word: String = match act {
             A::Method => {
-                format!("Method={}", ["XNurbs", "Square", "Plate"][s.method as usize])
+                format!("Method={}", ["LoopFill", "Square", "Plate"][s.method as usize])
             }
             A::Continuity => format!("Continuity=G{}", (s.continuity + 1) % 3),
             A::ContinuityA => {
@@ -758,7 +758,7 @@ impl App {
         self.patch_run(picked, Some(word.to_string()), edges)
     }
 
-    /// A viewport click for Patch with Method=XNurbs/Square: if a surface
+    /// A viewport click for Patch with Method=LoopFill/Square: if a surface
     /// edge is under the cursor, pick it (highlighted) and report the count;
     /// `None` lets the caller fall back to picking whole objects (curves).
     pub(super) fn patch_edge_click(&mut self, x: f64, y: f64) -> Option<Changed> {
@@ -807,7 +807,7 @@ impl App {
         }
         if switched && !already {
             self.hud.cmd.message(format!(
-                "Patch: edge of {shown} picked ({count} edges) -- Method=XNurbs; \
+                "Patch: edge of {shown} picked ({count} edges) -- Method=LoopFill; \
                  click the edges around the opening, then Enter"
             ));
         } else {
@@ -831,7 +831,7 @@ impl App {
 
     /// Fits the patch through `names` (the plate fit runs on the exact worker), deformed
     /// from `start` when given. `edges` are picked surface edges (object id,
-    /// OCCT edge index) for Method=XNurbs/Square.
+    /// OCCT edge index) for Method=LoopFill/Square.
     pub(super) fn patch_run(
         &mut self,
         names: Vec<String>,
@@ -906,12 +906,12 @@ impl App {
             !surfaces.is_empty(),
         );
         if s.method == 1 || s.method == 2 {
-            // XNURBS-style trimmed loop fill (method 1) and Square (method 2,
+            // Trimmed loop fill (method 1) and Square (method 2,
             // four-sided untrimmed): the picked curves/surfaces' edges are
             // the boundary; curve sides are G0, surface sides take
             // Continuity. Points, meshes, point clouds and a starting
             // surface are refused by name.
-            let mname = if s.method == 2 { "Square" } else { "XNurbs" };
+            let mname = if s.method == 2 { "Square" } else { "LoopFill" };
             // Picked surface edges: each contributes its own sampled side.
             let mut edge_inputs: Vec<Value> = Vec::new();
             for (ename, eidx) in &edges {
@@ -962,7 +962,7 @@ impl App {
             }
             if s.method == 1 && (s.u > 35 || s.v > 35) {
                 return self.shapec_hole_end(format!(
-                    "{what}: Method=XNurbs CVs are USpans/VSpans + 5 (degree 5), \
+                    "{what}: Method=LoopFill CVs are USpans/VSpans + 5 (degree 5), \
                      at most 40. Nothing was changed."
                 ));
             }
@@ -1003,7 +1003,7 @@ impl App {
                 let (bytes, report) = if square {
                     fit_square(&input).map_err(|e| format!("{what}: {e}. Nothing was changed."))?
                 } else {
-                    fit_xnurbs(&input).map_err(|e| format!("{what}: {e}. Nothing was changed."))?
+                    fit_loopfill(&input).map_err(|e| format!("{what}: {e}. Nothing was changed."))?
                 };
                 let face = super::intersect::native_master_recipe(&bytes);
                 Ok(super::boolean_bg::Built {
@@ -1014,7 +1014,7 @@ impl App {
                     suffix: Some(if square {
                         message_square(&report)
                     } else {
-                        message_xnurbs(&report, has_surfaces, continuity)
+                        message_loopfill(&report, has_surfaces, continuity)
                     }),
                 })
             });
@@ -1022,7 +1022,7 @@ impl App {
         }
         if !edges.is_empty() {
             self.hud.cmd.message(
-                "Patch: picked edges are used by Method=XNurbs/Square only (ignored by the plate fit)"
+                "Patch: picked edges are used by Method=LoopFill/Square only (ignored by the plate fit)"
                     .to_string(),
             );
         }
@@ -1221,9 +1221,9 @@ mod tests {
     #[test]
     fn method_and_continuity_options() {
         let mut s = Sticky::default();
-        option("Method=XNurbs", &mut s).unwrap();
+        option("Method=LoopFill", &mut s).unwrap();
         assert_eq!(s.method, 1);
-        assert!(prompt(&s, true, 0).contains("Method=XNurbs "));
+        assert!(prompt(&s, true, 0).contains("Method=LoopFill "));
         option("Method=Square", &mut s).unwrap();
         assert_eq!(s.method, 2);
         assert!(prompt(&s, true, 0).contains("Method=Square "));
@@ -1256,11 +1256,11 @@ mod tests {
         assert_eq!(s.method, 0);
     }
 
-    /// Method=XNurbs over the saddle's four boundary lines: ONE trimmed face,
-    /// ONE Undo record, reported as the XNURBS fill.
+    /// Method=LoopFill over the saddle's four boundary lines: ONE trimmed face,
+    /// ONE Undo record, reported as the loop fill.
     #[cfg(feature = "exact")]
     #[test]
-    fn a_xnurbs_square_is_one_trimmed_face() {
+    fn a_loopfill_square_is_one_trimmed_face() {
         let mut a = app();
         a.ensure_authority().unwrap();
         let z = |x: f64, y: f64| [x, y, x * y / 10.0];
@@ -1270,11 +1270,11 @@ mod tests {
         }
         a.sync();
         a.scene.selected = (0..4).collect();
-        typed(&mut a, "Patch\nMethod=XNurbs\n\n");
+        typed(&mut a, "Patch\nMethod=LoopFill\n\n");
         let t = a.hud.cmd.transcript();
         let l = t
             .iter()
-            .find(|l| l.starts_with("Patch (XNURBS): 1 trimmed surface created"))
+            .find(|l| l.starts_with("Patch (loop fill): 1 trimmed surface created"))
             .unwrap_or_else(|| panic!("{t:?}"));
         assert!(l.contains("degree 5"), "{l}");
         assert_eq!(a.scene.doc.objects.len(), 5);
@@ -1319,10 +1319,10 @@ mod tests {
     }
 
     /// Surface edges selected before the command (sel_parts) seed the
-    /// XNURBS loop: the box's four top edges fill its top opening.
+    /// LoopFill loop: the box's four top edges fill its top opening.
     #[cfg(feature = "exact")]
     #[test]
-    fn preselected_surface_edges_seed_the_xnurbs_loop() {
+    fn preselected_surface_edges_seed_the_loopfill_loop() {
         let mut a = app();
         a.ensure_authority().unwrap();
         typed(&mut a, "Box\n0,0,0\n10,10,0\n10\n");
@@ -1349,10 +1349,10 @@ mod tests {
             }
         }
         assert_eq!(seeded, 4, "top edges seeded");
-        typed(&mut a, "Patch\nMethod=XNurbs\nContinuity=G0\n\n");
+        typed(&mut a, "Patch\nMethod=LoopFill\nContinuity=G0\n\n");
         let t = a.hud.cmd.transcript();
         assert!(
-            t.iter().any(|l| l.starts_with("Patch (XNURBS): 1 trimmed surface created")),
+            t.iter().any(|l| l.starts_with("Patch (loop fill): 1 trimmed surface created")),
             "{t:?}"
         );
         assert_eq!(a.scene.doc.objects.len(), 2);
@@ -1360,21 +1360,21 @@ mod tests {
         assert_eq!(a.scene.doc.objects.len(), 1);
     }
 
-    /// Two picked edges with Method=XNurbs loft between them (untrimmed),
+    /// Two picked edges with Method=LoopFill loft between them (untrimmed),
     /// instead of refusing the open loop.
     #[cfg(feature = "exact")]
     #[test]
-    fn xnurbs_two_edges_loft_between_them() {
+    fn loopfill_two_edges_loft_between_them() {
         let mut a = app();
         a.ensure_authority().unwrap();
         line(&mut a, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0]);
         line(&mut a, [0.0, 10.0, 0.0], [10.0, 10.0, 0.0]);
         a.sync();
         a.scene.selected = (0..2).collect();
-        typed(&mut a, "Patch\nMethod=XNurbs\n\n");
+        typed(&mut a, "Patch\nMethod=LoopFill\n\n");
         let t = a.hud.cmd.transcript();
         assert!(
-            t.iter().any(|l| l.starts_with("Patch (XNURBS): 1 surface created")),
+            t.iter().any(|l| l.starts_with("Patch (loop fill): 1 surface created")),
             "{t:?}"
         );
         assert_eq!(a.scene.doc.objects.len(), 3);
@@ -1417,7 +1417,7 @@ mod tests {
         typed(&mut a, "Continuity=Curvature\n\n");
         let t = a.hud.cmd.transcript();
         assert!(
-            t.iter().any(|l| l.starts_with("Patch (XNURBS): 1 surface created")),
+            t.iter().any(|l| l.starts_with("Patch (loop fill): 1 surface created")),
             "{t:?}"
         );
         assert_eq!(a.scene.doc.objects.len(), 2);
@@ -1514,13 +1514,13 @@ mod tests {
         assert!(a.hud.patch_tool_view.is_none());
     }
 
-    /// Method=XNurbs refuses picked points by name and changes nothing.
+    /// Method=LoopFill refuses picked points by name and changes nothing.
     #[cfg(feature = "exact")]
     #[test]
-    fn xnurbs_refuses_points() {
+    fn loopfill_refuses_points() {
         let mut a = app();
         saddle(&mut a);
-        typed(&mut a, "Patch\nMethod=XNurbs\n\n");
+        typed(&mut a, "Patch\nMethod=LoopFill\n\n");
         let t = a.hud.cmd.transcript();
         assert!(
             t.iter().any(|l| l.contains("curves and surfaces only")),

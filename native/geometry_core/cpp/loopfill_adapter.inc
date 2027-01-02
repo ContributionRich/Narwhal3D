@@ -1,7 +1,7 @@
-// XNURBS-style Patch (Phase 1 wiring): sample the loop sides (points, and for
+// LoopFill-style Patch (Phase 1 wiring): sample the loop sides (points, and for
 // surface edges the neighbour normal / cross direction / normal curvature,
 // following blender-nurbs `sample_side`) for the Rust solver in
-// native/smart_patch/src/xnurbs.rs, and build the solved net back into ONE
+// native/smart_patch/src/loopfill.rs, and build the solved net back into ONE
 // trimmed B-spline face. Included after patch_adapter.inc, whose input
 // gathering (curve wires + naked surface edges) this mirrors.
 
@@ -24,7 +24,7 @@
 
 namespace {
 
-struct XnurbsInput {
+struct LoopfillInput {
   TopoDS_Edge edge;
   TopoDS_Face support;  // non-null for a naked surface edge
 };
@@ -33,7 +33,7 @@ struct XnurbsInput {
 // `pop`): input-curve edges first, then each surface's naked edges, then
 // the picked edges of the top `edge_count` stack shapes (indices into the
 // shape's TopExp::MapShapes edge order, the host's exact edge ids).
-std::vector<XnurbsInput> xnurbs_inputs(RecipeReplay& replay, const std::size_t curve_count,
+std::vector<LoopfillInput> loopfill_inputs(RecipeReplay& replay, const std::size_t curve_count,
                                        const std::size_t surface_count,
                                        const std::size_t edge_count,
                                        const std::int32_t* const edge_indices, const bool pop) {
@@ -41,7 +41,7 @@ std::vector<XnurbsInput> xnurbs_inputs(RecipeReplay& replay, const std::size_t c
       replay.stack.size() < surface_count + edge_count) {
     throw SurfaceRefusal{};
   }
-  std::vector<XnurbsInput> inputs;
+  std::vector<LoopfillInput> inputs;
   const std::size_t wire0 = replay.wires.size() - curve_count;
   for (std::size_t i = wire0; i < replay.wires.size(); ++i) {
     for (TopExp_Explorer e(replay.wires[i], TopAbs_EDGE); e.More(); e.Next()) {
@@ -87,8 +87,8 @@ std::vector<XnurbsInput> xnurbs_inputs(RecipeReplay& replay, const std::size_t c
   return inputs;
 }
 
-struct XnurbsDense {
-  XnurbsInput in;
+struct LoopfillDense {
+  LoopfillInput in;
   std::vector<double> ts;       // dense parameter samples
   std::vector<gp_Pnt> points;   // curve points at ts
   std::vector<gp_Pnt2d> uvs;    // support-face parameters at ts (surface edges)
@@ -98,8 +98,8 @@ struct XnurbsDense {
   double t_last = 1.0;
 };
 
-XnurbsDense xnurbs_prepare(const XnurbsInput& in) {
-  XnurbsDense d;
+LoopfillDense loopfill_prepare(const LoopfillInput& in) {
+  LoopfillDense d;
   d.in = in;
   const BRepAdaptor_Curve curve(in.edge);
   d.t_first = curve.FirstParameter();
@@ -127,7 +127,7 @@ XnurbsDense xnurbs_prepare(const XnurbsInput& in) {
 }
 
 // Even-by-arc-length target samples of a prepared side: (t, point, uv) lists.
-void xnurbs_resample(const XnurbsDense& d, const int count, std::vector<double>& ts,
+void loopfill_resample(const LoopfillDense& d, const int count, std::vector<double>& ts,
                      std::vector<gp_Pnt>& points, std::vector<gp_Pnt2d>& uvs) {
   ts.clear();
   points.clear();
@@ -164,33 +164,33 @@ void xnurbs_resample(const XnurbsDense& d, const int count, std::vector<double>&
 // normal, cross direction B, normal curvature in B, source parameter
 // fraction. Returns 1 (writing nothing) when `capacity` doubles are too few
 // (`*required` then holds the needed count), kOk when written.
-extern "C" std::int32_t narwhal_occt_adapter_replay_xnurbs_sample(
+extern "C" std::int32_t narwhal_occt_adapter_replay_loopfill_sample(
     void* const context, const std::size_t curve_count, const std::size_t surface_count,
     double* const out, const std::size_t capacity, std::size_t* const required,
     const std::size_t edge_count, const std::int32_t* const edge_indices) noexcept {
   if (out == nullptr || required == nullptr) return kInvalidArgument;
   return surface_guard(context, [&](RecipeReplay& replay) {
-    const std::vector<XnurbsInput> inputs = xnurbs_inputs(replay, curve_count, surface_count, edge_count, edge_indices, false);
+    const std::vector<LoopfillInput> inputs = loopfill_inputs(replay, curve_count, surface_count, edge_count, edge_indices, false);
     if (inputs.empty()) throw SurfaceRefusal{};
-    std::vector<XnurbsDense> prepared;
+    std::vector<LoopfillDense> prepared;
     prepared.reserve(inputs.size());
     double total = 0.0;
-    for (const XnurbsInput& in : inputs) {
-      prepared.push_back(xnurbs_prepare(in));
+    for (const LoopfillInput& in : inputs) {
+      prepared.push_back(loopfill_prepare(in));
       total += prepared.back().length;
     }
     if (!(total > 0.0)) throw SurfaceRefusal{};
     std::vector<double> all;
     all.push_back(static_cast<double>(inputs.size()));
     std::size_t total_samples = 0;
-    for (const XnurbsDense& d : prepared) {
+    for (const LoopfillDense& d : prepared) {
       int count = static_cast<int>(std::round(160.0 * d.length / total));
       count = std::clamp(count, 10, 80);
       count |= 1;
       total_samples += static_cast<std::size_t>(count);
     }
     all.push_back(static_cast<double>(total_samples));
-    for (const XnurbsDense& d : prepared) {
+    for (const LoopfillDense& d : prepared) {
       int count = static_cast<int>(std::round(160.0 * d.length / total));
       count = std::clamp(count, 10, 80);
       count |= 1;
@@ -200,7 +200,7 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_xnurbs_sample(
       std::vector<double> ts;
       std::vector<gp_Pnt> points;
       std::vector<gp_Pnt2d> uvs;
-      xnurbs_resample(d, count, ts, points, uvs);
+      loopfill_resample(d, count, ts, points, uvs);
       const Handle(Geom_Surface) surf =
           has_surface ? BRep_Tool::Surface(d.in.support) : Handle(Geom_Surface)();
       const bool reversed = has_surface && d.in.support.Orientation() == TopAbs_REVERSED;
@@ -279,7 +279,7 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_xnurbs_sample(
 // row-major i (u) by j (v); `side_uv` holds the loop-ordered (u, v) samples
 // with `side_counts` per side; the knot vectors are the full clamped vectors
 // (length nu+degree+1 / nv+degree+1).
-extern "C" std::int32_t narwhal_occt_adapter_replay_xnurbs_build(
+extern "C" std::int32_t narwhal_occt_adapter_replay_loopfill_build(
     void* const context, const std::size_t curve_count, const std::size_t surface_count,
     const std::int32_t degree, const std::int32_t nu, const std::int32_t nv,
     const double* const poles, const double* const knots_u, const std::size_t knots_u_len,
@@ -295,8 +295,8 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_xnurbs_build(
     return kInvalidArgument;
   }
   return surface_guard(context, [&](RecipeReplay& replay) {
-    const std::vector<XnurbsInput> inputs =
-        xnurbs_inputs(replay, curve_count, surface_count, edge_count, edge_indices, true);
+    const std::vector<LoopfillInput> inputs =
+        loopfill_inputs(replay, curve_count, surface_count, edge_count, edge_indices, true);
     const auto distinct = [](const double* full, const std::size_t len,
                              NCollection_Array1<double>& k, NCollection_Array1<int>& m) {
       std::vector<double> vals;
@@ -339,7 +339,7 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_xnurbs_build(
     (void)side_counts;
     (void)side_count;
     Handle(NCollection_HSequence<TopoDS_Shape>) edges = new NCollection_HSequence<TopoDS_Shape>();
-    for (const XnurbsInput& in : inputs) edges->Append(in.edge);
+    for (const LoopfillInput& in : inputs) edges->Append(in.edge);
     Handle(NCollection_HSequence<TopoDS_Shape>) loops;
     ShapeAnalysis_FreeBounds::ConnectEdgesToWires(edges, tolerance, false, loops);
     TopoDS_Wire outer;
@@ -374,7 +374,7 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_xnurbs_build(
 // (popping the sampled inputs): BSpline surface from the poles/knots, faced
 // whole (the patch_adapter untrimmed path). Degrees may differ per
 // direction; knot vectors are the full clamped vectors.
-extern "C" std::int32_t narwhal_occt_adapter_replay_xnurbs_build_untrimmed(
+extern "C" std::int32_t narwhal_occt_adapter_replay_loopfill_build_untrimmed(
     void* const context, const std::size_t curve_count, const std::size_t surface_count,
     const std::int32_t degree_u, const std::int32_t degree_v, const std::int32_t nu,
     const std::int32_t nv, const double* const poles, const double* const knots_u,
@@ -388,7 +388,7 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_xnurbs_build_untrimmed(
     return kInvalidArgument;
   }
   return surface_guard(context, [&](RecipeReplay& replay) {
-    (void)xnurbs_inputs(replay, curve_count, surface_count, edge_count, edge_indices, true);
+    (void)loopfill_inputs(replay, curve_count, surface_count, edge_count, edge_indices, true);
     const auto distinct = [](const double* full, const std::size_t len,
                              NCollection_Array1<double>& k, NCollection_Array1<int>& m) {
       std::vector<double> vals;

@@ -24,7 +24,7 @@
 
 use crate::math::Vec3;
 use crate::nurbs::{basis_derivs, find_span, greville_params, uniform_clamped_knots};
-use crate::xnurbs::Side;
+use crate::loopfill::Side;
 
 pub type SquareResult<T> = Result<T, String>;
 
@@ -554,7 +554,7 @@ fn corner_fades(sides: &[Side], ks: &[usize], free: &[bool]) -> (Vec<Vec<f64>>, 
 /// bottom/top along +u and left/right along +v, plus the index map into
 /// `raw` and whether each positioned side was reversed from its input.
 fn order_sides(raw: &[Side]) -> (Vec<Side>, Vec<usize>, Vec<bool>) {
-    let (order, _) = crate::xnurbs::chain(raw);
+    let (order, _) = crate::loopfill::chain(raw);
     let oriented: Vec<Side> = order
         .iter()
         .map(|&(i, rev)| {
@@ -889,7 +889,7 @@ fn ls_solve(
                 for d in 0..3 {
                     let row3: Vec<(usize, f64)> =
                         row.iter().map(|&(c, v)| (c * 3 + d, w * v)).collect();
-                    crate::xnurbs::ata_add(qm, dim, std::slice::from_ref(&row3));
+                    crate::loopfill::ata_add(qm, dim, std::slice::from_ref(&row3));
                     let rhs = w * targets[s].component(d);
                     for &(c, v) in &row3 {
                         b[c] += v * rhs;
@@ -915,7 +915,7 @@ fn ls_solve(
                         row3.push((c * 3 + d, w * v * nn.component(d)));
                     }
                 }
-                crate::xnurbs::ata_add(qm, dim, std::slice::from_ref(&row3));
+                crate::loopfill::ata_add(qm, dim, std::slice::from_ref(&row3));
                 let rhs = w * targets[s];
                 for &(c, v) in &row3 {
                     b[c] += v * rhs;
@@ -1006,7 +1006,7 @@ fn ls_solve(
                 }
             }
         }
-        let sol = crate::xnurbs::solve_net(&qm, &b, ncv, nu, p.max(q))?;
+        let sol = crate::loopfill::solve_net(&qm, &b, ncv, nu, p.max(q))?;
         Ok((0..nu)
             .map(|i| (0..nv).map(|j| sol[i * nv + j]).collect())
             .collect())
@@ -1236,7 +1236,7 @@ pub fn square_surface(
         Vec<f64>,
         Vec<usize>,
     ) = if sides_in.len() == 3 {
-        let (order3, _) = crate::xnurbs::chain(sides_in);
+        let (order3, _) = crate::loopfill::chain(sides_in);
         let mut raw: Vec<Side> = order3
             .iter()
             .map(|&(i, rev)| {
@@ -1757,7 +1757,7 @@ pub fn blend_loft(
 /// is exactly 0.2500x the neighbour's, at both ends, both geometries. This
 /// is Rhino's algorithm constant, not true Hermite G2 (Protonurbs/STEP uses
 /// factor 1.0 and reproduces true curvature continuity). Narwhal's two-edge
-/// blend follows Rhino (its main reference); the four-edge Square/XNurbs
+/// blend follows Rhino (its main reference); the four-edge Square/loop-fill
 /// solvers keep the true factor.
 const RHINO_G2_CURVATURE_FACTOR: f64 = 0.25;
 
@@ -2087,7 +2087,7 @@ mod tests {
         }
     }
 
-    /// Paraboloid neighbours (see xnurbs tests): a degree-2 polynomial the
+    /// Paraboloid neighbours (see loopfill tests): a degree-2 polynomial the
     /// net can follow to G2.
     fn paraboloid_sides() -> Vec<Side> {
         let surf = |x: f64, y: f64| Vec3::new(x, y, (x * x + y * y) / 20.0);

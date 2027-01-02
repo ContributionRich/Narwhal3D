@@ -135,8 +135,8 @@ SOFTWARE.
 
 blender-nurbs Patch solver (Rust port in smart_patch)
 ------------------------------------------------------
-Use: `native/smart_patch/src/xnurbs.rs` and `native/smart_patch/src/square.rs`
-are Rust ports of the Patch (XNURBS-style N-sided fill) and Square
+Use: `native/smart_patch/src/loopfill.rs` and `native/smart_patch/src/square.rs`
+are Rust ports of the Patch (trimmed N-sided fill) and Square
 (four-sided) solvers from `blender_nurbs/patch.py` and
 `blender_nurbs/square.py` in blender-nurbs v0.21.1 (commit 509bf41), by
 cekuhnen. The Patch port covers the four-corner split, geodesic (u, v)

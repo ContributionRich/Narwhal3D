@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! XNURBS-style N-sided patch fill: one trimmed surface filling a closed loop
+//! Trimmed N-sided patch fill: one trimmed surface filling a closed loop
 //! of any number of curves / surface edges, G0, G1 or G2 to each neighbouring
 //! surface.
 //!
@@ -25,7 +25,7 @@ use crate::math::{gauss_legendre, Vec3};
 use crate::nurbs::{basis_derivs, find_span, uniform_clamped_knots};
 use crate::spec::Continuity;
 
-pub type XnurbsResult<T> = Result<T, String>;
+pub type LoopfillResult<T> = Result<T, String>;
 
 /// One side of the loop: boundary samples by arc length, and for a surface
 /// edge the neighbour's unit normal `N`, the unit cross direction `B`
@@ -45,7 +45,7 @@ pub struct Side {
 }
 
 impl Side {
-    pub fn curve(points: Vec<Vec3>) -> XnurbsResult<Self> {
+    pub fn curve(points: Vec<Vec3>) -> LoopfillResult<Self> {
         Self::build(points, None, None, None, None)
     }
 
@@ -54,7 +54,7 @@ impl Side {
         normals: Vec<Vec3>,
         cross: Vec<Vec3>,
         curvature: Vec<f64>,
-    ) -> XnurbsResult<Self> {
+    ) -> LoopfillResult<Self> {
         Self::build(points, Some(normals), Some(cross), Some(curvature), None)
     }
 
@@ -64,7 +64,7 @@ impl Side {
         cross: Option<Vec<Vec3>>,
         curvature: Option<Vec<f64>>,
         outward: Option<Vec<Vec3>>,
-    ) -> XnurbsResult<Self> {
+    ) -> LoopfillResult<Self> {
         let n = points.len();
         if n < 2 {
             return Err("a patch side needs at least 2 samples".into());
@@ -544,7 +544,7 @@ fn combinations4(cand: &[usize]) -> Vec<[usize; 4]> {
 /// bends least; a loop with fewer corners gets the rest where they split
 /// the longest stretches between them evenly. `fixed` loop indices must be
 /// among them. `sides` must be in loop order.
-pub fn corners(sides: &[Side], fixed: &[usize]) -> XnurbsResult<[usize; 4]> {
+pub fn corners(sides: &[Side], fixed: &[usize]) -> LoopfillResult<[usize; 4]> {
     let (p, cum) = flat_loop(sides);
     let m = p.len();
     if m < 4 {
@@ -693,7 +693,7 @@ fn corner_kappa(t: f64) -> f64 {
 /// turns, an arch around a tube does not), scaled onto its chord. A chain
 /// with a corner inside thus bulges past the square instead of being forced
 /// straight. `sides` must be in loop order.
-pub fn layout_quad(sides: &[Side], idx: &[usize; 4]) -> XnurbsResult<Vec<Vec<[f64; 2]>>> {
+pub fn layout_quad(sides: &[Side], idx: &[usize; 4]) -> LoopfillResult<Vec<Vec<[f64; 2]>>> {
     let (p, cum) = flat_loop(sides);
     let m = p.len();
     let nrm = loop_normals(&p, &cum, idx, 48);
@@ -1924,9 +1924,9 @@ fn gauss_newton<F>(
     iters: usize,
     nn: usize,
     solve_q: &F,
-) -> XnurbsResult<Vec<Vec3>>
+) -> LoopfillResult<Vec<Vec3>>
 where
-    F: Fn(&[f64], &[f64]) -> XnurbsResult<Vec<Vec3>>,
+    F: Fn(&[f64], &[f64]) -> LoopfillResult<Vec<Vec3>>,
 {
     if rows.is_empty() {
         return Ok(x_in.to_vec());
@@ -2101,7 +2101,7 @@ fn assemble(
 }
 
 /// Solve a Patch system Q x = b (banded, dense fallback) into CVs.
-pub(crate) fn solve_net(q: &[f64], b: &[f64], nn: usize, nu: usize, p: usize) -> XnurbsResult<Vec<Vec3>> {
+pub(crate) fn solve_net(q: &[f64], b: &[f64], nn: usize, nu: usize, p: usize) -> LoopfillResult<Vec<Vec3>> {
     let sol = band_solve(q, 3 * nn, b, nu, p.max(2)).or_else(|| {
         let rhs: Vec<Vec<f64>> = b.iter().map(|&v| vec![v]).collect();
         solve_multi(q, 3 * nn, &rhs).map(|x| x.iter().map(|r| r[0]).collect())
@@ -2122,7 +2122,7 @@ pub fn solve_quad(
     sides_in: &[Side],
     conts_in: &[Continuity],
     opts: &SolveQuadOptions,
-) -> XnurbsResult<QuadSolution> {
+) -> LoopfillResult<QuadSolution> {
     if sides_in.len() < 2 {
         return Err("Patch needs at least 2 edges or curves".into());
     }
@@ -2378,7 +2378,7 @@ pub fn solve_quad(
         }
         uv_all = uv0.clone();
         guide_place = Vec::new();
-        let solve_system = |ata: &[f64], b: &[f64]| -> XnurbsResult<Vec<Vec3>> {
+        let solve_system = |ata: &[f64], b: &[f64]| -> LoopfillResult<Vec<Vec3>> {
             let mut q = ata.to_vec();
             mat_add_scaled(&mut q, &q_fair, 1.0);
             solve_net(&q, b, nn, nu, p)

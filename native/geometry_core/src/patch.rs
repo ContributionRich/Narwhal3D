@@ -139,7 +139,7 @@ pub fn patch(json: &[u8]) -> Result<(Vec<u8>, [f64; REPORT_LEN]), Refusal> {
 }
 
 extern "C" {
-    fn narwhal_occt_adapter_replay_xnurbs_sample(
+    fn narwhal_occt_adapter_replay_loopfill_sample(
         context: *mut std::ffi::c_void,
         curve_count: usize,
         surface_count: usize,
@@ -149,7 +149,7 @@ extern "C" {
         edge_count: usize,
         edge_indices: *const i32,
     ) -> i32;
-    fn narwhal_occt_adapter_replay_xnurbs_build_untrimmed(
+    fn narwhal_occt_adapter_replay_loopfill_build_untrimmed(
         context: *mut std::ffi::c_void,
         curve_count: usize,
         surface_count: usize,
@@ -165,7 +165,7 @@ extern "C" {
         edge_count: usize,
         edge_indices: *const i32,
     ) -> i32;
-    fn narwhal_occt_adapter_replay_xnurbs_build(
+    fn narwhal_occt_adapter_replay_loopfill_build(
         context: *mut std::ffi::c_void,
         curve_count: usize,
         surface_count: usize,
@@ -244,10 +244,10 @@ fn push_line_curve(
 /// Chaining order of the sides, the internal gaps between consecutive
 /// oriented sides, and the closing gap (last end back to the first start).
 fn chain_gaps(
-    sides: &[patch_core::xnurbs::Side],
+    sides: &[patch_core::loopfill::Side],
 ) -> (Vec<(usize, bool)>, Vec<f64>, f64) {
-    let (order, closing) = patch_core::xnurbs::chain(sides);
-    let oriented: Vec<patch_core::xnurbs::Side> = order
+    let (order, closing) = patch_core::loopfill::chain(sides);
+    let oriented: Vec<patch_core::loopfill::Side> = order
         .iter()
         .map(|&(i, rev)| if rev { sides[i].reversed() } else { sides[i].clone() })
         .collect();
@@ -262,7 +262,7 @@ fn chain_gaps(
 
 /// Should side `b` be flipped to match side `a`'s direction (the connectors
 /// between matching ends shorter than the crossed ones)?
-fn connector_reversed(a: &patch_core::xnurbs::Side, b: &patch_core::xnurbs::Side) -> bool {
+fn connector_reversed(a: &patch_core::loopfill::Side, b: &patch_core::loopfill::Side) -> bool {
     let (a0, a1) = (a.points[0], *a.points.last().unwrap());
     let (b0, b1) = (b.points[0], *b.points.last().unwrap());
     let direct = a0.distance(b0) + a1.distance(b1);
@@ -270,7 +270,7 @@ fn connector_reversed(a: &patch_core::xnurbs::Side, b: &patch_core::xnurbs::Side
     crossed < direct
 }
 
-fn loop_size(sides: &[patch_core::xnurbs::Side]) -> f64 {
+fn loop_size(sides: &[patch_core::loopfill::Side]) -> f64 {
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
     for sd in sides {
@@ -304,7 +304,7 @@ fn finish_untrimmed(
 ) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
     let poles: Vec<f64> = cvs.iter().flatten().flat_map(|p| [p.x, p.y, p.z]).collect();
     let status = unsafe {
-        narwhal_occt_adapter_replay_xnurbs_build_untrimmed(
+        narwhal_occt_adapter_replay_loopfill_build_untrimmed(
             replay.context(),
             curve_count,
             surface_count,
@@ -337,7 +337,7 @@ fn finish_untrimmed(
 }
 
 
-fn sides_only_point(sd: &patch_core::xnurbs::Side, at_end: bool) -> patch_core::math::Vec3 {
+fn sides_only_point(sd: &patch_core::loopfill::Side, at_end: bool) -> patch_core::math::Vec3 {
     if at_end {
         sd.points[0]
     } else {
@@ -354,14 +354,14 @@ fn sample_loop_sides(
     curve_count: usize,
     surface_count: usize,
     edge_indices: &[i32],
-) -> Result<Vec<(patch_core::xnurbs::Side, bool)>, Refusal> {
+) -> Result<Vec<(patch_core::loopfill::Side, bool)>, Refusal> {
     use patch_core::math::Vec3 as Xyz;
     let mut capacity = 1usize << 15;
     let sampled: Vec<f64> = loop {
         let mut out = vec![0.0f64; capacity];
         let mut required = 0usize;
         let status = unsafe {
-            narwhal_occt_adapter_replay_xnurbs_sample(
+            narwhal_occt_adapter_replay_loopfill_sample(
                 replay.context(),
                 curve_count,
                 surface_count,
@@ -374,12 +374,12 @@ fn sample_loop_sides(
         };
         if status == 1 {
             if required <= capacity {
-                return Err(refuse("the XNURBS patch sampling failed"));
+                return Err(refuse("the loop-fill patch sampling failed"));
             }
             capacity = required;
             continue;
         }
-        replay.check(status, "xnurbs patch sampling")?;
+        replay.check(status, "loopfill patch sampling")?;
         out.truncate(required);
         break out;
     };
@@ -388,13 +388,13 @@ fn sample_loop_sides(
         let v = sampled
             .get(*pos)
             .copied()
-            .ok_or_else(|| refuse("the XNURBS patch sampling is truncated"))?;
+            .ok_or_else(|| refuse("the loop-fill patch sampling is truncated"))?;
         *pos += 1;
         Ok(v)
     };
     let input_count = take(&sampled, &mut pos)? as usize;
     let _total_samples = take(&sampled, &mut pos)? as usize;
-    let mut sides: Vec<(patch_core::xnurbs::Side, bool)> = Vec::with_capacity(input_count);
+    let mut sides: Vec<(patch_core::loopfill::Side, bool)> = Vec::with_capacity(input_count);
     for _ in 0..input_count {
         let count = take(&sampled, &mut pos)? as usize;
         let has_surface = take(&sampled, &mut pos)? != 0.0;
@@ -413,46 +413,46 @@ fn sample_loop_sides(
             param.push(rec[10]);
         }
         let mut side = if has_surface {
-            patch_core::xnurbs::Side::surface(points, normals, cross, curv)
+            patch_core::loopfill::Side::surface(points, normals, cross, curv)
         } else {
-            patch_core::xnurbs::Side::curve(points)
+            patch_core::loopfill::Side::curve(points)
         }
-        .map_err(|e| refuse(format!("the XNURBS patch failed: {e}")))?;
+        .map_err(|e| refuse(format!("the loop-fill patch failed: {e}")))?;
         side.param = param;
         sides.push((side, has_surface));
     }
     Ok(sides)
 }
 
-/// XNURBS-style Patch: one trimmed B-spline face filling the closed
+/// Trimmed loop-fill Patch: one trimmed B-spline face filling the closed
 /// loop the input curves / naked surface edges form, solved by
-/// `patch_core::xnurbs` (Rust port of blender-nurbs' Patch solver) from
-/// OCCT-sampled sides and built back by `xnurbs_adapter.inc`. Unlike the
+/// `patch_core::loopfill` (Rust port of blender-nurbs' Patch solver) from
+/// OCCT-sampled sides and built back by `loopfill_adapter.inc`. Unlike the
 /// plate [`patch`], the loop itself is the trim boundary; `continuity`
 /// ("G0"/"G1"/"G2", default G1) applies to surface sides. `guides` are interior curves the
 /// surface passes through. Report: loop deviation (world), guide deviation,
 /// max tangency angle (deg), spans u, spans v, trimmed (1), degree, side
 /// count, total loop samples.
-pub fn patch_xnurbs(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
+pub fn patch_loopfill(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
     use patch_core::math::Vec3 as Xyz;
     use patch_core::spec::Continuity;
     let value: Value = serde_json::from_slice(json)
-        .map_err(|e| refuse(format!("the XNURBS patch input is not JSON: {e}")))?;
+        .map_err(|e| refuse(format!("the loop-fill patch input is not JSON: {e}")))?;
     let input = value
         .as_object()
-        .ok_or_else(|| refuse("the XNURBS patch input must be a dict"))?;
+        .ok_or_else(|| refuse("the loop-fill patch input must be a dict"))?;
     let list = |k: &str| -> Result<Vec<Value>, Refusal> {
         match input.get(k) {
             None | Some(Value::Null) => Ok(Vec::new()),
             Some(Value::Array(a)) => Ok(a.clone()),
-            Some(_) => Err(refuse(format!("patch_xnurbs '{k}' must be a list"))),
+            Some(_) => Err(refuse(format!("patch_loopfill '{k}' must be a list"))),
         }
     };
     let (curves, surfaces) = (list("curves")?, list("surfaces")?);
     let edge_specs = parse_edge_specs(input)?;
     if curves.is_empty() && surfaces.is_empty() && edge_specs.is_empty() {
         return Err(refuse(
-            "an XNURBS patch needs the loop's curves or surfaces",
+            "a loop-fill patch needs the loop's curves or surfaces",
         ));
     }
     let int_opt = |k: &str, default: i64, lo: i64, hi: i64| -> Result<i64, Refusal> {
@@ -554,7 +554,7 @@ pub fn patch_xnurbs(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
     // closing gap open gets one straight connector and fills; 3+ disjoint
     // sections loft through the sections.
     if sampled_sides.len() >= 2 {
-        let only: Vec<patch_core::xnurbs::Side> =
+        let only: Vec<patch_core::loopfill::Side> =
             sampled_sides.iter().map(|(side, _)| side.clone()).collect();
         let tol_loop = 1e-3 * loop_size(&only);
         let (order, internal, closing) = chain_gaps(&only);
@@ -581,7 +581,7 @@ pub fn patch_xnurbs(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
                 bulge_a,
                 bulge_b,
             )
-            .map_err(|e| refuse(format!("the XNURBS patch failed: {e}")))?;
+            .map_err(|e| refuse(format!("the loop-fill patch failed: {e}")))?;
             return finish_untrimmed(
                 &replay,
                 curves.len(),
@@ -624,7 +624,7 @@ pub fn patch_xnurbs(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
             )?;
         } else if closing > tol_loop {
             let sol3 = patch_core::square::loft_sections(&only)
-                .map_err(|e| refuse(format!("the XNURBS patch failed: {e}")))?;
+                .map_err(|e| refuse(format!("the loop-fill patch failed: {e}")))?;
             return finish_untrimmed(
                 &replay,
                 curves.len(),
@@ -644,10 +644,10 @@ pub fn patch_xnurbs(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
         .iter()
         .map(|(_, has)| if *has { continuity } else { Continuity::G0 })
         .collect();
-    let sides_in: Vec<patch_core::xnurbs::Side> =
+    let sides_in: Vec<patch_core::loopfill::Side> =
         sampled_sides.into_iter().map(|(side, _)| side).collect();
 
-    let opts = patch_core::xnurbs::SolveQuadOptions {
+    let opts = patch_core::loopfill::SolveQuadOptions {
         nu,
         nv,
         degree,
@@ -655,8 +655,8 @@ pub fn patch_xnurbs(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
         guides,
         ..Default::default()
     };
-    let sol = patch_core::xnurbs::solve_quad(&sides_in, &conts, &opts)
-        .map_err(|e| refuse(format!("the XNURBS patch failed: {e}")))?;
+    let sol = patch_core::loopfill::solve_quad(&sides_in, &conts, &opts)
+        .map_err(|e| refuse(format!("the loop-fill patch failed: {e}")))?;
 
     // Loop-ordered (u, v) samples for the trim edges.
     let mut uv_flat: Vec<f64> = Vec::new();
@@ -680,7 +680,7 @@ pub fn patch_xnurbs(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
         .collect();
     let max_gap = sol.side_fits.iter().map(|f| f.gap).fold(0.0f64, f64::max);
     let status = unsafe {
-        narwhal_occt_adapter_replay_xnurbs_build(
+        narwhal_occt_adapter_replay_loopfill_build(
             replay.context(),
             curve_count_eff,
             surfaces.len(),
@@ -700,7 +700,7 @@ pub fn patch_xnurbs(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
             edge_indices.as_ptr(),
         )
     };
-    replay.check(status, "xnurbs patch")?;
+    replay.check(status, "loopfill patch")?;
     let max_ang = sol
         .side_fits
         .iter()
@@ -720,13 +720,13 @@ pub fn patch_xnurbs(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
     Ok((crate::recipe::serialize_top(&replay)?, report))
 }
 
-/// FFI of [`patch_xnurbs`]: same contract as [`narwhal_geometry_core_patch_v1`].
+/// FFI of [`patch_loopfill`]: same contract as [`narwhal_geometry_core_patch_v1`].
 ///
 /// # Safety
 ///
 /// Same requirements as [`narwhal_geometry_core_patch_v1`].
 #[no_mangle]
-pub unsafe extern "C" fn narwhal_geometry_core_patch_xnurbs_v1(
+pub unsafe extern "C" fn narwhal_geometry_core_patch_loopfill_v1(
     input: *const u8,
     input_length: usize,
     output: *mut u8,
@@ -748,7 +748,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_patch_xnurbs_v1(
     }
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let json = unsafe { std::slice::from_raw_parts(input, input_length) };
-        match patch_xnurbs(json) {
+        match patch_loopfill(json) {
             Ok((bytes, r)) => {
                 unsafe { std::ptr::copy_nonoverlapping(r.as_ptr(), report, REPORT_LEN) };
                 if bytes.len() <= capacity && !bytes.is_empty() {
@@ -856,7 +856,7 @@ pub fn patch_square(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
     let mut sampled_sides = sampled_sides;
     // Two disjoint edges: loft between them (blend_loft, as in Patch).
     if sampled_sides.len() == 2 {
-        let only: Vec<patch_core::xnurbs::Side> =
+        let only: Vec<patch_core::loopfill::Side> =
             sampled_sides.iter().map(|(side, _)| side.clone()).collect();
         let tol_loop = 1e-3 * loop_size(&only);
         let (_, _, closing) = chain_gaps(&only);
@@ -888,7 +888,7 @@ pub fn patch_square(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
                 .flat_map(|pt| [pt.x, pt.y, pt.z])
                 .collect();
             let status = unsafe {
-                narwhal_occt_adapter_replay_xnurbs_build_untrimmed(
+                narwhal_occt_adapter_replay_loopfill_build_untrimmed(
                     replay.context(),
                     curves.len(),
                     surfaces.len(),
@@ -925,7 +925,7 @@ pub fn patch_square(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
         .iter()
         .map(|(_, has)| if *has { continuity } else { SquareCont::G0 })
         .collect();
-    let sides_in: Vec<patch_core::xnurbs::Side> =
+    let sides_in: Vec<patch_core::loopfill::Side> =
         sampled_sides.into_iter().map(|(side, _)| side).collect();
     let opts = patch_core::square::SquareOptions {
         degree_u,
@@ -943,7 +943,7 @@ pub fn patch_square(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
         .flat_map(|p| [p.x, p.y, p.z])
         .collect();
     let status = unsafe {
-        narwhal_occt_adapter_replay_xnurbs_build_untrimmed(
+        narwhal_occt_adapter_replay_loopfill_build_untrimmed(
             replay.context(),
             curves.len(),
             surfaces.len(),
@@ -1147,7 +1147,7 @@ mod tests {
         assert_eq!(r[7], 2.0, "{r:?}");
     }
 
-    fn xnurbs_saddle() -> Value {
+    fn loopfill_saddle() -> Value {
         let z = |x: f64, y: f64| x * y / 10.0;
         let p = |x: f64, y: f64| [x, y, z(x, y)];
         json!({
@@ -1158,8 +1158,8 @@ mod tests {
     }
 
     #[test]
-    fn xnurbs_curves_only_makes_one_trimmed_face() {
-        let (bytes, r) = patch_xnurbs(xnurbs_saddle().to_string().as_bytes()).unwrap();
+    fn loopfill_curves_only_makes_one_trimmed_face() {
+        let (bytes, r) = patch_loopfill(loopfill_saddle().to_string().as_bytes()).unwrap();
         assert_eq!(faces(&bytes), 1);
         assert_eq!(r[5], 1.0, "trimmed {r:?}");
         assert_eq!((r[3], r[4]), (9.0, 9.0), "spans {r:?}");
@@ -1167,8 +1167,8 @@ mod tests {
     }
 
     #[test]
-    fn xnurbs_guide_curve_is_passed_through() {
-        let mut v = xnurbs_saddle();
+    fn loopfill_guide_curve_is_passed_through() {
+        let mut v = loopfill_saddle();
         let guide: Vec<Value> = (0..=20)
             .map(|i| {
                 let t = i as f64 / 20.0;
@@ -1176,24 +1176,24 @@ mod tests {
             })
             .collect();
         v["guides"] = json!([guide]);
-        let (bytes, r) = patch_xnurbs(v.to_string().as_bytes()).unwrap();
+        let (bytes, r) = patch_loopfill(v.to_string().as_bytes()).unwrap();
         assert_eq!(faces(&bytes), 1);
         assert!(r[1] < 0.35, "guide deviation {}", r[1]);
     }
 
     #[test]
-    fn xnurbs_refuses_bad_continuity_and_empty_input() {
-        let mut v = xnurbs_saddle();
+    fn loopfill_refuses_bad_continuity_and_empty_input() {
+        let mut v = loopfill_saddle();
         v["continuity"] = json!("G9");
-        let e = patch_xnurbs(v.to_string().as_bytes()).unwrap_err();
+        let e = patch_loopfill(v.to_string().as_bytes()).unwrap_err();
         assert!(e.detail.contains("continuity"), "{}", e.detail);
-        let e = patch_xnurbs(b"{}").unwrap_err();
+        let e = patch_loopfill(b"{}").unwrap_err();
         assert!(e.detail.contains("loop"), "{}", e.detail);
     }
 
     #[test]
     fn square_curves_only_makes_one_untrimmed_face() {
-        let mut v = xnurbs_saddle();
+        let mut v = loopfill_saddle();
         v.as_object_mut().unwrap().remove("cvs_u");
         v.as_object_mut().unwrap().remove("cvs_v");
         v.as_object_mut().unwrap().remove("degree");
@@ -1204,7 +1204,7 @@ mod tests {
     }
 
     #[test]
-    fn xnurbs_picked_edges_of_one_face_fill_it() {
+    fn loopfill_picked_edges_of_one_face_fill_it() {
         // All four edges of one planar face, picked by index: the loop fill
         // is the plane itself, trimmed to those edges.
         let surf = quad([[0., 0., 0.], [10., 0., 0.], [10., 10., 0.], [0., 10., 0.]]);
@@ -1212,7 +1212,7 @@ mod tests {
             .map(|i| json!({"surface": surf, "edge": i}))
             .collect();
         let v = json!({"edges": edges, "cvs_u": 12, "cvs_v": 12, "degree": 3, "tol": 1e-3});
-        let (bytes, r) = patch_xnurbs(v.to_string().as_bytes()).unwrap();
+        let (bytes, r) = patch_loopfill(v.to_string().as_bytes()).unwrap();
         assert_eq!(faces(&bytes), 1);
         assert_eq!(r[5], 1.0, "trimmed {r:?}");
         assert!(r[0] < 1e-2, "loop deviation {}", r[0]);
@@ -1226,38 +1226,38 @@ mod tests {
     }
 
     #[test]
-    fn xnurbs_two_disjoint_edges_loft_between_them() {
+    fn loopfill_two_disjoint_edges_loft_between_them() {
         // Two opposite edges of a square opening: a loft between them
         // (Square with straight connectors), untrimmed.
         let v = json!({"curves": [line([0.,0.,0.], [10.,0.,0.]), line([0.,10.,0.], [10.,10.,0.])],
             "continuity": "G1", "tol": 1e-3});
-        let (bytes, r) = patch_xnurbs(v.to_string().as_bytes()).unwrap();
+        let (bytes, r) = patch_loopfill(v.to_string().as_bytes()).unwrap();
         assert_eq!(faces(&bytes), 1);
         assert_eq!(r[5], 0.0, "untrimmed loft {r:?}");
         assert!(r[0] < 1e-2, "boundary gap {}", r[0]);
     }
 
     #[test]
-    fn xnurbs_three_edges_of_a_loop_close_with_one_connector() {
+    fn loopfill_three_edges_of_a_loop_close_with_one_connector() {
         // Three edges of the square opening: the closing connector fills
         // the fourth side; result is the trimmed plane.
         let v = json!({"curves": [line([0.,0.,0.], [10.,0.,0.]), line([10.,0.,0.], [10.,10.,0.]),
             line([10.,10.,0.], [0.,10.,0.])], "tol": 1e-3});
-        let (bytes, r) = patch_xnurbs(v.to_string().as_bytes()).unwrap();
+        let (bytes, r) = patch_loopfill(v.to_string().as_bytes()).unwrap();
         assert_eq!(faces(&bytes), 1);
         assert_eq!(r[5], 1.0, "trimmed {r:?}");
         assert!(r[0] < 1e-2, "loop deviation {}", r[0]);
     }
 
     #[test]
-    fn xnurbs_three_disjoint_sections_loft_through_them() {
+    fn loopfill_three_disjoint_sections_loft_through_them() {
         let arc = |x: f64| {
             json!({"ctype": "arc", "center": [x, 0.0, 0.0], "normal": [1.0, 0.0, 0.0],
                 "xaxis": [0.0, 1.0, 0.0], "radius": 5.0, "start": 0.0,
                 "end": std::f64::consts::PI})
         };
         let v = json!({"curves": [arc(0.0), arc(5.0), arc(10.0)], "tol": 1e-3});
-        let (bytes, r) = patch_xnurbs(v.to_string().as_bytes()).unwrap();
+        let (bytes, r) = patch_loopfill(v.to_string().as_bytes()).unwrap();
         assert_eq!(faces(&bytes), 1);
         assert_eq!(r[5], 0.0, "untrimmed loft {r:?}");
         assert!(r[0] < 0.05, "section deviation {}", r[0]);
