@@ -739,17 +739,6 @@ fn torus_and_tube_bases_refuse_by_name() {
 }
 
 #[test]
-fn what_is_still_missing_says_so() {
-    // Tube WallThickness is built (tests/tube_options.rs).
-    {
-        let option = "FixInnerDimension";
-        let r = run(CommandId::Torus, &[option]);
-        let want = format!("the {option} option is not implemented yet");
-        assert!(r.last.message.contains(&want), "{}", r.last.message);
-    }
-}
-
-#[test]
 fn tube_wall_thickness_follows_the_first_wall_however_it_was_given() {
     let walls = |lines: &[&str]| match run(CommandId::Tube, lines).made().shape {
         Shape::Tube { outer, inner, .. } => (outer, inner),

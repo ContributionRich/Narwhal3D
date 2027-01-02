@@ -17,14 +17,16 @@
 //! Torus and TruncatedCone take two sizes; `Diameter` and the like count from the prompt
 //! they are typed at. `BothSides` (Cylinder, Tube) runs the height both ways.
 //!
-//! Options the reference help lists that are not built natively (`FixInnerDimension`, the construction modes of the other commands) are declared as MODE
-//! options, so the protocol refuses each by name: "<Cmd>: the <Name> option is not
+//! Pyramid and TruncatedPyramid stand on the bases of `pyramid_modes`.
+//!
+//! Options the reference help lists that are not built natively are declared as MODE options, so the protocol refuses each by name: "<Cmd>: the <Name> option is not
 //! implemented yet", nothing built.
 use crate::engine::{CommandId, Error, Input};
 use crate::protocol::{
     strip, Arg, CPlane, Context, Descriptor, OptionHit, OptionKind, OptionSpec, Protocol, Step,
     StepKind, Value,
 };
+use crate::pyramid_modes::{self, Base, Form, Plane};
 use crate::text;
 use narwhal_pure_core::detmath::DetMath;
 use std::f64::consts::PI;
@@ -222,6 +224,8 @@ pub struct PrimState {
     locked_radius: Option<f64>,
     /// The picked pyramid corner (rotates the base polygon).
     corner: Option<[f64; 3]>,
+    /// What a pyramid's base is drawn from (`mode` tells the plane it lies in).
+    form: Form,
     /// Sticky `(radius, height)` supplied by the host (the values last USED), else the
     /// first-use defaults.
     sticky: Option<[f64; 2]>,
@@ -255,6 +259,7 @@ impl Default for PrimState {
             sides: 5,
             locked_radius: None,
             corner: None,
+            form: Form::Centre,
             sticky: None,
             mode: None,
             curve: None,
@@ -384,6 +389,13 @@ fn mode_named(cmd: CommandId, name: &str) -> Option<Mode> {
     }
     let base = has_height(cmd) || cmd == CommandId::Torus;
     let sphere = matches!(cmd, CommandId::Sphere | CommandId::MeshSphere);
+    if is_pyramid(cmd) {
+        return match name {
+            "Vertical" => Some(Mode::Vertical),
+            "AroundCurve" => Some(Mode::AroundCurve),
+            _ => None,
+        };
+    }
     match name {
         "2Point" if base || sphere => Some(Mode::TwoPoint),
         "3Point" if base || sphere => Some(Mode::ThreePoint),
@@ -438,6 +450,9 @@ fn object_names(arg: Option<&Arg>) -> Vec<String> {
         _ => Vec::new(),
     }
 }
+
+/// Pyramid's `Flip` in its descriptor.
+const FLIP: usize = 9;
 
 fn is_pyramid(cmd: CommandId) -> bool {
     matches!(cmd, CommandId::Pyramid | CommandId::TruncatedPyramid)
@@ -582,7 +597,7 @@ fn build_descriptor(cmd: CommandId) -> Descriptor {
                 "Diameter",
             ]);
             o.push(direction());
-            o.extend(modes(&["FixInnerDimension"]));
+            o.push(toggle("FixInnerDimension", false));
             (
                 st(&[
                     ("Center of torus:", p),
@@ -658,28 +673,10 @@ fn build_descriptor(cmd: CommandId) -> Descriptor {
             }];
             o.extend(modes(&["Inscribed", "Circumscribed"]));
             o.push(toggle("Solid", true));
-            o.extend(modes(&[
-                "DirectionConstraint",
-                "Vertical",
-                "AroundCurve",
-                "Star",
-                "Edge",
-            ]));
-            let s = if truncated {
-                st(&[
-                    ("Center of inscribed truncated pyramid:", p),
-                    ("Corner of truncated pyramid:", d),
-                    ("End of truncated pyramid:", d),
-                    ("Radius at top:", d),
-                ])
-            } else {
-                st(&[
-                    ("Center of inscribed pyramid:", p),
-                    ("Corner of pyramid:", d),
-                    ("End of pyramid:", d),
-                ])
-            };
-            (s, o)
+            o.push(direction());
+            o.extend(modes(&["Vertical", "AroundCurve", "Star", "Edge"]));
+            o.push(toggle("Flip", false));
+            (pyramid_modes::steps(Form::Centre, false, truncated).0, o)
         }
     };
     Descriptor {
@@ -823,6 +820,15 @@ pub fn free_direction(protocol: &Protocol) -> bool {
     matches!(protocol.option_value("DirectionConstraint"), Some(Value::Text(v)) if v == "None")
 }
 
+/// Torus's `FixInnerDimension=Yes`, as in `MeshTorus`: the first radius is that of the hole
+/// and the second the outer one.
+fn fixed_hole(protocol: &Protocol) -> bool {
+    matches!(
+        protocol.option_value("FixInnerDimension"),
+        Some(Value::Bool(true))
+    )
+}
+
 /// `f` turned so that its z axis points at the picked end (OURS: the base keeps its centre
 /// and radius). A typed height has no direction, so it stays on the base's own axis.
 fn aimed(
@@ -883,6 +889,57 @@ fn tilted(
         zaxis: z,
         ..f
     }
+}
+
+/// The corners of `base`, `scale` times as large, `w` up its axis.
+fn corners(base: &Base, scale: f64, w: f64) -> Vec<[f64; 3]> {
+    let at = |[u, v]: [f64; 2]| {
+        let p = add_scaled(base.center, base.x, u * scale);
+        add_scaled(add_scaled(p, base.y, v * scale), base.z, w)
+    };
+    base.ring.iter().map(|q| at(*q)).collect()
+}
+
+/// `base` and the height its `end` gives: a typed one as it is, a picked one on the side of
+/// the base that was picked. With `free` the base turns to face a picked end, like a Cone's.
+fn raised(base: Base, end: Option<&Arg>, free: bool) -> Option<(Base, f64)> {
+    let h = match end? {
+        Arg::Number(v) => *v,
+        Arg::Point(p) => {
+            let (d, along) = (
+                text::dist(base.center, *p),
+                dot(sub(*p, base.center), base.z),
+            );
+            if !free && along < -1e-9 * d {
+                -d
+            } else {
+                d
+            }
+        }
+        _ => return None,
+    };
+    let f = narwhal_pure_core::primitive_modes::PrimitiveFrame {
+        center: base.center,
+        radius: base.radius,
+        xaxis: base.x,
+        yaxis: base.y,
+        zaxis: base.z,
+    };
+    let f = aimed(f, end, free);
+    let (x, y, z) = (f.xaxis, f.yaxis, f.zaxis);
+    Some((Base { x, y, z, ..base }, h))
+}
+
+/// The distance of `p` from the axis of `f`.
+fn from_axis(f: &narwhal_pure_core::primitive_modes::PrimitiveFrame, p: [f64; 3]) -> f64 {
+    let v = sub(p, f.center);
+    let h = dot(v, f.zaxis);
+    (dot(v, v) - h * h).max(0.0).sqrt()
+}
+
+/// The ring and tube radii of a torus between an inner and an outer radius.
+fn ring_between(inner: f64, outer: f64) -> (f64, f64) {
+    ((inner + outer) / 2.0, (outer - inner) / 2.0)
 }
 
 /// The distance of `p` from the circle of `f`.
@@ -973,6 +1030,231 @@ impl PrimState {
         }
     }
 
+    /// The step of a pyramid's corner, where a typed number locks the radius.
+    fn corner_step(&self) -> Option<usize> {
+        let center = usize::from(self.mode == Some(Mode::AroundCurve));
+        (self.form != Form::Edge).then_some(center + 1)
+    }
+
+    /// The step of the second radius of a pyramid on a star.
+    fn star_step(&self) -> Option<usize> {
+        self.corner_step()
+            .filter(|_| self.form == Form::Star)
+            .map(|i| i + 1)
+    }
+
+    fn pyramid_height_step(&self) -> usize {
+        pyramid_modes::steps(self.form, self.mode == Some(Mode::AroundCurve), false).1
+    }
+
+    /// `Star`, `Edge`, `Vertical` or `AroundCurve` typed in a pyramid. The first two say what
+    /// the base is drawn from and the others where it lies, so one of each can be chosen.
+    fn pyramid_mode(
+        &mut self,
+        cmd: CommandId,
+        protocol: &mut Protocol,
+        mode: &str,
+        ctx: &Context,
+    ) -> Step {
+        let name = name_of(cmd);
+        if !protocol.args.is_empty() {
+            return Step::stay(Some(format!(
+                "{name}: {mode} is chosen before the first point"
+            )));
+        }
+        let (mut form, mut plane) = (self.form, self.mode);
+        match mode {
+            "Star" => form = Form::Star,
+            "Edge" => form = Form::Edge,
+            _ => plane = mode_named(cmd, mode),
+        }
+        let around = plane == Some(Mode::AroundCurve);
+        if around && form == Form::Edge {
+            return Step::stay(Some(format!(
+                "{name}: AroundCurve places the centre of the base, and Edge has none to place"
+            )));
+        }
+        (self.form, self.mode) = (form, plane);
+        self.locked_radius = None;
+        let truncated = cmd == CommandId::TruncatedPyramid;
+        protocol.set_steps(pyramid_modes::steps(form, around, truncated).0);
+        // MEASURED `_take_objects_selection`: a preselection answers the object step.
+        if mode == "AroundCurve" && !ctx.selection.is_empty() {
+            protocol.advance_arg(Arg::Text(ctx.selection[0].clone()));
+            self.waiting = true;
+        }
+        Step::stay(Some(format!("{name}: {mode} mode")))
+    }
+
+    /// The centre of a pyramid's base and the plane it lies in, once picked.
+    fn pyramid_place(&self, args: &[Arg], cplane: &CPlane) -> Option<([f64; 3], Plane)> {
+        if self.mode == Some(Mode::AroundCurve) {
+            let (p, t) = self.around?;
+            let f =
+                narwhal_pure_core::primitive_modes::solve_around_curve(p, t, 1.0, cplane.z).ok()?;
+            return Some((p, Plane::Around([f.xaxis, f.yaxis, f.zaxis])));
+        }
+        let Some(Arg::Point(c)) = args.first() else {
+            return None;
+        };
+        let upright = self.mode == Some(Mode::Vertical);
+        Some((
+            *c,
+            if upright {
+                Plane::Vertical
+            } else {
+                Plane::Construction
+            },
+        ))
+    }
+
+    /// The frame of a pyramid's base about its centre, and the radius its corner gives.
+    fn pyramid_facing(
+        &self,
+        args: &[Arg],
+        cplane: &CPlane,
+    ) -> Option<([f64; 3], [[f64; 3]; 3], f64)> {
+        let (c, plane) = self.pyramid_place(args, cplane)?;
+        let given = args.get(self.corner_step()?)?;
+        let corner = self.corner.or(match given {
+            Arg::Point(p) => Some(*p),
+            _ => None,
+        });
+        let (frame, reach) = pyramid_modes::facing(plane, c, corner, cplane);
+        Some((
+            c,
+            frame,
+            match given {
+                Arg::Number(v) => *v,
+                _ => reach,
+            },
+        ))
+    }
+
+    /// The radius of a pyramid's corner, or why there is none.
+    fn corner_radius(&self, args: &[Arg], cplane: &CPlane) -> Option<Result<f64, String>> {
+        let r = self.pyramid_facing(args, cplane)?.2;
+        Some(if pos(r) {
+            Ok(r)
+        } else {
+            Err("the corner lies on the axis of the base".into())
+        })
+    }
+
+    /// A pyramid's base, or `None` while its picks are not complete.
+    fn pyramid_base(&self, protocol: &Protocol, cplane: &CPlane) -> Option<Result<Base, String>> {
+        self.base_of(
+            &protocol.args,
+            matches!(protocol.option_value("Flip"), Some(Value::Bool(true))),
+            cplane,
+        )
+    }
+
+    fn base_of(&self, args: &[Arg], flip: bool, cplane: &CPlane) -> Option<Result<Base, String>> {
+        let n = self.sides;
+        if n < 3 {
+            return Some(Err("needs at least 3 sides".into()));
+        }
+        if self.form == Form::Edge {
+            let (start, plane) = self.pyramid_place(args, cplane)?;
+            let Some(Arg::Point(end)) = args.get(1) else {
+                return None;
+            };
+            let made = pyramid_modes::from_edge(plane, n, [start, *end], flip, cplane);
+            return Some(made.map_err(str::to_owned));
+        }
+        let (center, [x, y, z], radius) = self.pyramid_facing(args, cplane)?;
+        // The plain flow reports a missing radius with the height, as it always did.
+        let plain = self.mode.is_none() && self.form == Form::Centre;
+        if let Some(Err(e)) = self.corner_radius(args, cplane).filter(|_| !plain) {
+            return Some(Err(e));
+        }
+        let ring = match self.star_step() {
+            Some(i) => {
+                let inner = match args.get(i)? {
+                    Arg::Number(v) => *v,
+                    Arg::Point(p) => text::dist(center, *p),
+                    _ => return None,
+                };
+                if !(pos(inner) && inner.is_finite()) {
+                    return Some(Err("the second star radius must be positive".into()));
+                }
+                pyramid_modes::star(n, radius, inner)
+            }
+            None => pyramid_modes::regular(n, radius, self.inscribed),
+        };
+        Some(Ok(Base {
+            center,
+            x,
+            y,
+            z,
+            radius,
+            ring,
+        }))
+    }
+
+    /// The line a pyramid's picked end rides: the axis of its base.
+    pub(crate) fn pyramid_axis(
+        &self,
+        protocol: &Protocol,
+        cplane: &CPlane,
+    ) -> Option<([f64; 3], [f64; 3])> {
+        if protocol.args.len() != self.pyramid_height_step() || free_direction(protocol) {
+            return None;
+        }
+        let b = self.pyramid_base(protocol, cplane)?.ok()?;
+        Some((b.center, b.z))
+    }
+
+    /// A pyramid's wireframe, drawn from the values its build would use with a click at
+    /// `cursor`.
+    fn pyramid_preview(
+        &self,
+        cmd: CommandId,
+        protocol: &Protocol,
+        cursor: [f64; 3],
+        cplane: &CPlane,
+    ) -> Option<Vec<Vec<[f64; 3]>>> {
+        let (mut args, here) = (protocol.args.clone(), protocol.args.len());
+        let hi = self.pyramid_height_step();
+        let mut state = self.clone();
+        if Some(here) == self.corner_step() && self.locked_radius.is_some() {
+            state.corner = Some(cursor);
+            args.push(Arg::Number(self.locked_radius.unwrap_or_default()));
+        } else {
+            args.push(Arg::Point(cursor));
+        }
+        // At a star's corner the second radius is not known yet: the automatic one.
+        if Some(here) == self.corner_step() && self.form == Form::Star {
+            let outer = state.corner_radius(&args, cplane)?.ok()?;
+            let inner = pyramid_modes::automatic_inner(self.sides, outer).unwrap_or(outer / 2.0);
+            args.push(Arg::Number(inner));
+        }
+        let flip = matches!(protocol.option_value("Flip"), Some(Value::Bool(true)));
+        let base = state.base_of(&args, flip, cplane)?.ok()?;
+        let closed = |mut v: Vec<[f64; 3]>| {
+            v.extend(v.first().copied());
+            v
+        };
+        if here < hi {
+            return pos(base.radius).then(|| vec![closed(corners(&base, 1.0, 0.0))]);
+        }
+        let (base, h) = raised(base, args.get(hi), free_direction(protocol))?;
+        let top = add_scaled(base.center, base.z, h);
+        let bottom = corners(&base, 1.0, 0.0);
+        let mut rows = vec![closed(bottom.clone())];
+        if cmd == CommandId::TruncatedPyramid && here == hi {
+            rows.push(vec![base.center, top]);
+        } else if cmd == CommandId::TruncatedPyramid {
+            let upper = corners(&base, text::dist(top, cursor) / base.radius, h);
+            rows.push(closed(upper.clone()));
+            rows.extend(bottom.iter().zip(&upper).map(|(a, b)| vec![*a, *b]));
+        } else {
+            rows.extend(bottom.iter().map(|a| vec![*a, top]));
+        }
+        Some(rows)
+    }
+
     /// Torus's wireframe, drawn from the values its build would use.
     fn torus_preview(
         &self,
@@ -990,7 +1272,17 @@ impl PrimState {
             if self.mode.is_none() {
                 f = tilted(f, a.get(1), free);
             }
-            let minor = self.size.radius_from(from_ring(&f, cursor));
+            let minor = if fixed_hole(protocol) {
+                let outer = self.size.radius_from(from_axis(&f, cursor));
+                if outer <= f.radius {
+                    return Some(Vec::new());
+                }
+                let (major, minor) = ring_between(f.radius, outer);
+                f.radius = major;
+                minor
+            } else {
+                self.size.radius_from(from_ring(&f, cursor))
+            };
             (f, cursor, minor, 3)
         };
         let data = [
@@ -1316,6 +1608,13 @@ impl PrimState {
         let i = protocol.step_index;
         let (label, _) = protocol.steps().get(i)?;
         let mut label = label.clone();
+        if cmd == CommandId::Torus && fixed_hole(protocol) {
+            if self.size_step(cmd) == Some(i) {
+                label = "Inner radius:".into();
+            } else if self.second_size_step(cmd) == Some(i) {
+                label = "Outer radius:".into();
+            }
+        }
         if (self.size_step(cmd) == Some(i) || self.second_size_step(cmd) == Some(i))
             && self.size != SizeMode::Radius
         {
@@ -1325,7 +1624,7 @@ impl PrimState {
                 .replace("Radius", word)
                 .replace("radius", &word.to_lowercase());
         }
-        if is_pyramid(cmd) && i == 0 {
+        if is_pyramid(cmd) {
             let which = if self.inscribed {
                 "inscribed"
             } else {
@@ -1355,6 +1654,17 @@ impl PrimState {
             // 2Point  3Point  Tangent  FitPoints )". Vertical/AroundCurve stay typeable; the
             // size modes belong to the radius step.
             (CommandId::Cylinder, None, 0) => Some(&[12, 10, 6, 7, 8, 9]),
+            // OURS: as Polygon lists them, each where it works.
+            (c, mode, _) if is_pyramid(c) => Some(match (self.form, mode) {
+                (Form::Centre, None) if step == 0 => &[0, 1, 2, 3, 4, 5, 6, 7, 8],
+                (Form::Centre, Some(Mode::Vertical)) if step == 0 => &[0, 1, 2, 3, 4, 7, 8],
+                (Form::Centre, Some(_)) if step == 0 => &[0, 1, 2, 3, 4, 7],
+                (Form::Centre, _) => &[0, 1, 2, 3, 4],
+                (Form::Star, None) if step == 0 => &[0, 3, 4, 5, 6],
+                (Form::Star, _) => &[0, 3, 4],
+                (Form::Edge, None) if step == 0 => &[0, FLIP, 3, 4, 5],
+                (Form::Edge, _) => &[0, FLIP, 3, 4],
+            }),
             // OURS: MarkFoci shows where it works, in FromFoci.
             (CommandId::Ellipsoid, Some(_), _) => Some(&[]),
             (CommandId::Ellipsoid, None, _) if self.ellipsoid == Some(EllipsoidMode::FromFoci) => {
@@ -1486,7 +1796,7 @@ impl PrimState {
                 // Nobody could pick the curves without a host: refused by name below.
                 // So are the modes that need the document, in the commands of #59.
                 let needs_host = mode == "Tangent"
-                    || ((two_sizes(cmd) || cmd == CommandId::Ellipsoid)
+                    || ((two_sizes(cmd) || cmd == CommandId::Ellipsoid || is_pyramid(cmd))
                         && matches!(mode.as_str(), "AroundCurve" | "FitPoints"));
                 let hosted = self.host_modes || !needs_host;
                 if let Some(s) = hosted
@@ -1504,6 +1814,15 @@ impl PrimState {
                 return Ok(Step::stay(Some(format!(
                     "{name}: MarkFoci is not implemented outside FromFoci -- choose FromFoci \
                      first"
+                ))));
+            }
+            // Only a base drawn from its side has another side to flip to.
+            if is_pyramid(cmd)
+                && self.form != Form::Edge
+                && matches!(protocol.match_option(t), OptionHit::Set(FLIP, _))
+            {
+                return Ok(Step::stay(Some(format!(
+                    "{name}: Flip belongs to Edge -- choose Edge first"
                 ))));
             }
             // Tube: `WallThickness=0.5` inline at the second wall answers that wall.
@@ -1529,7 +1848,7 @@ impl PrimState {
         }
         // Cone Vertical's radius prompt: a number LOCKS the radius (MEASURED `_feed`);
         // Enter stays; the next pick sets the base.
-        if self.mode == Some(Mode::Vertical) && step == 1 {
+        if self.mode == Some(Mode::Vertical) && step == 1 && !is_pyramid(cmd) {
             if let Some(t) = text {
                 if t.is_empty() {
                     return Ok(Step::stay(None));
@@ -1544,7 +1863,7 @@ impl PrimState {
             }
         }
         // 3. Pyramid corner prompt: a typed number LOCKS the radius (MEASURED P02).
-        if is_pyramid(cmd) && step == 1 {
+        if is_pyramid(cmd) && Some(step) == self.corner_step() {
             match (input, text) {
                 (Input::Point(p), _) if self.locked_radius.is_some() => {
                     self.corner = Some(p);
@@ -1568,6 +1887,17 @@ impl PrimState {
                     }
                 }
                 _ => {}
+            }
+        }
+        // Star's second radius: Enter takes Polygon's automatic one.
+        if is_pyramid(cmd) && Some(step) == self.star_step() && text == Some("") {
+            if let Some(Ok(outer)) = self.corner_radius(&protocol.args, &ctx.cplane) {
+                return Ok(match pyramid_modes::automatic_inner(self.sides, outer) {
+                    Some(v) => protocol.advance_arg(Arg::Number(v)),
+                    None => Step::stay(Some(format!(
+                        "{name}: a star with fewer than 5 points has no automatic second radius"
+                    ))),
+                });
             }
         }
         // 4. Enter accepts a step's `<default>`.
@@ -1629,6 +1959,15 @@ impl PrimState {
                 return Ok(Step::finish(Some(format!("{name}: {e}"))));
             }
         }
+        // OURS: the new bases say so at once when their picks give none.
+        if is_pyramid(cmd)
+            && protocol.step_index != step
+            && (self.mode.is_some() || self.form != Form::Centre)
+        {
+            if let Some(Err(e)) = self.pyramid_base(protocol, &ctx.cplane) {
+                return Ok(Step::finish(Some(format!("{name}: {e}"))));
+            }
+        }
         // MEASURED `_cache_base_frame_if_ready`: a degenerate base ends the command as
         // soon as the height step is reached.
         if self.mode.is_some()
@@ -1637,6 +1976,7 @@ impl PrimState {
                 cmd,
                 CommandId::Sphere | CommandId::MeshSphere | CommandId::Ellipsoid
             )
+            && !is_pyramid(cmd)
             && protocol.step_index == self.base_steps()
         {
             if let Some(Err(e)) = self.mode_frame(cmd, &protocol.args, &ctx.cplane) {
@@ -1696,6 +2036,9 @@ impl PrimState {
             return Some(Step::stay(Some(format!(
                 "{name}: size mode is now {m} -- type a {m} value at the next prompt."
             ))));
+        }
+        if is_pyramid(cmd) && matches!(mode, "Star" | "Edge" | "Vertical" | "AroundCurve") {
+            return Some(self.pyramid_mode(cmd, protocol, mode, ctx));
         }
         if cmd == CommandId::Ellipsoid
             && (!protocol.args.is_empty() || self.ellipsoid.is_some() || self.mode.is_some())
@@ -1833,6 +2176,16 @@ impl PrimState {
             return Some(Step::stay(Some(format!("{name}: {mode} mode"))));
         }
         if is_pyramid(cmd) && (mode == "Inscribed" || mode == "Circumscribed") {
+            if self.form != Form::Centre {
+                return Some(Step::stay(Some(format!(
+                    "{name}: {mode} is for a base from its centre and a corner, not for {}",
+                    if self.form == Form::Star {
+                        "Star"
+                    } else {
+                        "Edge"
+                    }
+                ))));
+            }
             self.inscribed = mode == "Inscribed";
             return Some(Step::stay(Some(format!("{name}: {mode}"))));
         }
@@ -1968,14 +2321,29 @@ impl PrimState {
         // Torus with the base circle `f` as the middle line of its ring.
         let torus = |f: narwhal_pure_core::primitive_modes::PrimitiveFrame, i: usize| {
             let major = f.radius;
+            let fixed = fixed_hole(protocol);
             let minor = match a.get(i) {
                 Some(Arg::Number(v)) => *v,
+                Some(Arg::Point(p)) if fixed => from_axis(&f, *p),
                 // MEASURED `TorusCmd._parse_distance`: a picked second radius is
                 // measured from the base circle.
                 Some(Arg::Point(p)) => from_ring(&f, *p),
                 _ => return Err(format!("{name}: missing the second radius")),
             };
             let minor = self.size.radius_from(minor);
+            let (major, minor) = if fixed {
+                if !(pos(major) && minor > major) {
+                    return Err(format!(
+                        "Torus: the outer radius must be larger than the inner radius (got \
+                         inner {}, outer {})",
+                        text::format_g(major),
+                        text::format_g(minor)
+                    ));
+                }
+                ring_between(major, minor)
+            } else {
+                (major, minor)
+            };
             // MEASURED: the shared `torus` recipe's refusal.
             if !(pos(major) && pos(minor)) || minor >= major {
                 return Err(format!(
@@ -2030,7 +2398,7 @@ impl PrimState {
             yaxis: cplane.y,
             zaxis: cplane.z,
         };
-        if self.mode.is_some() {
+        if self.mode.is_some() && !is_pyramid(cmd) {
             let f = match self.mode_frame(cmd, a, cplane) {
                 Some(Ok(f)) => f,
                 Some(Err(e)) if e.starts_with("Radius") => return Err(e),
@@ -2214,73 +2582,32 @@ impl PrimState {
             CommandId::Tube => tube(plain(size(1)?), 2)?,
             _ => {
                 let truncated = cmd == CommandId::TruncatedPyramid;
-                let n = self.sides;
-                if n < 3 {
-                    return Err(format!("{name}: needs at least 3 sides"));
-                }
-                let corner = self.corner.or(match a.get(1) {
-                    Some(Arg::Point(p)) => Some(*p),
-                    _ => None,
-                });
-                let r = match a.get(1) {
-                    Some(Arg::Number(v)) => *v,
-                    Some(Arg::Point(p)) => {
-                        // the radius is in the CPlane: the pick projected onto it.
-                        let v = sub(*p, c);
-                        let v = add_scaled(v, z, -dot(v, z));
-                        dot(v, v).sqrt()
-                    }
-                    _ => return Err(format!("{name}: missing the corner")),
+                let base = match self.pyramid_base(protocol, cplane) {
+                    Some(Ok(b)) => b,
+                    Some(Err(e)) => return Err(format!("{name}: {e}")),
+                    None => return Err(format!("{name}: missing the corner")),
                 };
-                let h = height(2)?;
-                if !pos(r) || h == 0.0 {
+                let hi = self.pyramid_height_step();
+                let Some((base, h)) = raised(base, a.get(hi), free_direction(protocol)) else {
+                    return Err(format!("{name}: missing the height"));
+                };
+                if !pos(base.radius) || h == 0.0 {
                     return Err(format!(
                         "{name} needs a positive radius and a non-zero height"
                     ));
                 }
-                // The frame's +x turns to the picked corner (MEASURED `_rotated_frame`).
-                let (mut fx, mut fy) = (x, y);
-                if let Some(p) = corner {
-                    let v = sub(p, c);
-                    let v = add_scaled(v, z, -dot(v, z));
-                    let l = dot(v, v).sqrt();
-                    if l > 0.0 {
-                        fx = [v[0] / l, v[1] / l, v[2] / l];
-                        fy = cross(z, fx);
-                    }
-                }
-                let ring = |radius: f64, w: f64| -> Vec<[f64; 3]> {
-                    (0..n)
-                        .map(|k| {
-                            let nf = f64::from(n);
-                            // inscribed: a corner on +x; circumscribed: a side midpoint.
-                            let (rr, t) = if self.inscribed {
-                                (radius, 2.0 * PI * f64::from(k) / nf)
-                            } else {
-                                (
-                                    radius / (PI / nf).dcos(),
-                                    PI / nf + 2.0 * PI * f64::from(k) / nf,
-                                )
-                            };
-                            let (u, v) = (rr * t.dcos(), rr * t.dsin());
-                            [
-                                c[0] + fx[0] * u + fy[0] * v + z[0] * w,
-                                c[1] + fx[1] * u + fy[1] * v + z[1] * w,
-                                c[2] + fx[2] * u + fy[2] * v + z[2] * w,
-                            ]
-                        })
-                        .collect()
-                };
-                let mut verts = ring(r, 0.0);
+                let n = base.ring.len() as u32;
+                let top_center = add_scaled(base.center, base.z, h);
+                let mut verts = corners(&base, 1.0, 0.0);
                 let up_ = h > 0.0;
-                let base: Vec<u32> = if up_ {
+                let bottom: Vec<u32> = if up_ {
                     (1..=n).rev().collect()
                 } else {
                     (1..=n).collect()
                 };
                 let mut faces = Vec::new();
                 if truncated {
-                    let r2 = val(3, add_scaled(c, z, h))?;
+                    let r2 = val(hi + 1, top_center)?;
                     if r2 == 0.0 {
                         return Err("TruncatedPyramid: top radius must be positive; use \
                                     Pyramid for a pointed apex"
@@ -2289,14 +2616,14 @@ impl PrimState {
                     if !pos(r2) {
                         return Err("TruncatedPyramid: top radius must be positive".into());
                     }
-                    verts.extend(ring(r2, h));
+                    verts.extend(corners(&base, r2 / base.radius, h));
                     let top: Vec<u32> = if up_ {
                         (n + 1..=2 * n).collect()
                     } else {
                         (n + 1..=2 * n).rev().collect()
                     };
                     if solid {
-                        faces.push(base);
+                        faces.push(bottom);
                         faces.push(top);
                     }
                     for i in 0..n {
@@ -2308,10 +2635,10 @@ impl PrimState {
                         });
                     }
                 } else {
-                    verts.push(add_scaled(c, z, h));
+                    verts.push(top_center);
                     let apex = n + 1;
                     if solid {
-                        faces.push(base);
+                        faces.push(bottom);
                     }
                     for i in 0..n {
                         let (a0, a1) = (i + 1, (i + 1) % n + 1);
@@ -2325,17 +2652,12 @@ impl PrimState {
                 if !verts.iter().all(|v| finite(v)) {
                     return Err(format!("{name}: the result is not finite"));
                 }
-                req(
-                    c,
-                    fx,
-                    fy,
-                    z,
-                    Shape::Polyhedron {
-                        vertices: verts,
-                        faces,
-                        open: !solid,
-                    },
-                )
+                let shape = Shape::Polyhedron {
+                    vertices: verts,
+                    faces,
+                    open: !solid,
+                };
+                req(base.center, base.x, base.y, base.z, shape)
             }
         };
         let frame_ok = [r.center, r.x, r.y, r.z].iter().all(|v| finite(v));
@@ -2387,6 +2709,14 @@ impl PrimState {
             CommandId::TruncatedCone => return self.truncated_preview(protocol, cursor, cplane),
             CommandId::Torus => return self.torus_preview(protocol, cursor, cplane),
             CommandId::Tube => return self.tube_preview(protocol, cursor, cplane),
+            CommandId::Pyramid
+                if self.mode.is_some() || self.form != Form::Centre || free_direction(protocol) =>
+            {
+                return self.pyramid_preview(cmd, protocol, cursor, cplane)
+            }
+            CommandId::TruncatedPyramid => {
+                return self.pyramid_preview(cmd, protocol, cursor, cplane)
+            }
             _ => {}
         }
         let c = a.iter().find_map(|v| match v {

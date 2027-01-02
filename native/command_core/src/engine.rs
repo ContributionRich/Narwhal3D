@@ -9172,6 +9172,9 @@ impl Session {
                     && end.iter().any(|e| prompt.starts_with(e)))
                 .then_some((*points.first()?, z))
             }
+            CommandId::Pyramid | CommandId::TruncatedPyramid => {
+                self.prims.pyramid_axis(&self.protocol, &self.cplane)
+            }
             // LineCmd Vertical: the end rides the CPlane normal through the start.
             CommandId::Line
                 if matches!(self.line_mode, Some(LineMode::Vertical)) && points.len() == 1 =>

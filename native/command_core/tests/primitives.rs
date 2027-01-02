@@ -110,6 +110,7 @@ fn every_primitive_draws_a_preview_after_its_first_point() {
             [0.0, 3.0, 0.0],
         ),
         (CommandId::Pyramid, vec!["0,0,0"], [2.0, 0.0, 0.0]),
+        (CommandId::TruncatedPyramid, vec!["0,0,0"], [2.0, 0.0, 0.0]),
     ] {
         let s = session(cmd, &lines);
         let wires = s.primitive_preview(cursor).unwrap();
@@ -118,7 +119,4 @@ fn every_primitive_draws_a_preview_after_its_first_point() {
             "{cmd:?} {lines:?}: {wires:?}"
         );
     }
-    // No dedicated preview: the host's rubber band.
-    let s = session(CommandId::TruncatedPyramid, &["0,0,0"]);
-    assert_eq!(s.primitive_preview([1.0, 0.0, 0.0]), None);
 }
