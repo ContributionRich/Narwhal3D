@@ -574,6 +574,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("SelLight", "Select every light."),
     ("PointLight", "Add a point light at a location."),
     ("DirectionalLight", "Add a directional light: where it shines to, then where it comes from."),
+    ("LinearLight", "Add a linear light, like a fluorescent tube: its start, then its end."),
+    ("RectangularLight", "Add a rectangular light: a corner, its length, then its width (Target aims it at a point)."),
     ("Spotlight", "Add a spot light: the base of its cone, the radius, then the light location."),
     ("SetViewToSpotlight", "Look through a spot light: the active view goes to the light, aimed at its target."),
     ("SetSpotlightToView", "Aim a spot light from the active view's camera to its target (NewSpotlight adds one)."),

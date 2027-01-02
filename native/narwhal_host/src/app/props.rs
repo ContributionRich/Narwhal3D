@@ -217,7 +217,22 @@ fn special_rows(d: &hd::Document, id: hd::Id, w: &hd::WhatReport) -> Option<Vec<
     let l = d.light(id)?;
     rows.push(("On".into(), yes(l.on)));
     rows.push(("Location".into(), p3(l.location)));
-    rows.push(("Direction".into(), p3(l.direction)));
+    // A linear light shines all around (`cliplight`).
+    if l.style != hd::display::LIGHT_LINEAR {
+        rows.push(("Direction".into(), p3(l.direction)));
+    }
+    let side = |v: [f64; 3]| {
+        narwhal_command_core::text::format_num(v.iter().map(|c| c * c).sum::<f64>().sqrt())
+    };
+    if matches!(
+        l.style,
+        hd::display::LIGHT_LINEAR | hd::display::LIGHT_RECTANGULAR
+    ) {
+        rows.push(("Length".into(), side(l.length)));
+    }
+    if l.style == hd::display::LIGHT_RECTANGULAR {
+        rows.push(("Width".into(), side(l.width)));
+    }
     if l.style == hd::display::LIGHT_SPOT {
         rows.push((
             "Spot angle".into(),

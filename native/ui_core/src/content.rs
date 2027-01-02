@@ -861,6 +861,8 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Edit", "Control Points", "selconnected", "Select Connected Points"),
     ("Tools", "Lights", "pointlight", "Point Light"),
     ("Tools", "Lights", "directionallight", "Directional Light"),
+    ("Tools", "Lights", "linearlight", "Linear Light"),
+    ("Tools", "Lights", "rectangularlight", "Rectangular Light"),
     ("Tools", "Lights", "spotlight", "Spotlight"),
     ("Tools", "Lights", "setviewtospotlight", "Set View to Spotlight"),
     ("Tools", "Lights", "setspotlighttoview", "Set Spotlight to View"),

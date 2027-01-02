@@ -19,6 +19,9 @@ impl super::App {
         if let Some(w) = self.array_srf_preview() {
             return Some(w);
         }
+        if let Some(w) = self.light_preview(cursor) {
+            return Some(w);
+        }
         let curves = if let Some(c) = self.offset_preview(cursor) {
             c
         } else if let Some(degree) = self.runner.control_curve_degree() {
