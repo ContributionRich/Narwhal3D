@@ -252,6 +252,7 @@ pub mod ribbon;
 pub mod select_volume;
 pub mod set_coordinates;
 pub mod show_edges;
+pub mod shrink_wrap;
 pub mod simplify_crv;
 pub mod single_span;
 pub mod smash;

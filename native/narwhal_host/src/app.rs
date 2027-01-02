@@ -1898,6 +1898,11 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "UnweldVertex",
     "WeldEdge",
     "ExtractRenderMesh",
+    // ShrinkWrap (#1885), QuadRemesh (#1883), CreateRegions (#1876): `shrink_wrap`,
+    // `create_regions` (curve tools).
+    "ShrinkWrap",
+    "QuadRemesh",
+    "CreateRegions",
     // PolylineOnMesh (#1648), MeshSplit (#1654): `mesh_on_split`.
     "PolylineOnMesh",
     "MeshSplit",
@@ -2348,6 +2353,9 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "unweldvertex",
     "weldedge",
     "extractrendermesh",
+    "shrinkwrap",
+    "quadremesh",
+    "createregions",
     // #1649, #1652 (`mesh_bool`): the toolbar's Mesh Boolean union and Weld right-click.
     "meshbooleanunion",
     "weldvertices",
