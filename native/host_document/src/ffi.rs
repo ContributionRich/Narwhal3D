@@ -342,6 +342,49 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_subd_cage_v1(
+            bytes: *const u8,
+            n: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        #[allow(clippy::too_many_arguments)]
+        pub fn nhd_subd_from_cage_v1(
+            points: *const f64,
+            vertex_tags: *const u8,
+            vertex_count: u32,
+            edge_vertices: *const u32,
+            edge_creases: *const u8,
+            edge_count: u32,
+            face_sizes: *const u32,
+            face_count: u32,
+            face_corners: *const u32,
+            corner_count: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_subd_geometry_hash_v1(
+            bytes: *const u8,
+            n: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_subd_limit_v1(
+            bytes: *const u8,
+            n: usize,
+            levels: u32,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_subd_reference_box_v1(
+            corners: *const f64,
+            x: u32,
+            y: u32,
+            z: u32,
+            sharpness: f64,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_remove_face_colors_v1(
             bytes: *const u8,
             n: usize,
@@ -1161,6 +1204,48 @@ mod imp {
     pub fn subd_is_solid(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_subd_is_solid_v1(bytes.as_ptr(), bytes.len()))
     }
+    pub fn subd_cage(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_subd_cage_v1(bytes.as_ptr(), bytes.len()))
+    }
+    pub fn subd_from_cage(cage: &crate::subd::CageArrays) -> Result<Vec<u8>, Error> {
+        let count = |n: usize| u32::try_from(n).map_err(|_| Error::new("the cage is too large"));
+        let (v, e, f) = (
+            count(cage.vertex_tags.len())?,
+            count(cage.edge_creases.len())?,
+            count(cage.face_sizes.len())?,
+        );
+        call!(nhd_subd_from_cage_v1(
+            cage.points.as_ptr().cast(),
+            cage.vertex_tags.as_ptr(),
+            v,
+            cage.edge_vertices.as_ptr().cast(),
+            cage.edge_creases.as_ptr(),
+            e,
+            cage.face_sizes.as_ptr(),
+            f,
+            cage.face_corners.as_ptr(),
+            cage.face_corners.len()
+        ))
+    }
+    pub fn subd_geometry_hash(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_subd_geometry_hash_v1(bytes.as_ptr(), bytes.len()))
+    }
+    pub fn subd_limit(bytes: &[u8], levels: u32) -> Result<Vec<u8>, Error> {
+        call!(nhd_subd_limit_v1(bytes.as_ptr(), bytes.len(), levels))
+    }
+    pub fn subd_reference_box(
+        corners: &[[f64; 3]; 8],
+        counts: [u32; 3],
+        sharpness: f64,
+    ) -> Result<Vec<u8>, Error> {
+        call!(nhd_subd_reference_box_v1(
+            corners.as_ptr().cast(),
+            counts[0],
+            counts[1],
+            counts[2],
+            sharpness
+        ))
+    }
     pub fn remove_face_colors(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_remove_face_colors_v1(bytes.as_ptr(), bytes.len()))
     }
@@ -1762,6 +1847,21 @@ mod imp {
         no()
     }
     pub fn subd_is_solid(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn subd_cage(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn subd_from_cage(_: &crate::subd::CageArrays) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn subd_geometry_hash(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn subd_limit(_: &[u8], _: u32) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn subd_reference_box(_: &[[f64; 3]; 8], _: [u32; 3], _: f64) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn remove_face_colors(_: &[u8]) -> Result<Vec<u8>, Error> {

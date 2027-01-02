@@ -52,6 +52,7 @@ pub const KNOWN_KINDS: &[&str] = &[
     "sphere",
     "split_isocurve_piece",
     "split_piece",
+    "subd_to_nurbs",
     "sweep1",
     "sweep1_closed_approx",
     "sweep1_freeform_approx",
