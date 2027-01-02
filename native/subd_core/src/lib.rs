@@ -15,8 +15,13 @@ mod codec;
 mod limit;
 mod slots;
 mod subdivide;
+mod to_nurbs;
 
 pub use cage::{Cage, CageError, EdgeId, EdgeTag, FaceId, HalfEdge, VertexId, VertexTag};
 pub use codec::{CodecError, ContentHash, CODEC_VERSION};
 pub use limit::{eval_bicubic, limit_points, regular_patch, LimitError, SectorLimit, VertexLimit};
 pub use subdivide::{subdivide, subdivide_faces, subdivide_levels, SubdivideError};
+pub use to_nurbs::{
+    eval_patch, to_nurbs, EvProcess, NurbsConversion, NurbsPatch, PatchCell, ToNurbsError,
+    ToNurbsOptions, EV_PATCH_APPROX, MIN_LEVELS, SAMPLE_LEVELS,
+};
