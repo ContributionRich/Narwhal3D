@@ -742,6 +742,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("View", "Camera and Viewports", "swapview", "Swap Views"),
     ("View", "Camera and Viewports", "setactiveviewport", "Set Active Viewport"),
     ("View", "Camera and Viewports", "nextviewport", "Next Viewport"),
+    ("View", "Camera and Viewports", "readviewportsfromfile", "Read Viewports from File"),
     ("View", "Camera and Viewports", "setmaximizedviewport", "Set Maximized Viewport"),
     ("View", "Camera and Viewports", "oneview", "One View"),
     ("View", "Camera and Viewports", "viewcapturetoclipboard", "Capture View to Clipboard"),

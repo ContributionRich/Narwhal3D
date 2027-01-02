@@ -179,6 +179,11 @@ mod sys {
             inches: c_int,
             error: *mut *mut c_char,
         ) -> c_int;
+        pub fn nhd_testing_write_viewports_fixture(
+            path: *const c_char,
+            kind: c_int,
+            error: *mut *mut c_char,
+        ) -> c_int;
         pub fn nhd_testing_dim_style(
             path: *const c_char,
             name: *const c_char,
@@ -1517,6 +1522,16 @@ mod imp {
             _ => Err(unsafe { take_error(error) }),
         }
     }
+    pub fn write_viewports_fixture(path: &Path, kind: i32) -> Result<(), Error> {
+        let p = cpath(path)?;
+        let mut error: *mut c_char = std::ptr::null_mut();
+        match locked(|| unsafe {
+            sys::nhd_testing_write_viewports_fixture(p.as_ptr(), kind, &mut error)
+        }) {
+            0 => Ok(()),
+            _ => Err(unsafe { take_error(error) }),
+        }
+    }
     pub fn dim_style_in_words(path: &Path, name: &str) -> Result<Vec<u8>, Error> {
         let (p, name) = (cpath(path)?, cstr(name)?);
         call!(nhd_testing_dim_style(p.as_ptr(), name.as_ptr()))
@@ -1907,6 +1922,9 @@ mod imp {
     }
     pub fn testing_write_limit(_: usize) {}
     pub fn write_styles_fixture(_: &Path, _: bool) -> Result<(), Error> {
+        no()
+    }
+    pub fn write_viewports_fixture(_: &Path, _: i32) -> Result<(), Error> {
         no()
     }
     pub fn dim_style_in_words(_: &Path, _: &str) -> Result<Vec<u8>, Error> {

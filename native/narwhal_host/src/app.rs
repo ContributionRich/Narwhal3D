@@ -189,6 +189,7 @@ mod popup_keys;
 mod previews;
 mod print_out;
 mod project;
+mod read_viewports;
 mod rebuild_nonuniform;
 mod ref_snap;
 mod repeat_info;
@@ -1567,6 +1568,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ExplodeBlock",
     "Hatch",
     "ImportAnnotationStyles",
+    "ReadViewportsFromFile",
     "LayerStateManager",
     "Layout",
     "Layouts",
@@ -2388,6 +2390,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "isolate",
     "joincopy",
     "importannotationstyles",
+    "readviewportsfromfile",
     "layerstatemanager",
     "layout",
     "layouts",
@@ -3894,6 +3897,7 @@ impl App {
             if let Some(req) = request {
                 let name = match word.as_str() {
                     "saveas" => "SaveAs".to_string(),
+                    "readviewportsfromfile" => read_viewports::NAME.to_string(),
                     w => format!("{}{}", w[..1].to_ascii_uppercase(), &w[1..]),
                 };
                 match self.choose_full(req) {
@@ -3913,6 +3917,13 @@ impl App {
             "save" | "saveas" => self.guarded_save(path, word == "saveas"),
             "incrementalsave" => self.incremental_save(),
             "saveacopy" => self.save_a_copy(),
+            "readviewportsfromfile" => match path {
+                Some(p) => self.read_viewports(&p),
+                None => {
+                    self.read_viewports_ask();
+                    Ok(String::new())
+                }
+            },
             "insert" => match path {
                 Some(p) => self.begin_insert(p),
                 None => Err("Insert: type \"Insert <path>\"".into()),
@@ -6939,7 +6950,7 @@ impl App {
                 && (replaced || !replacing)
             {
                 // Another document came with its display: nothing to build again (#1244).
-                changed.geometry |= !replacing;
+                changed.geometry |= !replacing && word != "readviewportsfromfile";
                 changed.upload = true;
             }
             changed

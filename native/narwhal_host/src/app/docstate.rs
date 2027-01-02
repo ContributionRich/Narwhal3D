@@ -30,6 +30,8 @@ pub(super) enum DocPrompt {
     Workspace(Option<super::workspaces::Choice>),
     /// `ImportAnnotationStyles`: its option, then a file (`import_styles`).
     ImportStyles { overwrite: bool },
+    /// `ReadViewportsFromFile`: the file (`read_viewports`).
+    ReadViewports,
     /// `Layout`: its options and the page's name (`layouts`).
     Layout(super::layouts::NewPage),
     /// `Layouts`: what to do, to which page, and what it becomes (`layouts`).
@@ -175,6 +177,7 @@ impl App {
             Some(DocPrompt::Revert(p)) => super::revert::question_of(p),
             Some(DocPrompt::Workspace(c)) => App::workspace_question(*c),
             Some(DocPrompt::ImportStyles { overwrite }) => App::import_styles_question(*overwrite),
+            Some(DocPrompt::ReadViewports) => super::read_viewports::QUESTION.into(),
             Some(DocPrompt::Layout(p)) => self.layout_question(p),
             Some(DocPrompt::Layouts(m)) => self.layouts_question(m),
             Some(DocPrompt::NamedSel(NamedAsk::Exists(n))) => {
@@ -203,6 +206,7 @@ impl App {
             }
             Some(DocPrompt::Units(_)) => "Units cancelled".into(),
             Some(DocPrompt::Revert(_)) => "Revert cancelled".into(),
+            Some(DocPrompt::ReadViewports) => "ReadViewportsFromFile cancelled".into(),
             Some(DocPrompt::ImportStyles { .. }) => "ImportAnnotationStyles cancelled".into(),
             Some(DocPrompt::Layout(_)) => "Layout cancelled".into(),
             Some(DocPrompt::Layouts(_)) => "Layouts cancelled".into(),
@@ -224,6 +228,7 @@ impl App {
             DocPrompt::Units(u) => self.units_input(u, line),
             DocPrompt::Revert(p) => self.revert_input(p, line),
             DocPrompt::Workspace(c) => self.workspace_input(c, line),
+            DocPrompt::ReadViewports => self.read_viewports_input(line),
             DocPrompt::ImportStyles { overwrite } => self.import_styles_input(overwrite, line),
             DocPrompt::Layout(p) => self.layout_input(p, line),
             DocPrompt::Layouts(m) => self.layouts_input(m, line),

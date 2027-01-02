@@ -35,6 +35,52 @@ pub fn three() -> Vec<Rect> {
     ]
 }
 
+/// `n` panes of a grid, row by row; the last row's share its width.
+pub fn even(n: usize) -> Vec<Rect> {
+    let columns = (1..).find(|c| c * c >= n).expect("a whole number");
+    let rows = n.div_ceil(columns.max(1));
+    let at = |k: usize, of: usize| k as f64 / of as f64;
+    (0..n)
+        .map(|k| {
+            let (row, column) = (k / columns, k % columns);
+            let wide = columns.min(n - row * columns);
+            let (u, v) = (at(column, wide), at(row, rows));
+            [u, v, at(column + 1, wide), at(row + 1, rows)]
+        })
+        .collect()
+}
+
+/// `rects` when together they cover the area once, no pane narrower than
+/// [`MIN_FRACTION`]. OURS: edges within a hundredth of each other are one line.
+pub fn tiled(rects: &[Rect]) -> Option<Vec<Rect>> {
+    const NEAR: f64 = 0.01;
+    let mut out = rects.to_vec();
+    for axis in [0, 1] {
+        let mut edges: Vec<f64> = rects.iter().flat_map(|r| [r[axis], r[axis + 2]]).collect();
+        if !edges.iter().all(|e| (-NEAR..=1.0 + NEAR).contains(e)) {
+            return None;
+        }
+        edges.sort_by(f64::total_cmp);
+        let mut lines = vec![0.0];
+        for e in edges {
+            if e - lines[lines.len() - 1] > NEAR {
+                lines.push(if 1.0 - e <= NEAR { 1.0 } else { e });
+            }
+        }
+        let line = |e: f64| *lines.iter().rev().find(|l| **l <= e + NEAR).unwrap_or(&0.0);
+        for r in &mut out {
+            (r[axis], r[axis + 2]) = (line(r[axis]), line(r[axis + 2]));
+        }
+    }
+    let wide = |r: &Rect| (r[2] - r[0]).min(r[3] - r[1]) >= MIN_FRACTION - EPS;
+    let apart = |a: &Rect, b: &Rect| {
+        a[2].min(b[2]) - a[0].max(b[0]) <= EPS || a[3].min(b[3]) - a[1].max(b[1]) <= EPS
+    };
+    let area: f64 = out.iter().map(|r| (r[2] - r[0]) * (r[3] - r[1])).sum();
+    let once = (0..out.len()).all(|i| out[..i].iter().all(|b| apart(&out[i], b)));
+    (out.iter().all(wide) && once && (area - 1.0).abs() < 1e-6).then_some(out)
+}
+
 /// Splits view `k` in half: `horizontal` stacks the halves (the original keeps the top),
 /// else side by side (it keeps the left). The new view's rect is pushed last.
 pub fn split(rects: &mut Vec<Rect>, k: usize, horizontal: bool) -> Result<usize, String> {
@@ -252,6 +298,36 @@ mod tests {
 
     fn area(rects: &[Rect]) -> f64 {
         rects.iter().map(|r| (r[2] - r[0]) * (r[3] - r[1])).sum()
+    }
+
+    #[test]
+    fn even_panes_cover_the_area() {
+        assert_eq!(even(1), [[0.0, 0.0, 1.0, 1.0]]);
+        assert_eq!(even(4), four());
+        for n in 1..=64 {
+            let r = even(n);
+            assert_eq!(r.len(), n);
+            assert_eq!(tiled(&r), Some(r), "{n}");
+        }
+    }
+
+    #[test]
+    fn tiled_panes_cover_the_area_once() {
+        let near = [[0.0, 0.001, 0.4, 1.0], [0.404, 0.0, 0.998, 1.0]];
+        assert_eq!(
+            tiled(&near).unwrap(),
+            [[0.0, 0.0, 0.4, 1.0], [0.4, 0.0, 1.0, 1.0]]
+        );
+        let no = |r: &[Rect]| assert_eq!(tiled(r), None, "{r:?}");
+        no(&[]);
+        no(&[[0.0, 0.0, 0.5, 1.0]]); // a gap
+        no(&[[0.0, 0.0, 0.6, 1.0], [0.4, 0.0, 1.0, 1.0]]); // over each other
+                                                           // as much over each other as is left free
+        no(&[[0.0, 0.0, 0.5, 1.0], [0.25, 0.0, 0.75, 1.0]]);
+        no(&[[0.0, 1.0, 1.0, 0.0]]); // upside down
+        no(&[[0.0, 0.0, 1.5, 1.0]]);
+        no(&[[0.0, 0.0, f64::NAN, 1.0]]);
+        no(&[[0.0, 0.0, 0.03, 1.0], [0.03, 0.0, 1.0, 1.0]]); // too narrow
     }
 
     #[test]

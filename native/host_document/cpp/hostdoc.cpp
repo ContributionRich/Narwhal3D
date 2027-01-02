@@ -219,8 +219,10 @@ void take_cplane(In& in, ON_3dmConstructionPlane& c) {
 
 // A named view: viewport id, name, parallel projection, camera location, direction, up,
 // frustum (left, right, bottom, top, near, far), target point; exported only: the display
-// mode id (an edited view keeps its source's).
-void put_view(Out& o, const ON_3dmView& v) {
+// mode id (an edited view keeps its source's), and of a viewport whether it is active,
+// maximized or floating, its left, top, right, bottom in the view area, and its construction
+// plane's origin and axes.
+void put_view(Out& o, const ON_3dmView& v, const ON_UUID& active = ON_nil_uuid) {
     o.id(v.m_vp.ViewportId()); o.str(v.m_name); o.u8(v.m_vp.IsParallelProjection() ? 1 : 0);
     put_p3(o, v.m_vp.CameraLocation()); put_p3(o, ON_3dPoint(v.m_vp.CameraDirection())); put_p3(o, ON_3dPoint(v.m_vp.CameraUp()));
     double f[6] = {0, 0, 0, 0, 0, 0};
@@ -228,6 +230,13 @@ void put_view(Out& o, const ON_3dmView& v) {
     for (double x : f) o.f64(x);
     put_p3(o, v.m_vp.TargetPoint());
     o.id(v.m_display_mode_id);
+    const ON_3dmViewPosition& at = v.m_position;
+    const bool is_active = active != ON_nil_uuid && v.m_vp.ViewportId() == active;
+    o.u8(is_active ? 1 : 0);
+    o.u8(at.m_bMaximized ? 1 : 0); o.u8(at.m_floating_viewport != 0 ? 1 : 0);
+    o.f64(at.m_wnd_left); o.f64(at.m_wnd_top); o.f64(at.m_wnd_right); o.f64(at.m_wnd_bottom);
+    const ON_Plane& plane = v.m_cplane.m_plane;
+    put_p3(o, plane.origin); put_p3(o, ON_3dPoint(plane.xaxis)); put_p3(o, ON_3dPoint(plane.yaxis)); put_p3(o, ON_3dPoint(plane.zaxis));
 }
 void take_view(In& in, ON_3dmView& v) {
     v.m_vp.SetViewportId(in.id());
@@ -632,7 +641,7 @@ Bytes export_model(const ONX_Model& m) {
     const auto& table = m.m_settings.m_views;
     const std::vector<int> pages = layout_pages(m);
     o.u32(static_cast<uint32_t>(table.Count()) - static_cast<uint32_t>(pages.size()));
-    for (int i = 0; i < table.Count(); ++i) if (table[i].m_view_type != ON::page_view_type) put_view(o, table[i]);
+    for (int i = 0; i < table.Count(); ++i) if (table[i].m_view_type != ON::page_view_type) put_view(o, table[i], m.m_settings.m_active_view_id);
     std::map<std::string, uint32_t> on_page;
     auto page_key = [](const ON_UUID& id) { return std::string(reinterpret_cast<const char*>(&id), 16); };
     if (!pages.empty()) {
@@ -2641,6 +2650,62 @@ int nhd_testing_write_styles_fixture(const char* path, int inches, char** error)
             ON_UUID b = ON_nil_uuid; b.Data4[7] = 9;
             s.SetArrowType1(ON_Arrowhead::arrow_type::UserBlock); s.SetArrowBlockId1(b);
         });
+        ON_TextLog log;
+        if (!model.Write(ON_wString(path), archive_3dm_version, &log)) throw std::runtime_error("write");
+    });
+}
+
+// Test fixture for ReadViewportsFromFile, in millimetres: a line on layer "Theirs" and the
+// viewport table of another application. In order: a layout page "Sheet", then "Plan"
+// (parallel from above, wireframe, the left 0.4), "Iso" (perspective, a display mode of its
+// own, upper right) and "Section" (parallel from the front, ghosted, lower right, active,
+// its own construction plane). `kind` bits: 1 inches, 2 the viewports overlap,
+// 4 the page alone, 8 "Section" is maximized, 16 the page is the active view, 32 "Section" has
+// no valid camera, 64 its construction plane has no axes.
+int nhd_testing_write_viewports_fixture(const char* path, int kind, char** error) {
+    return guard(error, [&] {
+        ONX_Model model;
+        const auto unit = (kind & 1) ? ON::LengthUnitSystem::Inches : ON::LengthUnitSystem::Millimeters;
+        model.m_settings.m_ModelUnitsAndTolerances.m_unit_system.SetUnitSystem(unit);
+        ON_3dmObjectAttributes a;
+        a.m_layer_index = model.AddDefaultLayer(L"Theirs", ON_Color::Black);
+        const ON_LineCurve line(ON_3dPoint(0, 0, 0), ON_3dPoint(1, 0, 0));
+        model.AddModelGeometryComponent(&line, &a);
+        uint8_t tag = 0;
+        const auto view = [&](const wchar_t* name, bool parallel, ON_3dPoint eye, ON_3dPoint target, ON_3dVector up,
+                              double half_w, double half_h, double near_, const ON_UUID& mode,
+                              double l, double t, double r, double b) -> ON_3dmView& {
+            ON_3dmView& v = model.m_settings.m_views.AppendNew();
+            v.m_name = name;
+            v.m_vp.SetProjection(parallel ? ON::parallel_view : ON::perspective_view);
+            v.m_vp.SetCameraLocation(eye); v.m_vp.SetCameraDirection(target - eye); v.m_vp.SetCameraUp(up);
+            v.m_vp.SetFrustum(-half_w, half_w, -half_h, half_h, near_, 1000);
+            v.m_vp.SetTargetPoint(target);
+            ON_UUID id = ON_nil_uuid; id.Data4[6] = 0xAD; id.Data4[7] = ++tag;
+            v.m_vp.SetViewportId(id);
+            v.m_display_mode_id = mode;
+            v.m_position.m_wnd_left = l; v.m_position.m_wnd_right = r;
+            v.m_position.m_wnd_top = t; v.m_position.m_wnd_bottom = b;
+            return v;
+        };
+        const ON_3dVector z(0, 0, 1);
+        view(L"Sheet", true, ON_3dPoint(0, 0, 50), ON_3dPoint(0, 0, 0), ON_3dVector(0, 1, 0), 20, 10, 1,
+             ON_nil_uuid, 0, 0, 1, 1).m_view_type = ON::page_view_type;
+        if ((kind & 4) == 0) {
+            const double left = (kind & 2) ? 0.1 : 0.4;
+            view(L"Plan", true, ON_3dPoint(10, 20, 50), ON_3dPoint(10, 20, 0), ON_3dVector(0, 1, 0), 20, 40, 1,
+                 ON_StandardDisplayModeId::Wireframe, 0, 0, 0.4, 1);
+            ON_UUID own = ON_nil_uuid; own.Data4[7] = 77;
+            view(L"Iso", false, ON_3dPoint(30, -40, 50), ON_3dPoint(0, 0, 50), z, 0.5, 0.25, 1, own, left, 0, 1, 0.6);
+            ON_3dmView& s = view(L"Section", true, ON_3dPoint(0, -100, 5), ON_3dPoint(0, 0, 5), z, 60, 20, 1,
+                                 ON_StandardDisplayModeId::Ghosted, left, 0.6, 1, 1);
+            s.m_cplane.m_plane = ON_Plane(ON_3dPoint(1, 2, 3), ON_3dVector(1, 0, 0), z);
+            s.m_vp.SetFrustum(-50, 70, -20, 20, 1, 1000); // beside the line of sight
+            s.m_position.m_bMaximized = (kind & 8) != 0;
+            if (kind & 32) s.m_vp.SetCameraUp(s.m_vp.CameraDirection());
+            if (kind & 64) s.m_cplane.m_plane.xaxis = s.m_cplane.m_plane.yaxis = ON_3dVector::ZeroVector;
+            model.m_settings.m_active_view_id = ((kind & 16) ? model.m_settings.m_views[0] : s).m_vp.ViewportId();
+        }
         ON_TextLog log;
         if (!model.Write(ON_wString(path), archive_3dm_version, &log)) throw std::runtime_error("write");
     });

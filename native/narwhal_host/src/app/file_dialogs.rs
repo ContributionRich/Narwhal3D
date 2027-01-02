@@ -201,6 +201,12 @@ impl App {
                 vec![row("Narwhal 3D Projects and 3DM", &[PROJECT_EXT, "3dm"])],
                 None,
             ),
+            "readviewportsfromfile" => (
+                "Read Viewports from File",
+                true,
+                vec![row("Narwhal 3D Projects and 3DM", &[PROJECT_EXT, "3dm"])],
+                None,
+            ),
             "importannotationstyles" => (
                 "Import Annotation Styles",
                 true,

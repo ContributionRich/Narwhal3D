@@ -71,6 +71,13 @@ impl<'a> Reader<'a> {
             ],
             target: self.p3()?,
             display_mode: self.id()?,
+            pane: crate::Pane {
+                active: self.u8()? != 0,
+                maximized: self.u8()? != 0,
+                floating: self.u8()? != 0,
+                rect: [self.f64()?, self.f64()?, self.f64()?, self.f64()?],
+                cplane: [self.p3()?, self.p3()?, self.p3()?, self.p3()?],
+            },
             source: Some(source),
         })
     }
