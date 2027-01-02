@@ -66,6 +66,7 @@ mod gumball_object_frame;
 mod hatch_regions;
 mod import_styles;
 mod input;
+mod layout_properties;
 mod layouts;
 mod object_display_mode;
 // SelControlPointRegion (#1935).
@@ -1569,6 +1570,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "ImportAnnotationStyles",
     "LayerStateManager",
     "Layout",
+    // LayoutProperties (#98): `layout_properties`.
+    "LayoutProperties",
     "Layouts",
     "NamedSelections",
     "Workspace",
@@ -2390,6 +2393,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "importannotationstyles",
     "layerstatemanager",
     "layout",
+    // LayoutProperties (#98): `layout_properties`.
+    "layoutproperties",
     "layouts",
     "leader",
     "balloon",

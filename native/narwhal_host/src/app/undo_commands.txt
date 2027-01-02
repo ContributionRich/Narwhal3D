@@ -151,6 +151,7 @@ edit NamedCPlane;SaveAs;Base
 edit ImportAnnotationStyles;$DIR/styles.3dm
 edit LayerStateManager;Save;One
 edit Layout;Width=420;Plan
+edit Layout;Plan >> LayoutProperties;Name=Roof;Width=420;
 edit Layout;Plan >> Layouts;Rename;Plan;Roof
 edit Layout;Plan;Layout;Roof >> Layouts;Move;Roof;1
 edit Layout;Plan >> Layouts;Copy;Plan

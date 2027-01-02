@@ -716,6 +716,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Drafting", "", "matchannotation", "Match Annotation"),
     ("Edit", "Select", "selptcloud", "Select Point Clouds"),
     ("Drafting", "", "importannotationstyles", "Import Annotation Styles..."),
+    ("Drafting", "", "layoutproperties", "Layout Properties"),
     ("Drafting", "", "layouts", "Layouts"),
     ("Edit", "Visibility and Access", "unisolatelock", "Unisolate Lock"),
     ("Edit", "Draw Order", "bringtofront", "Bring to Front"),

@@ -99,6 +99,41 @@ fn the_pages_of_a_file_are_kept_and_changed() {
     assert_eq!(pages(&doc), [a, b]);
 }
 
+/// Another size is saved, and the page is shown whole; the page's other settings, what is on
+/// it and the page beside it stay. Undo brings the old size back.
+#[test]
+fn a_page_of_a_file_gets_another_size() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("layout-size");
+    let (src, out) = (s.file("pages.3dm"), s.file("out.3dm"));
+    write_layout_fixture(&src).unwrap();
+    let mut doc = Document::open_3dm(&src).unwrap();
+    let before = doc.layouts().to_vec();
+    let mut t = doc.begin("LayoutProperties");
+    t.resize_layout(0, [210.0, 594.0]).unwrap();
+    for wrong in [[0.0, 5.0], [5.0, -1.0], [f64::NAN, 5.0], [5.0, 100_001.0]] {
+        let e = t.resize_layout(1, wrong).unwrap_err();
+        assert!(e.message().contains("at most 100 m"), "{}", e.message());
+    }
+    assert!(t.resize_layout(2, [5.0, 5.0]).is_err());
+    assert!(t.commit());
+    doc.save_3dm(&out).unwrap();
+    let views = view_table(&out).unwrap();
+    for line in [
+        "page 0 'Sheet A' 210 x 594 mm shown 210 x 594 printer 'Plotter'",
+        "page 1 'Sheet B' 297 x 210 mm shown 297 x 210 printer 'Plotter'",
+    ] {
+        assert!(views.contains(&line.into()), "{line}: {views:?}");
+    }
+    let again = Document::open_3dm(&out).unwrap();
+    assert_eq!(again.layouts()[0].objects, 1);
+    assert_eq!(again.layouts()[0].id, before[0].id);
+    doc.undo().unwrap();
+    assert_eq!(doc.layouts(), before);
+}
+
 /// What is refused changes nothing.
 #[test]
 fn wrong_names_sizes_and_pages_with_objects_are_refused() {

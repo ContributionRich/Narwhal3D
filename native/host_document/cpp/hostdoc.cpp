@@ -2469,7 +2469,9 @@ static int save_model(const void* model, const uint8_t* plan, size_t n, const ch
                 ON_3dmView& v = panes.AppendNew();
                 if (from >= table.Count()) throw std::runtime_error("a layout page's source is not in the opened file");
                 if (from >= 0) v = table[from];
-                if (from < 0) show_page(v, id, width * mm, height * mm);
+                // A page with another size than in the file is shown whole again, like a new one.
+                const bool sized = from >= 0 && v.m_page_settings.m_width_mm == width && v.m_page_settings.m_height_mm == height;
+                if (!sized) show_page(v, id, width * mm, height * mm);
                 else if (v.m_vp.ViewportId() != id) v.m_vp.ChangeViewportId(id);
                 v.m_name = name;
                 v.m_page_settings.m_width_mm = width; v.m_page_settings.m_height_mm = height;
