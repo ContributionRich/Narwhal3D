@@ -2682,6 +2682,7 @@
       "native/host_document/tests/import_export.rs",
       "native/host_document/tests/layouts.rs",
       "native/host_document/tests/masters.rs",
+      "native/host_document/tests/notes.rs",
       "native/host_document/tests/occt_masters.rs",
       "native/host_document/tests/orientation.rs",
       "native/host_document/tests/producer_roundtrip.rs",

@@ -56,6 +56,7 @@ fn state(a: &App) -> State {
             t("blocks", &d.blocks()),
             t("current layer", &d.current_layer()),
             t("embedded files", &d.embedded_files()),
+            t("notes", &d.notes()),
         ],
     }
 }

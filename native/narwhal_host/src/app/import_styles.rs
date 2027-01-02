@@ -32,13 +32,17 @@ fn report(done: &hd::annotation::ImportedDimStyles) -> String {
     parts.join(". ")
 }
 
-/// The leading `Overwrite`, `Overwrite=<Yes/No>` or `Overwrite <Yes/No>` of `line`: the
-/// value it sets and what follows it.
-fn overwrite_word(line: &str, now: bool) -> Option<(Result<bool, String>, &str)> {
+/// The leading `Name`, `Name=<Yes/No>` or `Name <Yes/No>` of `line`: the value it sets (the
+/// name alone: the other one) and what follows it.
+pub(super) fn yes_no_option<'a>(
+    name: &str,
+    line: &'a str,
+    now: bool,
+) -> Option<(Result<bool, String>, &'a str)> {
     let (first, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
     let rest = rest.trim_start();
     let (key, value) = first.split_once('=').unwrap_or((first, ""));
-    if !key.eq_ignore_ascii_case("Overwrite") {
+    if !key.eq_ignore_ascii_case(name) {
         return None;
     }
     let yes_no = |w: &str| match w.to_ascii_lowercase().as_str() {
@@ -47,7 +51,7 @@ fn overwrite_word(line: &str, now: bool) -> Option<(Result<bool, String>, &str)>
         _ => None,
     };
     if first.contains('=') {
-        let wrong = || format!("Overwrite is Yes or No, not \"{value}\"");
+        let wrong = || format!("{name} is Yes or No, not \"{value}\"");
         return Some((yes_no(value).ok_or_else(wrong), rest));
     }
     let (next, after) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
@@ -84,7 +88,7 @@ impl App {
     /// The typed answer: the option, `Browse`, or the file.
     pub(super) fn import_styles_input(&mut self, mut overwrite: bool, line: &str) -> Changed {
         let mut line = line.trim();
-        while let Some((value, rest)) = overwrite_word(line, overwrite) {
+        while let Some((value, rest)) = yes_no_option("Overwrite", line, overwrite) {
             match value {
                 Ok(v) => overwrite = v,
                 Err(why) => {

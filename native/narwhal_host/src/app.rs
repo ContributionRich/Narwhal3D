@@ -173,6 +173,7 @@ mod move_bg;
 mod move_hole;
 mod named_view;
 mod netsrf;
+mod notes;
 mod nzcmds;
 mod objcmds;
 #[cfg(test)]
@@ -1566,6 +1567,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "Block",
     "ExplodeBlock",
     "Hatch",
+    "DocumentNotes",
     "ImportAnnotationStyles",
     "LayerStateManager",
     "Layout",
@@ -2387,6 +2389,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "invert",
     "isolate",
     "joincopy",
+    "documentnotes",
     "importannotationstyles",
     "layerstatemanager",
     "layout",

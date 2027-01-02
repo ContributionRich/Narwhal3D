@@ -1732,6 +1732,22 @@ impl<'a> Transaction<'a> {
         })
     }
 
+    /// Replace the document's notes and their lock. HTML notes stay HTML. Notes without
+    /// text are no notes: the format keeps neither a lock nor HTML for them.
+    pub fn set_notes(&mut self, text: &str, locked: bool) -> Result<()> {
+        if text.contains('\0') {
+            return Err(Error::new("notes cannot hold a null character"));
+        }
+        self.change_tables(|t| {
+            t.notes = crate::Notes {
+                text: text.to_owned(),
+                locked: locked && !text.is_empty(),
+                html: t.notes.html && !text.is_empty(),
+            };
+            Ok(())
+        })
+    }
+
     /// Make a dimension style of the document current.
     pub fn set_current_dim_style(&mut self, id: Id) -> Result<()> {
         if !self.doc.dim_styles.iter().any(|d| d.id == id) {

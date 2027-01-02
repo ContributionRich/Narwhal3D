@@ -179,6 +179,18 @@ mod sys {
             inches: c_int,
             error: *mut *mut c_char,
         ) -> c_int;
+        pub fn nhd_testing_write_notes_fixture(
+            path: *const c_char,
+            text: *const c_char,
+            html: c_int,
+            locked: c_int,
+            error: *mut *mut c_char,
+        ) -> c_int;
+        pub fn nhd_testing_notes(
+            path: *const c_char,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_testing_dim_style(
             path: *const c_char,
             name: *const c_char,
@@ -1517,6 +1529,26 @@ mod imp {
             _ => Err(unsafe { take_error(error) }),
         }
     }
+    pub fn write_notes_fixture(
+        path: &Path,
+        text: &str,
+        html: bool,
+        locked: bool,
+    ) -> Result<(), Error> {
+        let (p, text) = (cpath(path)?, cstr(text)?);
+        let mut error: *mut c_char = std::ptr::null_mut();
+        let (html, lock) = (i32::from(html), i32::from(locked));
+        match self::locked(|| unsafe {
+            sys::nhd_testing_write_notes_fixture(p.as_ptr(), text.as_ptr(), html, lock, &mut error)
+        }) {
+            0 => Ok(()),
+            _ => Err(unsafe { take_error(error) }),
+        }
+    }
+    pub fn notes_in_words(path: &Path) -> Result<Vec<u8>, Error> {
+        let p = cpath(path)?;
+        call!(nhd_testing_notes(p.as_ptr()))
+    }
     pub fn dim_style_in_words(path: &Path, name: &str) -> Result<Vec<u8>, Error> {
         let (p, name) = (cpath(path)?, cstr(name)?);
         call!(nhd_testing_dim_style(p.as_ptr(), name.as_ptr()))
@@ -1907,6 +1939,12 @@ mod imp {
     }
     pub fn testing_write_limit(_: usize) {}
     pub fn write_styles_fixture(_: &Path, _: bool) -> Result<(), Error> {
+        no()
+    }
+    pub fn write_notes_fixture(_: &Path, _: &str, _: bool, _: bool) -> Result<(), Error> {
+        no()
+    }
+    pub fn notes_in_words(_: &Path) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn dim_style_in_words(_: &Path, _: &str) -> Result<Vec<u8>, Error> {

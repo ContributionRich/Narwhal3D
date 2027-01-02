@@ -732,6 +732,17 @@ impl NamedView {
     }
 }
 
+/// The document's notes (openNURBS `ON_3dmNotes`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Notes {
+    /// The text as the file holds it, its line ends included.
+    pub text: String,
+    /// Kept with the text: the format stores no lock without notes.
+    pub locked: bool,
+    /// The text is HTML, written by another application.
+    pub html: bool,
+}
+
 /// The document-wide tables a transaction records as one before/after pair.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Tables {
@@ -753,6 +764,7 @@ pub(crate) struct Tables {
     pub blocks: Vec<BlockDefinition>,
     pub current_layer: Id,
     pub embedded: Vec<EmbeddedFile>,
+    pub notes: Notes,
 }
 
 /// What the opened file's settings held (compared at save).
@@ -768,6 +780,7 @@ pub(crate) struct SettingsBase {
     pub hatch_patterns: Vec<(Id, String)>,
     pub current_dim_style: Id,
     pub current_layer: Id,
+    pub notes: Notes,
 }
 
 /// A block definition of the file: its member objects (mode MODE_BLOCK_MEMBER).
@@ -908,6 +921,7 @@ pub struct Document {
     pub(crate) base_blocks: std::collections::HashSet<Id>,
     pub(crate) blocks: Vec<BlockDefinition>,
     pub(crate) document_text: Vec<(String, String)>,
+    pub(crate) notes: Notes,
     pub(crate) cplanes: Vec<NamedCPlane>,
     pub(crate) layouts: Vec<layouts::LayoutPage>,
     pub(crate) views: Vec<NamedView>,
@@ -1079,6 +1093,7 @@ impl Document {
             embedded: export.embedded.clone(),
             base_materials: export.materials.iter().map(|m| (m.id, m.clone())).collect(),
             document_text: export.document_text.clone(),
+            notes: export.notes.clone(),
             cplanes: export.cplanes.clone(),
             layouts: export.layouts.clone(),
             views: export.views.clone(),
@@ -1098,6 +1113,7 @@ impl Document {
                     .collect(),
                 current_dim_style: export.current_dim_style,
                 current_layer: export.current_layer,
+                notes: export.notes,
             },
             linetypes: export.linetypes.clone(),
             base_linetypes: export.linetypes.iter().map(|l| (l.id, l.clone())).collect(),
@@ -1320,6 +1336,7 @@ impl Document {
             blocks: self.blocks.clone(),
             current_layer: self.current_layer,
             embedded: self.embedded.clone(),
+            notes: self.notes.clone(),
         }
     }
     pub(crate) fn set_tables(&mut self, t: &Tables) {
@@ -1343,6 +1360,11 @@ impl Document {
         self.blocks = t.blocks.clone();
         self.current_layer = t.current_layer;
         self.embedded = t.embedded.clone();
+        self.notes = t.notes.clone();
+    }
+    /// The document's notes (empty: none).
+    pub fn notes(&self) -> &Notes {
+        &self.notes
     }
     pub fn layers(&self) -> &[Layer] {
         &self.layers
@@ -3913,6 +3935,16 @@ pub mod testing {
     pub fn write_styles_fixture(path: &Path, inches: bool) -> Result<()> {
         ffi::write_styles_fixture(path, inches)
     }
+    /// DocumentNotes' fixture: a `.3dm` whose notes another application wrote, with the
+    /// place of its notes window.
+    pub fn write_notes_fixture(path: &Path, text: &str, html: bool, locked: bool) -> Result<()> {
+        ffi::write_notes_fixture(path, text, html, locked)
+    }
+    /// Everything a `.3dm` keeps with its notes, in words.
+    pub fn notes_in_words(path: &Path) -> Result<String> {
+        let words = ffi::notes_in_words(path)?;
+        Ok(String::from_utf8_lossy(&words).into_owned())
+    }
     /// Dimension style `name` of a `.3dm` in words, with settings the document does not model.
     pub fn dim_style_in_words(path: &Path, name: &str) -> Result<String> {
         let words = ffi::dim_style_in_words(path, name)?;
@@ -4201,6 +4233,7 @@ mod settings_unit_tests {
             base_blocks: std::collections::HashSet::new(),
             blocks: Vec::new(),
             document_text: Vec::new(),
+            notes: Notes::default(),
             cplanes: Vec::new(),
             layouts: Vec::new(),
             views: Vec::new(),
@@ -4215,6 +4248,7 @@ mod settings_unit_tests {
                 hatch_patterns: Vec::new(),
                 current_dim_style: Id::NIL,
                 current_layer: default_layer.id,
+                notes: Notes::default(),
             },
             current_layer: default_layer.id,
             preview: None,

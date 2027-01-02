@@ -34,6 +34,8 @@ pub(super) enum DocPrompt {
     Layout(super::layouts::NewPage),
     /// `Layouts`: what to do, to which page, and what it becomes (`layouts`).
     Layouts(super::layouts::Manage),
+    /// `-DocumentNotes`: an option, or the text it takes (`notes`).
+    Notes(super::notes::Ask),
     /// Typed `Units`: the unit prompt or the scale question (`units_typed`).
     Units(super::units_typed::UnitsAsk),
     /// Discard changes and revert to the saved file? (Yes/No) (`revert`).
@@ -121,6 +123,10 @@ impl App {
         if word.eq_ignore_ascii_case(super::layouts::LAYOUTS) {
             return Some(self.layouts_command(typed));
         }
+        if word.eq_ignore_ascii_case(super::notes::NAME) {
+            let first = line.trim_start().trim_start_matches('_');
+            return Some(self.notes_command(typed, first.starts_with('-')));
+        }
         let selections = if word.eq_ignore_ascii_case("NamedSelections") {
             true
         } else if word.eq_ignore_ascii_case("LayerStateManager") {
@@ -183,6 +189,7 @@ impl App {
             Some(DocPrompt::NamedSel(NamedAsk::RenameTo(n))) => {
                 format!("New name for selection set \"{n}\":")
             }
+            Some(DocPrompt::Notes(ask)) => self.notes_question(*ask),
             None => return,
         };
         if matches!(self.doc_prompt, Some(DocPrompt::Recover(_))) {
@@ -206,6 +213,7 @@ impl App {
             Some(DocPrompt::ImportStyles { .. }) => "ImportAnnotationStyles cancelled".into(),
             Some(DocPrompt::Layout(_)) => "Layout cancelled".into(),
             Some(DocPrompt::Layouts(_)) => "Layouts cancelled".into(),
+            Some(DocPrompt::Notes(_)) => "DocumentNotes cancelled".into(),
             _ => "Cancelled".into(),
         };
         self.hud.cmd.message(what);
@@ -215,6 +223,7 @@ impl App {
 
     /// The typed answer to the waiting document-state prompt.
     pub(super) fn doc_prompt_input(&mut self, line: &str) -> Changed {
+        let typed = line;
         let line = line.trim().trim_matches('"');
         let Some(prompt) = self.doc_prompt.take() else {
             return Changed::default();
@@ -228,6 +237,8 @@ impl App {
             DocPrompt::Layout(p) => self.layout_input(p, line),
             DocPrompt::Layouts(m) => self.layouts_input(m, line),
             DocPrompt::NamedSel(ask) => self.named_sel_input(ask, line),
+            // Quotes are part of a note.
+            DocPrompt::Notes(ask) => self.notes_input(ask, typed),
             DocPrompt::Recover(r) => {
                 let yes = ["yes", "y", "reopen"]
                     .iter()
