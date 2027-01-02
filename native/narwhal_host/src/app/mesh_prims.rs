@@ -781,7 +781,7 @@ mod flow_tests {
                 "MeshEllipsoid1",
             ),
             (
-                "MeshTruncatedCone\n0,0,0\n3\n0,0,4\n1\n2\n6\n",
+                "MeshTruncatedCone\nVerticalFaces=2\n0,0,0\n3\n0,0,4\n1\n",
                 "MeshTruncatedCone1",
             ),
         ] {

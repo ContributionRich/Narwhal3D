@@ -8,8 +8,9 @@
 //!   semi-axes. Its poles lie on the FIRST axis (the vertical count runs along it); fan
 //!   triangles at the poles, quads between, shared vertices, outward faces, closed.
 //! * `mesh_truncated_cone`: `vertical + 1` rings from the base circle to the top circle,
-//!   their radii interpolated linearly, joined by quads, each end closed by a triangle fan
-//!   about its centre; shared vertices, outward faces, closed.
+//!   their radii interpolated linearly, joined by quads; `solid` closes each end by a
+//!   triangle fan about its centre (shared vertices, outward faces, closed), otherwise the
+//!   two rims stay open and there are no centre vertices.
 
 use crate::detmath::DetMath;
 use crate::mesh_sphere::{mesh_sphere, MeshSphere, MeshSphereFace, MAX_VERTICES};
@@ -150,6 +151,8 @@ pub fn mesh_ellipsoid(
 /// plane perpendicular to the axis `base` -> `top`, its top circle about `top` (radius
 /// `top_radius`). `x_hint` gives the direction of the first vertex of every ring (its
 /// part perpendicular to the axis; any other direction when it runs along the axis).
+/// `solid` caps both ends; without it the rims stay open.
+#[allow(clippy::too_many_arguments)]
 pub fn mesh_truncated_cone(
     base: [f64; 3],
     top: [f64; 3],
@@ -158,6 +161,7 @@ pub fn mesh_truncated_cone(
     top_radius: f64,
     vertical: u32,
     around: u32,
+    solid: bool,
 ) -> Result<QuadricMesh, QuadricError> {
     if !finite(&[base, top, x_hint]) || !base_radius.is_finite() || !top_radius.is_finite() {
         return Err(QuadricError::NonFiniteInput);
@@ -212,11 +216,13 @@ pub fn mesh_truncated_cone(
         }
     }
     let (cb, ct) = ((v + 1) * a, (v + 1) * a + 1);
-    vertices.push(base);
-    vertices.push(top);
+    if solid {
+        vertices.push(base);
+        vertices.push(top);
+    }
     let ring = |k: usize, j: usize| (k * a + j % a) as u32;
     let mut faces = Vec::with_capacity(v * a + 2 * a);
-    for j in 0..a {
+    for j in (0..a).filter(|_| solid) {
         faces.push(MeshSphereFace::Triangle([
             cb as u32,
             ring(0, j + 1),
@@ -233,7 +239,7 @@ pub fn mesh_truncated_cone(
             ]));
         }
     }
-    for j in 0..a {
+    for j in (0..a).filter(|_| solid) {
         faces.push(MeshSphereFace::Triangle([
             ct as u32,
             ring(v, j),
@@ -329,8 +335,17 @@ mod tests {
 
     #[test]
     fn truncated_cone_rings_taper_linearly_and_it_is_closed() {
-        let m = mesh_truncated_cone([0.0; 3], [0.0, 0.0, 4.0], [1.0, 0.0, 0.0], 3.0, 1.0, 2, 6)
-            .unwrap();
+        let m = mesh_truncated_cone(
+            [0.0; 3],
+            [0.0, 0.0, 4.0],
+            [1.0, 0.0, 0.0],
+            3.0,
+            1.0,
+            2,
+            6,
+            true,
+        )
+        .unwrap();
         for (k, (r, z)) in [(3.0, 0.0), (2.0, 2.0), (1.0, 4.0)].into_iter().enumerate() {
             for j in 0..6 {
                 let p = m.vertices[k * 6 + j];
@@ -344,12 +359,27 @@ mod tests {
         assert!(closed(&m));
         assert_eq!(euler(&m), 2);
         assert!(volume(&m) > 0.0, "outward faces");
+        // Solid=No: the same rings, no centres and no caps; both rims are open.
+        let open = mesh_truncated_cone(
+            [0.0; 3],
+            [0.0, 0.0, 4.0],
+            [1.0, 0.0, 0.0],
+            3.0,
+            1.0,
+            2,
+            6,
+            false,
+        )
+        .unwrap();
+        assert_eq!(open.vertices[..], m.vertices[..3 * 6]);
+        assert_eq!(open.faces.len(), 2 * 6);
+        assert!(!closed(&open));
     }
 
     #[test]
     fn truncated_cone_refusals() {
         let t = |top, r0, r1| {
-            mesh_truncated_cone([0.0; 3], top, [1.0, 0.0, 0.0], r0, r1, 1, 6).unwrap_err()
+            mesh_truncated_cone([0.0; 3], top, [1.0, 0.0, 0.0], r0, r1, 1, 6, true).unwrap_err()
         };
         assert_eq!(t([0.0; 3], 3.0, 1.0), QuadricError::Zero(2));
         assert_eq!(t([0., 0., 4.], 0.0, 1.0), QuadricError::Zero(0));

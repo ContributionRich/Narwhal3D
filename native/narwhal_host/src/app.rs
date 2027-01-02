@@ -2650,22 +2650,36 @@ fn copy_each(
     names: &[String],
     ms: &[[f64; 16]],
 ) -> Result<(String, bool), String> {
-    let originals: Vec<_> = names
+    let pairs: Vec<(String, [f64; 16])> = ms
         .iter()
-        .filter_map(|n| doc.objects.iter().find(|o| &o.id_string() == n))
-        .map(|o| (o.id, o.geometry.clone(), o.color))
+        .flat_map(|m| names.iter().map(|n| (n.clone(), *m)))
+        .collect();
+    copy_pairs(h, doc, &pairs)
+}
+
+/// Each named object copied by ITS OWN transform, all as ONE Undo record (`copy_each` with
+/// one matrix per object: ScalePositions Copy=Yes).
+pub(crate) fn copy_pairs(
+    h: &mut History,
+    doc: &mut crate::document::Document,
+    pairs: &[(String, [f64; 16])],
+) -> Result<(String, bool), String> {
+    let originals: Vec<_> = pairs
+        .iter()
+        .filter_map(|(n, m)| {
+            let o = doc.objects.iter().find(|o| &o.id_string() == n)?;
+            Some((o.id, o.geometry.clone(), o.color, *m))
+        })
         .collect();
     let mut copies = Vec::new();
     let mut sources = Vec::new();
-    for m in ms {
-        for (id, g, _) in &originals {
-            let mut g = g.clone();
-            geom::transform(&mut g, m)?;
-            // Every copy, solid or not, names ITS OWN source (in copy order): the
-            // authority pairs added objects with this queue one for one.
-            sources.push((narwhal_host_document::Id(*id), *m));
-            copies.push(g);
-        }
+    for (id, g, _, m) in &originals {
+        let mut g = g.clone();
+        geom::transform(&mut g, m)?;
+        // Every copy, solid or not, names ITS OWN source (in copy order): the
+        // authority pairs added objects with this queue one for one.
+        sources.push((narwhal_host_document::Id(*id), *m));
+        copies.push(g);
     }
     if let Some(a) = h.authority.as_mut() {
         a.pending_copies = sources;
@@ -12629,7 +12643,10 @@ pub(crate) mod tests {
     #[test]
     fn mesh_truncated_cone_typed_flow_creates_a_closed_mesh() {
         let mut a = app();
-        typed(&mut a, "MeshTruncatedCone\n0,0,0\n3\n0,0,4\n1\n2\n6\n");
+        typed(
+            &mut a,
+            "MeshTruncatedCone\nVerticalFaces=2\nAroundFaces=6\n0,0,0\n3\n0,0,4\n1\n",
+        );
         assert_eq!(a.scene.doc.objects.len(), 1, "{}", last(&a));
         assert_eq!(last(&a), "Created MeshTruncatedCone1");
         let doc = &a.history.authority.as_ref().unwrap().doc;
@@ -12649,7 +12666,7 @@ pub(crate) mod tests {
             }
             other => panic!("expected a mesh object, got {other:?}"),
         }
-        typed(&mut a, "MeshTruncatedCone\n0,0,0\n3\n0,0,0\n1\n2\n6\n");
+        typed(&mut a, "MeshTruncatedCone\n0,0,0\n3\n0,0,0\n1\n");
         assert_eq!(
             a.scene.doc.objects.len(),
             1,
@@ -12657,6 +12674,50 @@ pub(crate) mod tests {
         );
         assert!(
             last(&a).contains("the height must not be zero"),
+            "{}",
+            last(&a)
+        );
+    }
+
+    /// B56: a typed number at "Center of top:" is the height along the CPlane Z; the face
+    /// counts and Solid are options with defaults (Enter is not needed after the top radius),
+    /// and Solid=No leaves both rims open.
+    #[cfg(has_opennurbs)]
+    #[test]
+    fn mesh_truncated_cone_typed_height_and_options() {
+        let mut a = app();
+        typed(
+            &mut a,
+            "MeshTruncatedCone\nAroundFaces=8\n1,2,0\n3\n10\n2\n",
+        );
+        assert_eq!(last(&a), "Created MeshTruncatedCone1");
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        let id = narwhal_host_document::Id(a.scene.doc.objects[0].id);
+        // Default VerticalFaces=10: 10 bands of 8 quads, two fans of 8 triangles.
+        assert_eq!(doc.mesh_face_counts(id).unwrap(), (16, 80));
+        let Geometry::Mesh { vertices, .. } = &a.scene.doc.objects[0].geometry else {
+            panic!("expected a mesh");
+        };
+        let top = vertices.iter().map(|v| v[2]).fold(f64::MIN, f64::max);
+        let low = vertices.iter().map(|v| v[2]).fold(f64::MAX, f64::min);
+        assert_eq!((low, top), (0.0, 10.0), "10 high along the CPlane Z");
+        for v in &vertices[80..88] {
+            assert!(
+                ((v[0] - 1.0).hypot(v[1] - 2.0) - 2.0).abs() <= 1e-12,
+                "{v:?}"
+            );
+        }
+        typed(
+            &mut a,
+            "MeshTruncatedCone\nSolid=No\nVerticalFaces=1\nAroundFaces=6\n0,0,0\n3\n4\n1\n",
+        );
+        assert_eq!(last(&a), "Created MeshTruncatedCone2");
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        let id = narwhal_host_document::Id(a.scene.doc.objects[1].id);
+        assert_eq!(doc.mesh_face_counts(id).unwrap(), (0, 6), "no caps");
+        typed(&mut a, "MeshTruncatedCone\nCapFaceStyle\n");
+        assert!(
+            last(&a).contains("the CapFaceStyle option is not implemented yet"),
             "{}",
             last(&a)
         );

@@ -438,6 +438,15 @@ mod tests {
         );
         let n = a.scene.doc.objects.len();
         assert_eq!(attrs(&a, n - 1), ("Polyline1".into(), other));
+        // B56: TargetObject (the object the polygon comes from) is the input's layer too.
+        a.scene.selected.clear();
+        a.sync();
+        typed(
+            &mut a,
+            &format!("ExtractControlPolygon\nOutputLayer=TargetObject\n{n0}\n\n"),
+        );
+        let n = a.scene.doc.objects.len();
+        assert_eq!(attrs(&a, n - 1), ("Polyline2".into(), other));
 
         typed(&mut a, "Line\n2.5,0,5.5\n2.5,10,5.5\n");
         let n = a.scene.doc.objects.len();
