@@ -131,7 +131,7 @@ Status: **Partial**. Text, leaders, dimensions and hatches exist with limited op
 Missing:
 
 - annotation style editing and tables;
-- model/paper layouts and detail views;
+- other objects than details on layout pages, and moving, resizing or working in a detail;
 - title blocks, print scales, page setup, and layout plotting.
 
 ## Rendering and display

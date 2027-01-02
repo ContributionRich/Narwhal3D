@@ -903,6 +903,13 @@ impl<'a> Transaction<'a> {
                 .get(&id)
                 .cloned()
                 .ok_or_else(|| Error::new("no such object"))?;
+            // What is on a page has the page's unit; a detail goes on showing the same.
+            if self.doc.page_of(&source).is_some() {
+                if let Some(d) = self.doc.detail_scaled(source, factor)? {
+                    self.replace_object(d)?;
+                }
+                continue;
+            }
             let scaled = match &source.geometry.instance {
                 // S X S^-1: the placement's translation scales, its linear part does not
                 // (the definition's members are scaled themselves)

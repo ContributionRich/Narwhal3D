@@ -46,6 +46,10 @@ impl App {
             // The Perspective pane keeps its gizmo in its parallel look too.
             .filter(|&(_, k)| {
                 let v = &self.scene.views[k];
+                // A layout page has no directions to turn to.
+                if v.page().is_some() {
+                    return false;
+                }
                 !v.camera.parallel || v.is_perspective_pane() || self.hud.view_gizmo_all_panes
             })
             .filter_map(|(i, k)| {

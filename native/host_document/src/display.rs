@@ -92,6 +92,8 @@ pub enum DisplayGeometry {
     ClippingPlane(ClippingPlane),
     /// A light.
     Light(Light),
+    /// A detail of a layout page (#1778).
+    Detail(Box<crate::details::DetailRecord>),
     /// Not displayable yet; named by its openNURBS class (never silently dropped).
     Unsupported(String),
 }
@@ -303,6 +305,27 @@ pub fn light_archive(l: &Light, base: Option<&[u8]>) -> Result<Vec<u8>> {
     ffi::special_make(10, base.unwrap_or(&[]), &o)
 }
 
+/// The openNURBS archive of a detail (see [`clipping_plane_archive`] for `base`).
+pub(crate) fn detail_archive(
+    d: &crate::details::DetailRecord,
+    base: Option<&[u8]>,
+) -> Result<Vec<u8>> {
+    let mut o = Vec::new();
+    d.rect.iter().for_each(|v| put_f64(&mut o, *v));
+    put_f64(&mut o, d.page_per_model);
+    let v = &d.view;
+    o.extend_from_slice(&v.id.0);
+    put_str(&mut o, &v.name);
+    o.push(v.parallel as u8);
+    for p in [v.location, v.direction, v.up] {
+        put_p3(&mut o, p);
+    }
+    v.frustum.iter().for_each(|f| put_f64(&mut o, *f));
+    put_p3(&mut o, v.target);
+    o.extend_from_slice(&v.display_mode.0);
+    ffi::special_make(11, base.unwrap_or(&[]), &o)
+}
+
 struct R<'a> {
     b: &'a [u8],
     at: usize,
@@ -485,6 +508,29 @@ pub fn decode(archive: &[u8]) -> Result<DisplayGeometry> {
                 intensity,
                 name,
             })
+        }
+        11 => {
+            let rect = [r.f64()?, r.f64()?, r.f64()?, r.f64()?];
+            let page_per_model = r.f64()?;
+            let id = crate::Id(r.take(16)?.try_into().unwrap());
+            let n = r.count(1)?;
+            let name = String::from_utf8_lossy(r.take(n)?).into_owned();
+            let parallel = r.u8()? != 0;
+            let [location, direction, up] = [r.p3()?, r.p3()?, r.p3()?];
+            let mut frustum = [0.0; 6];
+            for f in &mut frustum {
+                *f = r.f64()?;
+            }
+            let target = r.p3()?;
+            let mut view =
+                crate::NamedView::new(&name, parallel, location, direction, up, frustum, target);
+            view.id = id;
+            view.display_mode = crate::Id(r.take(16)?.try_into().unwrap());
+            DisplayGeometry::Detail(Box::new(crate::details::DetailRecord {
+                rect,
+                page_per_model,
+                view,
+            }))
         }
         2 => {
             let nf = r.count(1)?;

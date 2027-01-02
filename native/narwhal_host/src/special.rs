@@ -354,9 +354,21 @@ pub fn view_clips(doc: &crate::document::Document, k: usize) -> Vec<[f64; 4]> {
 /// first [`crate::render::MAX_CLIPS`] are used; OURS), and the mask of those clipping
 /// pane `k` (bit s: slot s).
 pub fn clip_slots(doc: &crate::document::Document, k: usize) -> (Vec<[f64; 4]>, u32) {
+    slots_where(doc, |c| clips_view(doc, c, k))
+}
+
+/// [`clip_slots`] of the viewport with one of these ids (a detail of a layout page).
+pub fn clip_slots_of(doc: &crate::document::Document, ids: &[[u8; 16]]) -> (Vec<[f64; 4]>, u32) {
+    slots_where(doc, |c| c.viewports.iter().any(|v| ids.contains(v)))
+}
+
+fn slots_where(
+    doc: &crate::document::Document,
+    clips: impl Fn(&Clip) -> bool,
+) -> (Vec<[f64; 4]>, u32) {
     let mut mask = 0u32;
     for (s, c) in doc.clips.iter().take(crate::render::MAX_CLIPS).enumerate() {
-        if clips_view(doc, c, k) {
+        if clips(c) {
             mask |= 1 << s;
         }
     }

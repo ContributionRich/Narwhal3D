@@ -36,6 +36,7 @@ pub mod linetype;
 pub mod load_open;
 pub mod mouse;
 pub mod packaged;
+pub mod page_view;
 pub mod perf;
 pub mod pick;
 pub mod pick_index;
@@ -56,6 +57,7 @@ pub mod viewchrome;
 
 use camera::Camera;
 use document::Document;
+use page_view::Put;
 use render::{Gpu, Mode, Renderer};
 use tess::{Shaded, Wires, P3};
 
@@ -201,6 +203,8 @@ pub struct View {
     pub auto_cplane: Option<app::auto_cplane::Over>,
     /// ShowZBuffer (#1863): this pane shows its depth buffer as greys (display only).
     pub z_buffer: bool,
+    /// The layout page this pane shows over its model view ([`View::page`]).
+    page: Option<Box<page_view::PageView>>,
 }
 
 impl View {
@@ -226,13 +230,14 @@ impl View {
     /// What the pane's pixels depend on besides the document and the frame size.
     fn picture_key(&self) -> String {
         format!(
-            "{:?}{:?}{:?}{}{}{}",
+            "{:?}{:?}{:?}{}{}{}{:?}",
             self.camera,
             self.pane_mode(),
             self.grid_render(),
             self.flat,
             self.shade_selected,
-            self.z_buffer
+            self.z_buffer,
+            self.page()
         )
     }
 
@@ -396,6 +401,7 @@ impl Scene {
                 shade_selected: false,
                 auto_cplane: None,
                 z_buffer: false,
+                page: None,
             })
             .collect();
         let mut scene = Self {
@@ -498,11 +504,10 @@ impl Scene {
         }
     }
 
-    /// The visible view under window pixel `(x, y)`.
+    /// The visible view under window pixel `(x, y)` that shows the model there.
     pub fn view_at(&self, x: f64, y: f64) -> Option<usize> {
-        self.visible_views()
-            .into_iter()
-            .find(|&k| self.views[k].camera.contains(x, y))
+        self.pane_at(x, y)
+            .filter(|&k| self.views[k].page().is_none())
     }
 
     /// Moves the viewport area and re-lays the views out.
@@ -774,6 +779,7 @@ impl Scene {
                     shade_selected: false,
                     auto_cplane: None,
                     z_buffer: false,
+                    page: None,
                 }
             })
             .collect();
@@ -814,6 +820,7 @@ impl Scene {
                 shade_selected: false,
                 auto_cplane: None,
                 z_buffer: false,
+                page: None,
             })
             .collect();
         self.rects = rects;
@@ -860,6 +867,7 @@ impl Scene {
                     shade_selected: false,
                     auto_cplane: None,
                     z_buffer: false,
+                    page: None,
                 }
             })
             .collect();
@@ -872,23 +880,20 @@ impl Scene {
 
     /// Finest on-screen scale over the visible views (pixels per world unit).
     pub(crate) fn max_ppu(&self) -> f64 {
-        self.visible_views()
-            .into_iter()
-            .map(|k| self.views[k].camera.pixels_per_unit())
+        self.drawn_cameras()
+            .iter()
+            .map(Camera::pixels_per_unit)
             .fold(0.0, f64::max)
     }
 
     /// The conservative exact-solid display scale for the current view.
     fn exact_units_per_pixel(&self) -> f64 {
         let bounds = tess::bounds(&self.shaded, &self.wires);
-        self.visible_views()
-            .into_iter()
-            .map(|k| {
-                let cam = &self.views[k].camera;
-                match bounds {
-                    Some((lo, hi)) => exact::units_per_pixel(cam, lo, hi),
-                    None => 1.0 / cam.pixels_per_unit(),
-                }
+        self.drawn_cameras()
+            .iter()
+            .map(|cam| match bounds {
+                Some((lo, hi)) => exact::units_per_pixel(cam, lo, hi),
+                None => 1.0 / cam.pixels_per_unit(),
             })
             .fold(f64::INFINITY, f64::min)
     }
@@ -1048,10 +1053,7 @@ impl Scene {
 
     /// The cameras an opened document's display is built for (the visible views).
     pub fn display_cameras(&self) -> Vec<camera::Camera> {
-        self.visible_views()
-            .into_iter()
-            .map(|k| self.views[k].camera)
-            .collect()
+        self.drawn_cameras()
     }
 
     /// The display data `replace_document` builds for `doc` seen by `cameras`, without a
@@ -1247,27 +1249,14 @@ impl Scene {
         depth: &wgpu::TextureView,
     ) {
         let panes: Vec<_> = self
-            .visible_views()
+            .model_views()
             .into_iter()
             .map(|k| (self.views[k].camera, self.views[k].pane_mode()))
             .collect();
         renderer.prepare_silhouettes(dev, &panes);
         for (i, k) in self.visible_views().into_iter().enumerate() {
-            let v = &self.views[k];
-            renderer.flat_shade.set(v.flat);
-            self.view_extras(renderer, k);
-            renderer.shade_selected.set(v.shade_selected);
-            renderer.gradient.set(self.gradient.colors());
-            renderer.z_buffer.set(v.z_buffer);
-            renderer.draw_view_grid(
-                dev,
-                &v.camera,
-                v.pane_mode(),
-                v.grid_render(),
-                target,
-                depth,
-                i == 0,
-            );
+            let put = if i == 0 { Put::First } else { Put::Next };
+            self.draw_pane(dev, renderer, k, &self.views[k].camera, target, depth, put);
         }
     }
 
@@ -1289,24 +1278,13 @@ impl Scene {
             .collect();
         let cams: Vec<_> = ks
             .iter()
+            .filter(|&&k| self.views[k].page().is_none())
             .map(|&k| (self.views[k].camera, self.views[k].pane_mode()))
             .collect();
         renderer.prepare_silhouettes(dev, &cams);
         for k in ks {
-            let v = &self.views[k];
-            renderer.flat_shade.set(v.flat);
-            self.view_extras(renderer, k);
-            renderer.shade_selected.set(v.shade_selected);
-            renderer.gradient.set(self.gradient.colors());
-            renderer.z_buffer.set(v.z_buffer);
-            renderer.redraw_view_grid(
-                dev,
-                &v.camera,
-                v.pane_mode(),
-                v.grid_render(),
-                target,
-                depth,
-            );
+            let pane = &self.views[k].camera;
+            self.draw_pane(dev, renderer, k, pane, target, depth, Put::Again);
         }
     }
 
@@ -1419,25 +1397,13 @@ impl Scene {
         let mut renderer = Renderer::new(graphics, render::viewport_format(graphics));
         renderer.mode = v.mode;
         self.upload(graphics, &mut renderer);
-        renderer.flat_shade.set(v.flat);
-        renderer.shade_selected.set(v.shade_selected);
-        renderer.gradient.set(self.gradient.colors());
-        renderer.z_buffer.set(v.z_buffer);
         let t = render::Offscreen::new(graphics, width, height);
-        self.view_extras(&renderer, k);
         let mut drawn = Vec::with_capacity(backdrops.len());
         for backdrop in backdrops {
             let (memory, invalid) = scope.take().unwrap_or_else(scopes);
             renderer.backdrop.set(*backdrop);
-            renderer.draw_view_grid(
-                graphics,
-                &cam,
-                v.pane_mode(),
-                v.grid_render(),
-                &t.color_view,
-                &t.depth_view,
-                true,
-            );
+            let (color, depth) = (&t.color_view, &t.depth_view);
+            self.draw_pane(graphics, &renderer, k, &cam, color, depth, Put::First);
             // Checked before the pixels are read: a frame that failed has none.
             let invalid = pollster::block_on(invalid.pop());
             let memory = pollster::block_on(memory.pop());
@@ -1469,21 +1435,9 @@ impl Scene {
         let mut renderer = Renderer::new(gpu, render::viewport_format(gpu));
         renderer.mode = v.mode;
         self.upload(gpu, &mut renderer);
-        renderer.flat_shade.set(v.flat);
-        renderer.shade_selected.set(v.shade_selected);
-        renderer.gradient.set(self.gradient.colors());
-        renderer.z_buffer.set(v.z_buffer);
         let t = render::Offscreen::new(gpu, w, h);
-        self.view_extras(&renderer, k);
-        renderer.draw_view_grid(
-            gpu,
-            &cam,
-            v.pane_mode(),
-            v.grid_render(),
-            &t.color_view,
-            &t.depth_view,
-            true,
-        );
+        let (color, depth) = (&t.color_view, &t.depth_view);
+        self.draw_pane(gpu, &renderer, k, &cam, color, depth, Put::First);
         let depth = renderer.read_depth(gpu).ok_or("no depth")?;
         Ok((w, h, t.read(gpu), depth))
     }
@@ -1822,6 +1776,10 @@ impl Scene {
 
     /// [`Scene::pick`] with the view's mode given: Wireframe objects have no faces to hit.
     pub fn pick_in(&self, mode: Mode, x: f64, y: f64) -> Option<pick::Pick> {
+        // What a layout page covers is not picked.
+        if self.pane_at(x, y) != self.view_at(x, y) {
+            return None;
+        }
         let k = self.view_at(x, y).unwrap_or(self.active);
         let faces = self
             .faces_drawn(k, mode, |m| m != Mode::Wireframe)

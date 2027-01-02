@@ -41,7 +41,7 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 }
 
 /// The camera rotation `(w, x, y, z)` whose view axes are right, up and back (-dir).
-pub(super) fn rotation_of(direction: [f64; 3], up: [f64; 3]) -> Option<[f64; 4]> {
+pub(crate) fn rotation_of(direction: [f64; 3], up: [f64; 3]) -> Option<[f64; 4]> {
     let d = norm(direction)?;
     let k = up[0] * d[0] + up[1] * d[1] + up[2] * d[2];
     let u = norm([0, 1, 2].map(|i| up[i] - k * d[i]))?;

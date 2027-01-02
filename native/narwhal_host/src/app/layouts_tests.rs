@@ -81,8 +81,8 @@ fn the_size_units_and_name_are_typed() {
     let said = |a: &App| a.hud.cmd.transcript().join("\n");
     typed(&mut a, "Height=-3\n");
     assert!(said(&a).contains("Height is a number above 0"));
-    typed(&mut a, "InitialDetailCount=1\n");
-    assert!(said(&a).contains("details on a layout are not implemented yet"));
+    typed(&mut a, "InitialDetailCount=4\n");
+    assert!(said(&a).contains("more than one detail is not implemented yet"));
     typed(&mut a, "sheet a\n");
     assert!(said(&a).contains("there is a layout \"sheet a\" already"));
     assert!(a.doc_prompt.is_some());
@@ -107,7 +107,7 @@ fn layouts_are_renamed_moved_copied_and_deleted() {
     }
     let steps = doc(&a).undo_count();
     typed(&mut a, "Layouts\n");
-    assert!(last(&a).contains("choose List, Rename, Move, Copy, Delete"));
+    assert!(last(&a).contains("choose List, Rename, Move, Copy, Delete, Show, Hide"));
     typed(&mut a, "Rename\n");
     assert!(last(&a).contains("(Plan, Section, Roof)"), "{}", last(&a));
     typed(&mut a, "plan\nroof\n");

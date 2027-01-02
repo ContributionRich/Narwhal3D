@@ -45,6 +45,7 @@ pub type MeshFaces = (Vec<[f64; 3]>, Vec<[u32; 4]>);
 
 pub use history::{HistorySteps, HistoryUsage, PurgeNotice, DEFAULT_UNDO_BYTES};
 pub use viewport_cplanes::ViewportCPlane;
+pub mod details;
 mod iges;
 mod io;
 pub mod layouts;
@@ -425,6 +426,9 @@ pub struct Attributes {
     pub section_source: u8,
     /// ON_3dmObjectAttributes::CustomSectionStyle (None: the object has none).
     pub section_style: Option<SectionStyle>,
+    /// The layout page it is on ([`layouts::LayoutPage::id`]), `Id::NIL` for an object of
+    /// the model (ON_3dmObjectAttributes::m_space and m_viewport_id).
+    pub page: Id,
     /// The attribute record the edited fields above are applied onto.
     pub base: Payload,
 }
@@ -910,6 +914,8 @@ pub struct Document {
     pub(crate) document_text: Vec<(String, String)>,
     pub(crate) cplanes: Vec<NamedCPlane>,
     pub(crate) layouts: Vec<layouts::LayoutPage>,
+    /// The unit of the layout pages (ON_3dmSettings::m_PageUnitsAndTolerances) in mm.
+    pub(crate) page_unit_mm: f64,
     pub(crate) views: Vec<NamedView>,
     /// Standard .3dm viewport table, separate from named views and Undo.
     viewport_views: Vec<NamedView>,
@@ -1081,6 +1087,7 @@ impl Document {
             document_text: export.document_text.clone(),
             cplanes: export.cplanes.clone(),
             layouts: export.layouts.clone(),
+            page_unit_mm: export.page_unit_mm,
             views: export.views.clone(),
             viewport_views: export.viewport_views,
             base: SettingsBase {
@@ -1613,6 +1620,7 @@ impl Document {
                 clip_label: 0,
                 section_source: 0,
                 section_style: None,
+                page: Id::NIL,
                 base: Payload::Archive(ffi::default_attributes()?.into()),
             },
             geometry: Geometry {
@@ -4203,6 +4211,7 @@ mod settings_unit_tests {
             document_text: Vec::new(),
             cplanes: Vec::new(),
             layouts: Vec::new(),
+            page_unit_mm: 1.0,
             views: Vec::new(),
             base: SettingsBase {
                 document_text: Vec::new(),
