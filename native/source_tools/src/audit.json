@@ -640,6 +640,7 @@
       "native/geometry_core/src/view_lines.rs",
       "native/geometry_core/src/face_edit.rs",
       "native/geometry_core/src/surface_queries.rs",
+      "native/geometry_core/src/subd_nurbs.rs",
       "native/geometry_core/src/cap.rs",
       "native/geometry_core/src/shape_bounds_tests.rs",
       "native/geometry_core/src/shape_probes.rs",
