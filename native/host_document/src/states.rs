@@ -338,6 +338,13 @@ impl Transaction<'_> {
     /// Save the current selection as named selection `name` (replacing one of that name).
     /// An empty selection is refused.
     pub fn save_named_selection(&mut self, name: &str) -> Result<()> {
+        self.save_named_selection_as(name, true)
+    }
+    /// Save the current selection as named selection `name`. On a set of that name, the
+    /// reference help's Replace option: `replace` puts the selection in its place, otherwise
+    /// the selection is added to it (each object once, in document order). An empty
+    /// selection is refused.
+    pub fn save_named_selection_as(&mut self, name: &str, replace: bool) -> Result<()> {
         if name.is_empty() {
             return Err(Error::new("refused: a named selection needs a name"));
         }
@@ -352,11 +359,37 @@ impl Transaction<'_> {
             return Err(Error::new("refused: nothing is selected"));
         }
         let mut list = self.document().named_selections();
+        let mut objects = objects;
+        if !replace {
+            if let Some(old) = list.iter().find(|s| s.name == name) {
+                let keep = |id: &Id| old.objects.contains(id) || objects.contains(id);
+                let ids = self.document().object_ids();
+                let mut all: Vec<Id> = ids.iter().copied().filter(keep).collect();
+                // Members no longer in the document stay as they were saved.
+                all.extend(old.objects.iter().filter(|id| !ids.contains(id)));
+                objects = all;
+            }
+        }
         list.retain(|s| s.name != name);
         list.push(NamedSelection {
             name: name.to_owned(),
             objects,
         });
+        self.set_reserved_text(SELECTIONS_KEY, Some(&selections_json(&list)))
+    }
+    /// Rename named selection `from` to `to`; a taken or empty `to` is refused.
+    pub fn rename_named_selection(&mut self, from: &str, to: &str) -> Result<()> {
+        if to.is_empty() {
+            return Err(Error::new("refused: a named selection needs a name"));
+        }
+        let mut list = self.document().named_selections();
+        if from != to && list.iter().any(|s| s.name == to) {
+            return Err(Error::new(format!("refused: \"{to}\" is taken")));
+        }
+        let Some(set) = list.iter_mut().find(|s| s.name == from) else {
+            return Err(Error::new(format!("no named selection \"{from}\"")));
+        };
+        set.name = to.to_owned();
         self.set_reserved_text(SELECTIONS_KEY, Some(&selections_json(&list)))
     }
     /// Delete named selection `name`.
