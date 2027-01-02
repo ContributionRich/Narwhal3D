@@ -605,7 +605,7 @@ edit +Circle1;CurvatureGraph >> +Circle1;ExtractCurvatureGraph
 view GCon;#Line1;-5.1,-9,0;#Line2;-5,-8.9,0
 edit MeshTorus;0,0,0;3;1
 edit MeshEllipsoid;0,0,0;3,0,0;0,2,0;0,0,1;8;8
-edit MeshTruncatedCone;0,0,0;2;0,0,3;1;4;8
+edit MeshTruncatedCone;VerticalFaces=4;AroundFaces=8;0,0,0;2;0,0,3;1
 edit +Rectangle1;MeshPolyline
 edit +Rectangle1 Point1;MeshPatch;
 exact Box;50,0,0;51,1,0;1 >> MoveUntrimmedFace;#*;50.5,0.5,1;0,0,0;0,0,1

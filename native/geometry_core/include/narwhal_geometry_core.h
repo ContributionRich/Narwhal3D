@@ -304,6 +304,9 @@ int32_t narwhal_geometry_core_wall_thickness_v1(const uint8_t*, size_t, const do
  * each (9 f64s) and a radius; out[12] = centre, then the three tangent points. -7 with *reason 2 no meeting
  * point, 3 no convergence, 4 a tangent point off its face, 5 no face near a pick. */
 int32_t narwhal_geometry_core_sphere_tangent_v1(const uint8_t*, size_t, const size_t*, const double*, double, double*, int32_t*);
+/* Bounce (OURS): for each ray (points[i], directions[i]) the nearest hit farther than skip on any exact face
+ * (open surfaces too); out[7i..7i+7] = distance (+inf: none), point, unit face normal. */
+int32_t narwhal_geometry_core_ray_hits_v1(const uint8_t*, size_t, const double*, const double*, size_t, double, double*);
 /* PushPull (OURS): the planar faces[0..count) (0-based) of one closed solid offset by distance (> 0 outward), the
  * surrounding faces extended or trimmed on their own surfaces; BinTools at format 1..4; refusals -7 with *reason
  * 1 not a closed solid, 2 bad face, 3 not planar, 4 surrounding surface, 5 an edge vanishes, 6 runs into the solid, 7 invalid. */

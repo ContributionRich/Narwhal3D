@@ -1546,9 +1546,25 @@ impl App {
         const CMD: &str = "Bounce";
         let r = self.shapec.as_ref().ok_or("not running")?;
         let (names, start) = (r.picked.clone(), r.step.start);
+        // Document NURBS faces, and the exact (OCCT) shapes, hit on their exact faces.
         let mut faces = Vec::new();
+        let mut shapes = Vec::new();
         for n in &names {
-            faces.extend(self.step_faces(CMD, n)?);
+            let exact = self
+                .scene
+                .doc
+                .objects
+                .iter()
+                .find(|o| o.id_string() == *n)
+                .filter(|o| matches!(o.geometry, Geometry::Solid(_)))
+                .map(|o| hd::Id(o.id));
+            match exact {
+                Some(id) => shapes.push(
+                    self.exact_shape(id)
+                        .map_err(|e| format!("{CMD}: '{}': {e}", self.label_of(id)))?,
+                ),
+                None => faces.extend(self.step_faces(CMD, n)?),
+            }
         }
         let s = self.shapec_sticky.step.clone();
         let d = [
@@ -1557,8 +1573,36 @@ impl App {
             toward[2] - start[2],
         ];
         let refs: Vec<&Face> = faces.iter().collect();
-        let path = sg::bounce_path(&refs, start, d, s.reflections, s.arrow)
-            .ok_or(format!("{CMD}: the ray hits no selected surface"))?;
+        let path = if shapes.is_empty() {
+            sg::bounce_path(&refs, start, d, s.reflections, s.arrow)
+        } else {
+            let size = refs
+                .iter()
+                .flat_map(|f| f.surface.cvs.chunks_exact(4))
+                .map(|h| sg::len([h[0] / h[3], h[1] / h[3], h[2] / h[3]]))
+                .fold(sg::len(start), f64::max)
+                .max(1.0);
+            let mut failed = None;
+            let path =
+                sg::bounce_path_with(start, d, s.reflections, s.arrow, 1e-9 * size, |o, d, t| {
+                    let on_faces = refs.iter().filter_map(|f| sg::ray_hit(f, o, d, t));
+                    let on_shapes = shapes.iter().filter_map(|b| {
+                        match crate::exact::ray_hits(b, &[(o, d)], t) {
+                            Ok(h) => h[0].map(|(t, point, normal)| sg::Hit { t, point, normal }),
+                            Err(e) => {
+                                failed = Some(e);
+                                None
+                            }
+                        }
+                    });
+                    on_faces.chain(on_shapes).min_by(|a, b| a.t.total_cmp(&b.t))
+                });
+            if let Some(e) = failed {
+                return Err(format!("{CMD}: {e}"));
+            }
+            path
+        }
+        .ok_or(format!("{CMD}: the ray hits no selected surface"))?;
         let hits = path.len() - 1 - usize::from(s.arrow > 0.0);
         let line = Geometry::Curve(crate::geom::polyline(&path));
         let made = self.publish_curves("Polyline", vec![line], vec![None], &[])?;
@@ -2072,6 +2116,70 @@ mod tests {
             "Bounce: the ray hits no selected surface; nothing changed"
         ));
         assert_eq!(a.scene.doc.objects.len(), 2);
+    }
+
+    /// B56: typing InfinitePlane (or IP) at the selection prompt is answered by name.
+    #[test]
+    fn bounce_infinite_plane_at_the_selection_prompt_says_so() {
+        let mut a = app();
+        typed(&mut a, "Bounce\nIP\n");
+        assert!(
+            said(&a, "Bounce: InfinitePlane is not implemented yet"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert!(a.shapec.is_some(), "still selecting");
+    }
+
+    /// B56: exact (OCCT) reflectors. Two SrfControlPtGrid planes at z = 0 and z = 4 give the
+    /// same path as the document NURBS planes above; one plane reflects the ray once.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn bounce_reflects_off_exact_surfaces() {
+        let mut a = app();
+        typed(
+            &mut a,
+            "SrfControlPtGrid\n2\n2\n-50,0,0\n50,0,0\n-50,10,0\n50,10,0\n",
+        );
+        typed(
+            &mut a,
+            "SrfControlPtGrid\n2\n2\n-50,0,4\n50,0,4\n-50,10,4\n50,10,4\n",
+        );
+        assert!(matches!(
+            a.scene.doc.objects[1].geometry,
+            Geometry::Solid(_)
+        ));
+        a.scene.selected = vec![0, 1];
+        typed(&mut a, "Bounce\nReflections=2\n1,5,2\n2,5,1\n");
+        assert!(
+            said(&a, "with 2 reflections"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let Geometry::Curve(c) = &a.scene.doc.objects.last().unwrap().geometry else {
+            panic!("a polyline");
+        };
+        let p = cvs(c);
+        assert_eq!(p.len(), 3, "{p:?}");
+        for (p, q) in p
+            .iter()
+            .zip([[1.0, 5.0, 2.0], [3.0, 5.0, 0.0], [7.0, 5.0, 4.0]])
+        {
+            assert!(close(*p, q), "{p:?}");
+        }
+        a.scene.selected = vec![0];
+        typed(&mut a, "Bounce\nReflections=10\n5,5,5\n6,5,0\n");
+        assert!(
+            said(&a, "with 1 reflection"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let Geometry::Curve(c) = &a.scene.doc.objects.last().unwrap().geometry else {
+            panic!("a polyline");
+        };
+        let p = cvs(c);
+        assert_eq!(p.len(), 2, "{p:?}");
+        assert!(close(p[1], [6.0, 5.0, 0.0]), "{p:?}");
     }
 
     /// ContinueInterpCrv (#1899): an InterpCrv through (0,0) (1,1) (2,0) (2.5,-0.5) continued

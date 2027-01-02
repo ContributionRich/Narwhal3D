@@ -9,8 +9,12 @@
 //!
 //! SrfControlPtGrid (#1480) shares the flow: the points are the CONTROL points of one
 //! exact clamped uniform non-rational NURBS surface (OURS: uniform knots on 0..1 per
-//! direction, degrees lowered to the count minus one). `ClosedU`/`ClosedV`=Yes and
-//! `KeepPoints` say "not implemented yet" for it.
+//! direction, degrees lowered to the count minus one). `ClosedU`/`ClosedV`=Yes say "not
+//! implemented yet" for it.
+//!
+//! Both take `KeepPoints` (reference help: "Retains the point objects"): the typed points
+//! are added as point objects in the same Undo step. SrfPtGrid also takes the help's
+//! `Closed` at a count prompt: it closes the direction whose count is being asked.
 use super::{App, Changed, Kind, Running};
 use crate::tess::P3;
 use narwhal_pure_core::srf_pt_grid::{self as sg, GridError, GridSurface, MAX_COUNT, MAX_DEGREE};
@@ -23,6 +27,8 @@ pub(super) struct Grid {
     count: Vec<usize>,
     degree: [usize; 2],
     closed: [bool; 2],
+    /// KeepPoints: the typed points are added too.
+    keep: bool,
 }
 
 impl Default for Grid {
@@ -31,6 +37,7 @@ impl Default for Grid {
             count: Vec::new(),
             degree: [3, 3],
             closed: [false, false],
+            keep: false,
         }
     }
 }
@@ -47,9 +54,8 @@ pub(super) fn options(r: &Running) -> Vec<String> {
     if r.kind == Kind::SrfPtGrid {
         out.push(format!("ClosedU={}", yn(g.closed[0])));
         out.push(format!("ClosedV={}", yn(g.closed[1])));
-    } else {
-        out.push("KeepPoints=No".into());
     }
+    out.push(format!("KeepPoints={}", yn(g.keep)));
     if !r.points.is_empty() {
         out.push("Undo".into());
     }
@@ -139,6 +145,27 @@ impl App {
         let r = self.crv_tool.as_mut().expect("running");
         let d = r.grid.count.len();
         let name = r.kind.name();
+        // The help's `Closed`: the direction whose count is being asked.
+        let (word, value) = match text.split_once('=') {
+            Some((w, v)) => (w.trim(), Some(v.trim().to_string())),
+            None => (text.trim(), None),
+        };
+        let closed = ["Closed", "ClosedU", "ClosedV"]
+            .into_iter()
+            .find(|c| c.eq_ignore_ascii_case(word));
+        if let (Some(c), Kind::SrfControlPtGrid) = (closed, r.kind) {
+            return self.curve_tool_say(format!("{name}: {c} is not implemented yet"), false);
+        }
+        if word.eq_ignore_ascii_case("Closed") {
+            return self.srf_pt_grid_option(["ClosedU", "ClosedV"][d], value);
+        }
+        if text.parse::<f64>().is_err() {
+            let e = format!(
+                "{name}: unknown answer \"{text}\"; type the number of points in {}",
+                AXIS[d]
+            );
+            return self.curve_tool_say(e, false);
+        }
         let min = least(r.grid.closed[d]);
         let when = if r.grid.closed[d] { " when closed" } else { "" };
         match text.parse::<usize>() {
@@ -162,6 +189,14 @@ impl App {
         let name = r.kind.name();
         if opt == "Undo" {
             r.points.pop();
+            self.sync();
+            return super::quiet();
+        }
+        if opt == "KeepPoints" {
+            let Some(keep) = super::yes(value, r.grid.keep) else {
+                return self.curve_tool_say(format!("{name}: {opt} must be Yes or No"), false);
+            };
+            r.grid.keep = keep;
             self.sync();
             return super::quiet();
         }
@@ -231,7 +266,7 @@ impl App {
             }
         })?;
         let geometry = super::super::exact_solid("SrfPtGrid", recipe(&s))?;
-        self.add_named("SrfPtGrid", vec![geometry], vec![None])?;
+        self.grid_add("SrfPtGrid", geometry, points, g.keep)?;
         Ok(format!(
             "Created a surface through {} x {} points{}",
             count[0],
@@ -240,11 +275,33 @@ impl App {
         ))
     }
 
+    /// The surface, and with KeepPoints the typed points, as ONE Undo record.
+    fn grid_add(
+        &mut self,
+        name: &str,
+        surface: crate::document::Geometry,
+        points: &[P3],
+        keep: bool,
+    ) -> Result<(), String> {
+        let mut attrs = self.history.named(name, [None]);
+        let mut geometry = vec![surface];
+        if keep {
+            attrs.extend(self.history.named("Point", points.iter().map(|_| None)));
+            geometry.extend(points.iter().map(|p| crate::document::Geometry::Point(*p)));
+        }
+        self.history.set_new_attrs(attrs, Vec::new());
+        let r = self
+            .history
+            .add_all(&mut self.scene.doc, geometry, crate::edit::DEFAULT_COLOR);
+        self.scene.rebuild();
+        r.map(|_| ())
+    }
+
     /// SrfControlPtGrid: the points (a row along U at a time) are the control points.
     fn srf_control_pt_grid_build(&mut self, points: &[P3], g: &Grid) -> Result<String, String> {
         let s = control_grid(points, [g.count[0], g.count[1]], g.degree)?;
         let geometry = super::super::exact_solid("SrfControlPtGrid", recipe(&s))?;
-        self.add_named("SrfControlPtGrid", vec![geometry], vec![None])?;
+        self.grid_add("SrfControlPtGrid", geometry, points, g.keep)?;
         Ok(format!(
             "Created a surface on {} x {} control points{}",
             s.count[0],
@@ -493,7 +550,7 @@ mod tests {
         typed(&mut a, "SrfPtGrid\n3\n2\n0,0,0\n1,0,1\n2,0,0\n0,1,0\n");
         assert_eq!(
             a.curve_tool_prompt().unwrap(),
-            "Point 2 of row 2 ( DegreeU=3  DegreeV=3  ClosedU=No  ClosedV=No  Undo ):"
+            "Point 2 of row 2 ( DegreeU=3  DegreeV=3  ClosedU=No  ClosedV=No  KeepPoints=No  Undo ):"
         );
         // Enter does not finish a part grid.
         typed(&mut a, "\n");
@@ -559,15 +616,12 @@ mod tests {
         assert_eq!(s["degree_u"], 3);
     }
 
-    /// KeepPoints is refused by name; a net on one line makes nothing.
+    /// ClosedU is refused by name; a net on one line makes nothing.
     #[test]
     fn srfcontrolptgrid_refuses_by_name() {
         let mut a = app();
-        typed(&mut a, "SrfControlPtGrid\nKeepPoints=Yes\n");
-        assert_eq!(
-            last(&a),
-            "SrfControlPtGrid: KeepPoints is not implemented yet"
-        );
+        typed(&mut a, "SrfControlPtGrid\nClosedU=Yes\n");
+        assert_eq!(last(&a), "SrfControlPtGrid: ClosedU is not implemented yet");
         typed(&mut a, "2\n2\n0,0,0\n1,0,0\n2,0,0\n3,0,0\n");
         assert_eq!(
             last(&a),
@@ -589,6 +643,64 @@ mod tests {
             crate::exact::tight_bounds(&crate::exact::Source::Recipe(surface(&a, 0).to_string()))
                 .unwrap();
         assert!(d.1[2].abs() < 1e-6, "{d:?}");
+    }
+
+    /// B56: KeepPoints adds the typed points in the same Undo step (both commands); the
+    /// help's example script (KeepPoints, 3, Closed, 6, 18 points) makes a surface closed
+    /// in V through its points; an unknown word at a count prompt is named.
+    #[test]
+    fn srfptgrid_keep_points_closed_and_the_help_example() {
+        let mut a = app();
+        let n = a.history.authority.as_ref().unwrap().doc.undo_count();
+        typed(
+            &mut a,
+            "SrfPtGrid\nKeepPoints=Yes\n2\n2\n0,0,0\n4,0,0\n0,3,1\n4,3,0\n",
+        );
+        assert!(last(&a).starts_with("Created "), "{}", last(&a));
+        let points = |a: &App| -> Vec<P3> {
+            (a.scene.doc.objects.iter())
+                .filter_map(|o| match o.geometry {
+                    Geometry::Point(p) => Some(p),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(points(&a).len(), 4);
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            n + 1
+        );
+        typed(&mut a, "Undo\n");
+        assert!(a.scene.doc.objects.is_empty(), "one Undo removes all five");
+        let mut a = app();
+        typed(
+            &mut a,
+            "SrfControlPtGrid\nKeepPoints\n2\n2\n0,0,0\n4,0,0\n0,3,1\n4,3,0\n",
+        );
+        assert_eq!(points(&a).len(), 4, "{}", last(&a));
+        let mut a = app();
+        let ring = "0,-5,Z 4.33,-2.5,Z 4.33,2.5,Z 0,5,Z -4.33,2.5,Z -4.33,-2.5,Z";
+        let pts: String = ["0", "5", "10"].map(|z| ring.replace('Z', z)).join(" ");
+        let script = format!("SrfPtGrid KeepPoints 3 Closed 6 {pts}").replace(' ', "\n");
+        typed(&mut a, &format!("{script}\n"));
+        assert!(
+            last(&a).starts_with("Created a surface through 3 x 6 points"),
+            "{}",
+            last(&a)
+        );
+        let kept = points(&a);
+        assert_eq!(kept.len(), 18);
+        assert_on_surface(&a, 0, &kept);
+        // Closed in V: only the two end rims are naked.
+        let source = crate::exact::Source::Recipe(surface(&a, 0).to_string());
+        assert_eq!(crate::exact::naked_edge_ids(&source).unwrap().len(), 2);
+        let mut a = app();
+        typed(&mut a, "SrfPtGrid\nBogus\n");
+        assert!(
+            last(&a).contains("unknown answer \"Bogus\""),
+            "{}",
+            last(&a)
+        );
     }
 
     #[test]

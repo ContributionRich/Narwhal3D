@@ -2,7 +2,9 @@
 //! ScalePositions (#94, NEW in the native host): the distances of the chosen objects to a
 //! base point are scaled by a factor, typed or from two reference points. Each object only
 //! moves (`narwhal_pure_core::xform_affine::scale_positions`), so it keeps its exact
-//! geometry, size and orientation. All moves are ONE Undo record.
+//! geometry, size and orientation. All moves are ONE Undo record. `Copy=Yes` leaves the
+//! originals and adds each moved copy (one Undo record); `Mode=1D` and `2D` are not
+//! implemented yet.
 //!
 //! OURS: the prompts; an object's position is the centre of its exact bounding box; objects
 //! sharing a group are one object with one box, as for Align; the factor must be positive,
@@ -80,12 +82,23 @@ impl App {
             };
             return self.curve_tool_end(format!("{NAME}: {why}; nothing changed"), false);
         }
-        let res = self.xf_each(&moves);
+        let copy = self.xf().copy;
+        let res = if copy {
+            let pairs: Vec<(String, [f64; 16])> = moves
+                .iter()
+                .filter_map(|(id, m)| Some((self.display_name(*id)?, *m)))
+                .collect();
+            crate::app::copy_pairs(&mut self.history, &mut self.scene.doc, &pairs)
+                .map(|_| pairs.len())
+        } else {
+            self.xf_each(&moves)
+        };
         self.scene.rebuild();
+        let verb = if copy { "copied" } else { "moved" };
         match res {
             Ok(n) => self.curve_tool_end(
                 format!(
-                    "{NAME}: moved {n} object(s), factor {}",
+                    "{NAME}: {verb} {n} object(s), factor {}",
                     super::shown(factor)
                 ),
                 true,
@@ -173,6 +186,41 @@ mod tests {
         same(&all(&a, &o), &before);
         typed(&mut a, "Redo\n");
         same(&all(&a, &o), &moved);
+    }
+
+    /// B56: Copy=Yes leaves the originals where they were and adds the moved copies in ONE
+    /// Undo step; Mode=1D is named as not implemented yet.
+    #[test]
+    fn scale_positions_copy_keeps_the_originals() {
+        let mut a = app();
+        let o = three(&mut a);
+        let (before, n) = (all(&a, &o), undos(&a));
+        typed(
+            &mut a,
+            "SelAll\nScalePositions\nCopy=Yes\nMode=1D\n1,0,0\n2\n",
+        );
+        assert!(
+            log(&a).contains("ScalePositions: Mode=1D is not implemented yet"),
+            "{}",
+            log(&a)
+        );
+        same(&all(&a, &o), &before);
+        let copies: Vec<hd::Id> = ids(&a).into_iter().filter(|id| !o.contains(id)).collect();
+        assert_eq!(copies.len(), 3, "{}", log(&a));
+        same(
+            &all(&a, &copies),
+            &[
+                [8., 1., 1., 10., 3., 3.],
+                [-8., -1., 0., -6., 1., 0.],
+                [-1., 8., 0., -1., 8., 0.],
+            ],
+        );
+        assert_eq!(undos(&a), n + 1);
+        assert!(
+            log(&a).contains("ScalePositions: copied 3 object(s), factor 2"),
+            "{}",
+            log(&a)
+        );
     }
 
     /// The factor is the second reference distance over the first: 3 over 2.

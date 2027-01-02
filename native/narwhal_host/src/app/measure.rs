@@ -1690,13 +1690,18 @@ impl App {
             {
                 let cmd = tool.name();
                 let v = option_parts(&text).1.unwrap_or_default();
-                let msg = match v.as_str() {
-                    "Current" | "Input" => {
-                        p.output_layer = v.clone();
+                // OURS: TargetObject is the object the points come from, so its layer is
+                // the input's (as Input).
+                let known = ["Current", "Input", "TargetObject"]
+                    .into_iter()
+                    .find(|k| k.eq_ignore_ascii_case(&v));
+                let msg = match known {
+                    Some(k) => {
+                        p.output_layer = k.into();
                         None
                     }
-                    _ => Some(format!(
-                        "{cmd}: OutputLayer must be Current or Input (got '{v}')"
+                    None => Some(format!(
+                        "{cmd}: OutputLayer must be Current, Input or TargetObject (got '{v}')"
                     )),
                 };
                 if let Some(m) = msg {
@@ -2269,7 +2274,7 @@ impl App {
             Tool::CrvStart => return self.curve_ends(&p.objects, false),
             Tool::CrvEnd => return self.curve_ends(&p.objects, true),
             Tool::ExtractControlPolygon => {
-                return self.extract_control_polygon(&p.objects, p.output_layer == "Input")
+                return self.extract_control_polygon(&p.objects, p.output_layer != "Current")
             }
             Tool::ExtractPt => {
                 // A pending SubCrv span is read, never added: its control points are.
@@ -2279,7 +2284,7 @@ impl App {
                     .map(|c| (c, p.subcrv_span_source))
                     .into_iter()
                     .collect();
-                return self.extract_points(&p.objects, p.output_layer == "Input", &span);
+                return self.extract_points(&p.objects, p.output_layer != "Current", &span);
             }
             Tool::AreaMoments => self.area_moments_report(&p.objects),
             Tool::VolumeMoments => self.volume_moments_report(&p.objects),

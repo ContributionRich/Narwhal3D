@@ -16,6 +16,15 @@ extern "C" {
         out: *mut f64,
         reason: *mut i32,
     ) -> i32;
+    fn narwhal_occt_adapter_ray_hits(
+        data: *const u8,
+        length: usize,
+        points: *const f64,
+        directions: *const f64,
+        count: usize,
+        skip: f64,
+        out: *mut f64,
+    ) -> i32;
     fn narwhal_occt_adapter_sphere_tangent(
         shapes: *const u8,
         lengths: *const usize,
@@ -81,6 +90,62 @@ pub unsafe extern "C" fn narwhal_geometry_core_wall_thickness_v1(
         };
         if status == ADAPTER_OK {
             unsafe { ptr::copy_nonoverlapping(values.as_ptr(), out, count) };
+            0
+        } else {
+            adapter_error(status) as i32
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE as i32)
+}
+
+/// Values per ray written by [`narwhal_geometry_core_ray_hits_v1`].
+pub const RAY_HIT_VALUES: usize = 7;
+
+/// Bounce: for ray `i` (`points` and `directions`, xyz triples) the nearest place farther
+/// than `skip` along it where it meets an exact face of `data` (BinTools; open surfaces
+/// too): `out[7i..7i+7]` = distance, point, unit face normal there; distance +inf where it
+/// meets nothing. Returns 0 or an error code; `out` is only written on success.
+/// # Safety
+/// `data` readable for `length` bytes, `points` and `directions` for `3 * count` f64s,
+/// `out` writable for `7 * count` f64s.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_ray_hits_v1(
+    data: *const u8,
+    length: usize,
+    points: *const f64,
+    directions: *const f64,
+    count: usize,
+    skip: f64,
+    out: *mut f64,
+) -> i32 {
+    if length == 0 || length > MAX_BUFFER_BYTES || count > exact_conversion::MAX_DISTANCE_POINTS {
+        return ERROR_LIMIT_EXCEEDED as i32;
+    }
+    let skip_ok = skip.is_finite() && skip >= 0.0;
+    if !span_metadata_is_valid(data, length)
+        || !skip_ok
+        || (count != 0
+            && (!span_metadata_is_valid(points, 3 * count)
+                || !span_metadata_is_valid(directions, 3 * count)
+                || !span_metadata_is_valid(out.cast_const(), RAY_HIT_VALUES * count)))
+    {
+        return ERROR_INVALID_ARGUMENT as i32;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut values = vec![0f64; RAY_HIT_VALUES * count];
+        let status = unsafe {
+            narwhal_occt_adapter_ray_hits(
+                data,
+                length,
+                points,
+                directions,
+                count,
+                skip,
+                values.as_mut_ptr(),
+            )
+        };
+        if status == ADAPTER_OK {
+            unsafe { ptr::copy_nonoverlapping(values.as_ptr(), out, values.len()) };
             0
         } else {
             adapter_error(status) as i32
@@ -225,6 +290,52 @@ mod tests {
         assert!(got[3].is_infinite(), "{got:?}");
         assert!((got[4] - 2.0).abs() < 1e-9, "{got:?}");
         assert!((got[5] - 2.0).abs() < 1e-9, "edge: {got:?}");
+    }
+
+    /// Rays meet the slab's exact faces (and an open face) with the face normal there.
+    #[test]
+    fn ray_hits_on_a_slab_and_an_open_face() {
+        let hits = |shape: &[u8], rays: &[([f64; 3], [f64; 3])], skip: f64| {
+            let p: Vec<[f64; 3]> = rays.iter().map(|r| r.0).collect();
+            let d: Vec<[f64; 3]> = rays.iter().map(|r| r.1).collect();
+            let mut out = vec![0.0; RAY_HIT_VALUES * rays.len()];
+            let status = unsafe {
+                narwhal_geometry_core_ray_hits_v1(
+                    shape.as_ptr(),
+                    shape.len(),
+                    p.as_ptr().cast(),
+                    d.as_ptr().cast(),
+                    rays.len(),
+                    skip,
+                    out.as_mut_ptr(),
+                )
+            };
+            assert_eq!(status, 0);
+            out
+        };
+        let slab = block([10.0, 10.0, 2.0]);
+        let got = hits(
+            &slab,
+            &[
+                ([5.0, 5.0, 7.0], [0.0, 0.0, -1.0]),
+                ([5.0, 5.0, 7.0], [0.0, 0.0, 1.0]),
+                // From on the top face, past `skip`: the bottom.
+                ([5.0, 5.0, 2.0], [0.0, 0.0, -1.0]),
+            ],
+            1e-9,
+        );
+        assert!((got[0] - 5.0).abs() < 1e-9, "{got:?}");
+        assert!(
+            (got[3] - 2.0).abs() < 1e-12 && got[6].abs() > 1.0 - 1e-12,
+            "{got:?}"
+        );
+        assert!(got[7].is_infinite(), "{got:?}");
+        assert!((got[14] - 2.0).abs() < 1e-9, "{got:?}");
+        let face = two_pass(|o, c| unsafe {
+            crate::face_edit::narwhal_geometry_core_face_edit_fixture_v1(1, o, c)
+        });
+        let got = hits(&face, &[([1.5, 1.5, 3.0], [0.0, 0.0, -1.0])], 1e-9);
+        assert!((got[0] - 3.0).abs() < 1e-9, "open face: {got:?}");
     }
 
     /// An open surface (a holed square) is not a closed solid.

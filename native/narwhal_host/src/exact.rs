@@ -754,6 +754,133 @@ pub fn wall_thickness(_: &[u8], _: &[(P3, P3)]) -> Result<Vec<f64>, String> {
     Err("exact solids need the exact build".into())
 }
 
+/// One ray's hit on an exact face: its distance along the (unit) ray, the point, and the
+/// face's unit normal there.
+pub type RayHit = (f64, P3, P3);
+
+/// Bounce: for each ray `(start, unit direction)` the nearest hit farther than `skip` on any
+/// exact face of `bytes` (open surfaces too; geometry_core `ray_hits_v1`); `None` where it
+/// meets nothing.
+#[cfg(feature = "exact")]
+pub fn ray_hits(bytes: &[u8], rays: &[(P3, P3)], skip: f64) -> Result<Vec<Option<RayHit>>, String> {
+    extern "C" {
+        fn narwhal_geometry_core_ray_hits_v1(
+            data: *const u8,
+            length: usize,
+            points: *const f64,
+            directions: *const f64,
+            count: usize,
+            skip: f64,
+            out: *mut f64,
+        ) -> i32;
+    }
+    count_measure();
+    let points: Vec<P3> = rays.iter().map(|r| r.0).collect();
+    let directions: Vec<P3> = rays.iter().map(|r| r.1).collect();
+    let mut out = vec![0f64; 7 * rays.len()];
+    let status = unsafe {
+        narwhal_geometry_core_ray_hits_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            points.as_ptr().cast(),
+            directions.as_ptr().cast(),
+            rays.len(),
+            skip,
+            out.as_mut_ptr(),
+        )
+    };
+    if status != 0 {
+        return Err(format!("the exact ray query was refused ({status})"));
+    }
+    Ok(out
+        .chunks_exact(7)
+        .map(|r| {
+            r[0].is_finite()
+                .then(|| (r[0], [r[1], r[2], r[3]], [r[4], r[5], r[6]]))
+        })
+        .collect())
+}
+
+#[cfg(not(feature = "exact"))]
+pub fn ray_hits(_: &[u8], _: &[(P3, P3)], _: f64) -> Result<Vec<Option<RayHit>>, String> {
+    Err("exact solids need the exact build".into())
+}
+
+/// The parameter box `[[u0, u1], [v0, v1]]` of every face of exact `bytes` (unique map
+/// order; the face's own bounds, geometry_core `probe_face_facts_v1`).
+#[cfg(feature = "exact")]
+pub fn face_domains(bytes: &[u8]) -> Result<Vec<[[f64; 2]; 2]>, String> {
+    extern "C" {
+        fn narwhal_geometry_core_probe_face_facts_v1(
+            data: *const u8,
+            length: usize,
+            out: *mut f64,
+            capacity: usize,
+        ) -> i64;
+    }
+    count_measure();
+    let call = |out: *mut f64, cap: usize| unsafe {
+        narwhal_geometry_core_probe_face_facts_v1(bytes.as_ptr(), bytes.len(), out, cap)
+    };
+    let n = call(std::ptr::null_mut(), 0);
+    if n < 0 {
+        return Err(format!("the faces cannot be read ({n})"));
+    }
+    let mut out = vec![0f64; n as usize];
+    if n > 0 && call(out.as_mut_ptr(), out.len()) != n {
+        return Err("the face query changed size".into());
+    }
+    Ok(out
+        .chunks_exact(16)
+        .map(|r| [[r[1], r[2]], [r[3], r[4]]])
+        .collect())
+}
+
+#[cfg(not(feature = "exact"))]
+pub fn face_domains(_: &[u8]) -> Result<Vec<[[f64; 2]; 2]>, String> {
+    Err("exact solids need the exact build".into())
+}
+
+/// The point of face `index` (0-based, unique map order) of exact `bytes` at the absolute
+/// parameters `(u, v)` (geometry_core `probe_face_eval_v1`, the exact surface).
+#[cfg(feature = "exact")]
+pub fn face_point(bytes: &[u8], index: usize, u: f64, v: f64) -> Result<P3, String> {
+    extern "C" {
+        fn narwhal_geometry_core_probe_face_eval_v1(
+            data: *const u8,
+            length: usize,
+            index: u32,
+            uv: *const f64,
+            count: usize,
+            out: *mut f64,
+            capacity: usize,
+        ) -> i64;
+    }
+    count_measure();
+    let mut out = [0f64; 14];
+    let uv = [u, v];
+    let n = unsafe {
+        narwhal_geometry_core_probe_face_eval_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            index as u32 + 1,
+            uv.as_ptr(),
+            1,
+            out.as_mut_ptr(),
+            out.len(),
+        )
+    };
+    if n != 14 {
+        return Err(format!("the surface cannot be evaluated there ({n})"));
+    }
+    Ok([out[0], out[1], out[2]])
+}
+
+#[cfg(not(feature = "exact"))]
+pub fn face_point(_: &[u8], _: usize, _: f64, _: f64) -> Result<P3, String> {
+    Err("exact solids need the exact build".into())
+}
+
 /// SphereTangentToThreeSurfaces: the centre of the sphere of `radius` tangent to the face
 /// of each shape nearest its pick, and the three tangent points (geometry_core
 /// `sphere_tangent_v1`). Err: why there is none.
