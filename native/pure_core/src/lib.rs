@@ -92,6 +92,7 @@ pub mod dxf_import;
 pub mod earclip;
 pub mod edge_continuity;
 pub mod edgepick;
+pub mod edit_points;
 pub mod ellipse_around_curve;
 pub mod evaluate_uv_pt;
 pub mod export_with_origin;

@@ -96,6 +96,9 @@ impl App {
     /// Starts with the selected control points, else with the selected objects, else asks
     /// for objects.
     pub(super) fn set_pt_begin(&mut self, mut r: Running, ids: Vec<hd::Id>) -> Changed {
+        if let Some(e) = self.edit_point_picked() {
+            return self.curve_tool_end(format!("SetPt: {e}"), false);
+        }
         r.set = ids;
         if !self.sel_points.is_empty() {
             r.set_pt.picked = self.sel_points.clone();

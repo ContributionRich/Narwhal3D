@@ -400,6 +400,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("ExtendCrvOnSrf", "Extend curves lying on a surface along it to the surface's trim or edge (fitted within tolerance). Option EndToExtend."),
     ("DraftAnglePoint", "Place a point on the exact surface where the draft angle to the pull direction is the given angle, near the pick."),
     ("PointsFromUV", "Create points of a surface at typed parameters u and v."),
+    ("EditPtOn", "Display the edit points of the selected curves: points on the curve that it is moved by; the others stay."),
+    ("PtOffSelected", "Turn off the points of the selected objects and of objects with a selected point."),
     ("PointsOff", "Turn off the display of control points."),
     ("PointsOn", "Display the control points of the selected objects."),
     ("Polygon", "Draw a regular polygon. Set NumSides, then pick its center and corner."),

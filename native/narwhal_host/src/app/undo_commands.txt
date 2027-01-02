@@ -220,6 +220,8 @@ view Zoom
 view Plan
 view +Curve1;PointsOn
 view PointsOff
+view +Curve1;EditPtOn
+view +Curve1;PtOffSelected
 view LinetypeDisplay
 view PrintDisplay State=On Thickness=2
 view SelAll

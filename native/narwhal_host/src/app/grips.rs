@@ -198,10 +198,14 @@ impl App {
                 Ok(_) => {
                     let n = self.sel_points.len();
                     let s = if n == 1 { "" } else { "s" };
-                    self.hud.cmd.message(format!("Moved {n} control point{s}"));
+                    let what = self.picked_point_word();
+                    self.hud.cmd.message(format!("Moved {n} {what}{s}"));
                     changed.upload = true;
                 }
-                Err(e) => self.hud.cmd.message(format!("Drag control point: {e}")),
+                Err(e) => {
+                    let what = self.picked_point_word();
+                    self.hud.cmd.message(format!("Drag {what}: {e}"))
+                }
             }
         }
         self.sync();
@@ -213,7 +217,8 @@ impl App {
         if self.grip_drag.take().is_none() {
             return false;
         }
-        self.hud.cmd.message("Drag control point cancelled");
+        let what = self.picked_point_word();
+        self.hud.cmd.message(format!("Drag {what} cancelled"));
         true
     }
 
@@ -258,8 +263,10 @@ impl App {
             let Some(shares) = shares(&o.id) else {
                 continue;
             };
-            let mut c = c.clone();
-            super::soft_transform::move_cvs(&mut c.cvs, shares, &m);
+            let Ok(cvs) = self.curve_moved(&o.id, c, shares, &m) else {
+                continue;
+            };
+            let c = crate::document::NurbsCurve { cvs, ..c.clone() };
             out.push(crate::tess::sample_curve(&c, 0.0));
         }
         // A one-face surface: its moved surface's boundary and mid isocurves (OURS:
@@ -1339,7 +1346,7 @@ mod tests {
 
     #[test]
     fn points_label_names_the_control_points() {
-        let l = |s: &str, n| super::super::points_label(s.to_string(), n);
+        let l = |s: &str, n| super::super::points_label(s.to_string(), n, "control point");
         assert_eq!(
             l("Gumball: moved 2 along z", 1),
             "Gumball: moved 1 control point 2 along z"
