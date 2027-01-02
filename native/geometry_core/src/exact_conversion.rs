@@ -1321,7 +1321,8 @@ pub const NEAREST_FACE_VALUES: usize = 13;
 
 /// The face of caller-owned BinTools bytes nearest `point` (exact per-face BRepExtrema), as
 /// `occt_backend` reads it: `mode` 0 `nearest_face_radius`, 1 `nearest_face_frame`,
-/// 2 `closest_point_and_normal_on_shape` (layouts in `exact_conversion.inc`). Returns 1 with
+/// 2 `closest_point_and_normal_on_shape`, 3 EvaluateUVPt's face (u, v) (layouts in
+/// `exact_conversion.inc`). Returns 1 with
 /// `out` written, 0 when no face query completes, or a negative error.
 /// # Safety
 /// `data` readable for `length` bytes, `point` for 3 f64s, `out` writable for
@@ -1337,7 +1338,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_nearest_face_v1(
     if length == 0 || length > MAX_BUFFER_BYTES {
         return ERROR_LIMIT_EXCEEDED;
     }
-    if mode > 2
+    if mode > 3
         || !span_metadata_is_valid(data, length)
         || !points_are_valid(point, 1)
         || !span_metadata_is_valid(out.cast_const(), NEAREST_FACE_VALUES)
@@ -2935,7 +2936,17 @@ mod tests {
             near_eq(&below[..7], &[4., 0.5, 0.5, 0., 0., 0., -1.]),
             "{below:?}"
         );
-        let (bad, _) = nearest(&cylinder, 3, [0., 0., 0.]);
+        // EvaluateUVPt: the wall's (u, v) at the foot, its surface's domain and distance.
+        let (found, uv) = nearest(&cylinder, 3, [0., 5., 2.5]);
+        assert_eq!(found, 1);
+        assert!(
+            near_eq(&uv[..5], &[0., 3., 2.5, std::f64::consts::FRAC_PI_2, 2.5])
+                && near_eq(&uv[5..7], &[0., 2. * std::f64::consts::PI])
+                && uv[9] > 1.99
+                && uv[9] < 2.01,
+            "{uv:?}"
+        );
+        let (bad, _) = nearest(&cylinder, 4, [0., 0., 0.]);
         assert_eq!(bad, ERROR_INVALID_ARGUMENT);
         let (nan, _) = nearest(&cylinder, 0, [f64::NAN, 0., 0.]);
         assert_eq!(nan, ERROR_INVALID_ARGUMENT);

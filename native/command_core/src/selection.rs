@@ -247,6 +247,10 @@ pub const OBJECT_MATCHED: u32 = 32768;
 /// SelColor: a block instance or a member of a block, which it does not select. Native
 /// host only.
 pub const OBJECT_IN_INSTANCE: u32 = 4096;
+/// A single-face brep whose planarity is known but whose trim state is not (an exact
+/// shape read from its OCCT summary): SelTrimmedSrf and SelUntrimmedSrf skip it, the
+/// other shape filters still use the known facts. Host fact only.
+pub const OBJECT_TRIM_UNKNOWN: u32 = 65536;
 
 /// Where an object takes its color or its material from, for `SelColor`
 /// (`ON::object_color_source`, `ON::object_material_source`).
@@ -343,7 +347,13 @@ impl ObjectFacts {
     }
     /// A shape fact, when the host could read the shape facts.
     fn shape(&self, flag: u32) -> Option<bool> {
-        (self.flags & OBJECT_SHAPE_UNKNOWN == 0).then_some(self.flags & flag != 0)
+        let unknown = OBJECT_SHAPE_UNKNOWN
+            | if flag == OBJECT_TRIMMED {
+                OBJECT_TRIM_UNKNOWN
+            } else {
+                0
+            };
+        (self.flags & unknown == 0).then_some(self.flags & flag != 0)
     }
     fn surface(&self) -> bool {
         self.surface_like() && self.faces == 1

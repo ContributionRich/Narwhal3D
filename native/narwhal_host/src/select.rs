@@ -253,15 +253,44 @@ fn collinear(p: &[[f64; 3]]) -> bool {
 /// One fact row per displayed object (hidden objects are not displayed, so they can
 /// never be selected).
 pub fn facts(doc: &Document, locked: &[[u8; 16]]) -> Vec<ObjectFacts> {
-    facts_with_closed(doc, locked, &|_| None)
+    facts_with_closed(doc, locked, &|_| ShapeFacts::default())
 }
 
-/// [`facts`] with a brep's `IsSolid` read by `closed` (the host's exact master
-/// `airtight`); None leaves it CLOSED_UNKNOWN, so the open/closed filters skip it.
+/// What the host's exact master says of an object: `IsSolid` (`airtight`), the face count
+/// and whether its one face is a plane (from the OCCT face types). `None`: unreadable.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShapeFacts {
+    pub closed: Option<bool>,
+    pub faces: Option<u32>,
+    pub planar: Option<bool>,
+}
+
+impl ShapeFacts {
+    /// The facts in an exact master's summary (`airtight`, `face_types`).
+    pub fn from_summary(summary: &serde_json::Map<String, serde_json::Value>) -> Self {
+        let types = summary.get("face_types").and_then(|t| t.as_object());
+        let faces = types.map(|t| {
+            t.values()
+                .filter_map(serde_json::Value::as_u64)
+                .sum::<u64>() as u32
+        });
+        ShapeFacts {
+            closed: summary.get("airtight").and_then(serde_json::Value::as_bool),
+            faces,
+            planar: types
+                .filter(|_| faces == Some(1))
+                .map(|t| t.get("PLANE").and_then(serde_json::Value::as_u64) == Some(1)),
+        }
+    }
+}
+
+/// [`facts`] with a brep's `IsSolid`, and an exact shape's topology, read by `shape` (the
+/// host's exact master); an unreadable fact leaves the object CLOSED_UNKNOWN /
+/// SHAPE_UNKNOWN, so the filters that need it skip it.
 pub fn facts_with_closed(
     doc: &Document,
     locked: &[[u8; 16]],
-    closed: &dyn Fn(&[u8; 16]) -> Option<bool>,
+    shape: &dyn Fn(&[u8; 16]) -> ShapeFacts,
 ) -> Vec<ObjectFacts> {
     doc.objects
         .iter()
@@ -275,15 +304,23 @@ pub fn facts_with_closed(
                 Geometry::Points(_) => (sel::OBJECT_POINT_CLOUD, 0),
                 Geometry::Curve(c) => {
                     let p = points(c);
-                    let closed = p.len() > 2 && norm(sub(p[0], p[p.len() - 1])) <= TOL;
+                    // IsClosed by the curve's evaluated ends, so a periodic curve (its
+                    // control points wrap, the first and last differ) is closed too.
+                    let ends = crate::tess::sample_curve(c, 0.0);
+                    let closed = p.len() > 2
+                        && matches!((ends.first(), ends.last()),
+                            (Some(&a), Some(&b)) if norm(sub(a, b)) <= TOL);
                     if closed {
                         flags |= sel::OBJECT_CLOSED;
                     }
                     if c.order == 2 {
                         flags |= sel::OBJECT_POLYLINE;
-                        if p.len() == 2 || (!closed && collinear(&p)) {
-                            flags |= sel::OBJECT_LINEAR;
-                        }
+                    }
+                    // Reference help (SelLine): a straight curve of higher degree is a
+                    // line when it has up to four control points, not with five or more.
+                    if p.len() == 2 || (!closed && (c.order == 2 || p.len() <= 4) && collinear(&p))
+                    {
+                        flags |= sel::OBJECT_LINEAR;
                     }
                     if planar(&p) {
                         flags |= sel::OBJECT_PLANAR;
@@ -291,7 +328,7 @@ pub fn facts_with_closed(
                     (sel::OBJECT_CURVE, 0)
                 }
                 Geometry::Brep { faces, .. } => {
-                    let closed = closed(&o.id).or_else(|| brep_closed(faces));
+                    let closed = shape(&o.id).closed.or_else(|| brep_closed(faces));
                     // IsSolid from the exact master when the host has one; an openNURBS
                     // brep without one is not decoded here yet.
                     match closed {
@@ -311,10 +348,26 @@ pub fn facts_with_closed(
                     }
                     (sel::OBJECT_BREP, faces.len() as u32)
                 }
-                // An exact OCCT solid: a closed polysurface.
+                // An exact OCCT shape, classified by its real topology (reference help:
+                // a sphere is a closed surface, a planar surface an open one): its face
+                // count, IsSolid and, for one face, planarity. Its trim state is not read.
                 Geometry::Solid(_) => {
-                    flags |= sel::OBJECT_CLOSED | sel::OBJECT_SHAPE_UNKNOWN;
-                    (sel::OBJECT_BREP, 2)
+                    let s = shape(&o.id);
+                    match s.closed {
+                        Some(true) => flags |= sel::OBJECT_CLOSED,
+                        Some(false) => {}
+                        None => flags |= sel::OBJECT_CLOSED_UNKNOWN,
+                    }
+                    match (s.faces, s.planar) {
+                        (Some(1), Some(planar)) => {
+                            flags |= sel::OBJECT_TRIM_UNKNOWN;
+                            if planar {
+                                flags |= sel::OBJECT_PLANAR;
+                            }
+                        }
+                        _ => flags |= sel::OBJECT_SHAPE_UNKNOWN,
+                    }
+                    (sel::OBJECT_BREP, s.faces.unwrap_or(0))
                 }
                 Geometry::Mesh { .. } => (sel::OBJECT_MESH, 0),
                 // A block instance: no type filter selects it yet (SelBlockInstance is

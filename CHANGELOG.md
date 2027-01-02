@@ -4,6 +4,10 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **Surface and polysurface selection filters:** SelSrf, SelPolysrf, SelOpenSrf, SelClosedSrf, SelOpenPolysrf, SelClosedPolysrf and SelPlanarSrf now classify exact shapes by their real topology: a sphere is a closed surface, a planar surface an open one, and a multi-face solid a polysurface. SelTrimmedSrf and SelUntrimmedSrf skip exact faces whose trim state is not read yet.
+- **EvaluateUVPt:** now works on exact surfaces and solids, reporting the (u, v) of the face nearest the picked point on its own surface.
+- **SelClosedCrv / SelOpenCrv:** a periodic closed curve is now selected as closed.
+- **SelLine:** a straight curve of degree 2 or more with up to four control points is now selected as a line (five or more are not).
 - **InsertPoint and PatchSingleFace (native host):** InsertPoint adds a vertex to a mesh at a clicked or typed point on a face and splits the face around it; the shape, the area and the other vertices stay. PatchSingleFace closes a hole with three or four sides with one face; a larger hole is refused with a pointer to FillMeshHole.
 - **Clipping plane Section Style:** the Properties panel's new **Section Style** row fills the cut where a clipping plane slices a solid: By Layer (no fill yet), None, Viewport (the object's colour) or a solid colour. The fill is the exact section of the solid, drawn only in the views the plane clips, with its boundary curves; it cannot be picked. Hatch pattern fills are not implemented yet and say so. The section style is saved with the object in .3dm and .narwhal.
 - **RefitTrim:** a `Degree` below the surface's own degree is now refused by name, saying the surface's degree, instead of being silently raised.
