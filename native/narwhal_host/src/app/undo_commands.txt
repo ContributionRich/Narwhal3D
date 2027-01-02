@@ -196,6 +196,12 @@ edit +Circle1;Hatch; >> +*;HatchScale;2
 edit +Circle1;Hatch; >> +*;HatchBase;1,1,0
 edit +Line1;Block;0,0,0;B1
 edit +Line1;Block;0,0,0;B1 >> +*;ExplodeBlock
+view +Line1;Block;0,0,0;B1 >> SelBlockInstance
+view +Line1;Block;0,0,0;B1 >> SelBlockInstanceNamed;B1
+view +Line1;Block;0,0,0;B1 >> SelMirroredBlocks
+edit +Line1;Block;0,0,0;B1 >> +*;CreateUniqueBlock;
+view +Line1;Block;0,0,0;B1 >> +*;BlockResetScale
+edit +Line1;Block;0,0,0;B1;+Line2;Block;0,0,0;B2 >> +*;ReplaceBlock;BlockDefinitionName;B1
 edit Text;1,1,0;abc >> +*;ScaleTextHeight;2
 edit +Circle1;CenterMark
 edit Text;1,1,0;abc;Esc
