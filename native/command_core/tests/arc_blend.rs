@@ -299,9 +299,34 @@ fn prompts_and_the_documented_option_surface() {
     );
     let r = d.line("Curve 2");
     assert!(
-        r.prompt.starts_with("Radius difference <0>:"),
+        r.prompt
+            .starts_with("Radius difference <0> ( AlternateSolution="),
         "{:?}",
         r.prompt
+    );
+}
+
+#[test]
+fn the_adjust_prompt_lists_alternate_trim_and_join() {
+    let (ca, cb) = corner_curves();
+    let (mut d, _reply) = Drive::new(CommandId::ArcBlend, &[]);
+    d.choose_and_feed(ca, cb);
+    let prompt = d.session.protocol().prompt();
+    assert!(
+        prompt.starts_with("Radius difference <0>")
+            && prompt.contains("AlternateSolution=No")
+            && prompt.contains("Trim=Yes")
+            && prompt.contains("Join=No")
+            && !prompt.contains("SubCrv"),
+        "{prompt:?}"
+    );
+    // A listed option is taken by its prefix at the adjust step.
+    let r = d.line("J");
+    assert_eq!(r.transition, Transition::Prompt, "{:?}", r.message);
+    assert!(
+        d.session.protocol().prompt().contains("Join=Yes"),
+        "{:?}",
+        d.session.protocol().prompt()
     );
 }
 

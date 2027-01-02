@@ -76,6 +76,19 @@ pub struct Ribbon {
     pub deviation: Option<f64>,
 }
 
+impl Ribbon {
+    /// The offset curve's pieces: each face's edge along the offset, in face order
+    /// (RibbonOffset SurfaceType=None keeps these and no surface).
+    pub fn offset_curves(&self) -> Vec<Nc> {
+        self.shells
+            .iter()
+            .flat_map(|s| s.faces.iter().map(move |f| &s.edges[f.others[1]]))
+            .filter(|e| e.curve.closed() || dist(e.curve.start(), e.curve.end()) > 0.0)
+            .map(|e| e.curve.clone())
+            .collect()
+    }
+}
+
 fn sub(a: P3, b: P3) -> P3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }

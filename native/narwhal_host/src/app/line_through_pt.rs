@@ -1,8 +1,8 @@
 //! `LineThroughPt` (#352): one exact line fitted through the selected point objects,
 //! run by the host; the fit is `narwhal_pure_core::line_fit`.
 //!
-//! OURS: control points, meshes and every other non-point object are refused; the
-//! documented mesh, control point and point cloud inputs are later slices.
+//! Inputs (reference help): point objects, control points, mesh vertices and point
+//! clouds; any other object is refused by name.
 
 use super::curves1::approx_deviation;
 use super::App;
@@ -12,31 +12,47 @@ use narwhal_host_document as hd;
 use narwhal_pure_core::line_fit;
 
 impl App {
-    /// Adds the fitted line as one object in one Undo step; a refusal changes nothing.
-    pub(super) fn line_through_points(&mut self, names: &[String]) -> Result<String, String> {
-        if !self.sel_points.is_empty() {
-            return Err("control points are not implemented yet".into());
-        }
+    /// The points LineThroughPt and PlaneThroughPt fit through: the selected control
+    /// points, then each named point object, point cloud point and mesh vertex, without
+    /// repeats (reference help: "point objects, control points, mesh vertices, or a point
+    /// cloud"). An object whose control points are selected gives those points only.
+    pub(super) fn fit_input_points(&self, names: &[String]) -> Result<Vec<P3>, String> {
         let mut points: Vec<P3> = Vec::new();
+        let add = |p: P3, points: &mut Vec<P3>| {
+            if !points.contains(&p) {
+                points.push(p);
+            }
+        };
+        for (id, k) in &self.sel_points {
+            if let Some(&p) = self.document_control_points(id).get(*k) {
+                add(p, &mut points);
+            }
+        }
         for n in names {
             let Some(o) = self.scene.doc.objects.iter().find(|o| &o.id_string() == n) else {
                 return Err(format!("no object named '{n}'"));
             };
-            let label = self.label_of(hd::Id(o.id));
+            if self.sel_points.iter().any(|(id, _)| id == &o.id) {
+                continue;
+            }
             match &o.geometry {
-                Geometry::Point(p) => {
-                    if !points.contains(p) {
-                        points.push(*p);
-                    }
+                Geometry::Point(p) => add(*p, &mut points),
+                Geometry::Points(cloud) => cloud.iter().for_each(|p| add(*p, &mut points)),
+                Geometry::Mesh { vertices, .. } => {
+                    vertices.iter().for_each(|p| add(*p, &mut points))
                 }
-                Geometry::Mesh { .. } => {
-                    return Err(format!(
-                        "'{label}' is a mesh; mesh vertices are not implemented yet"
-                    ))
+                _ => {
+                    let label = self.label_of(hd::Id(o.id));
+                    return Err(format!("'{label}' is not a point object"));
                 }
-                _ => return Err(format!("'{label}' is not a point object")),
             }
         }
+        Ok(points)
+    }
+
+    /// Adds the fitted line as one object in one Undo step; a refusal changes nothing.
+    pub(super) fn line_through_points(&mut self, names: &[String]) -> Result<String, String> {
+        let points = self.fit_input_points(names)?;
         let fit = line_fit::fit_line(&points).map_err(|code| match code {
             line_fit::ERR_TOO_FEW => "at least two distinct point objects are required",
             line_fit::ERR_COINCIDENT => "all points coincide",
@@ -174,37 +190,52 @@ mod tests {
     }
 
     #[test]
-    fn control_points_and_mesh_vertices_are_refused_as_not_implemented() {
-        let mut a = with_points(&["0,0,0", "1,0,0"]);
-        typed(&mut a, "Line\n0,5,0\n1,5,0\n");
-        typed(
-            &mut a,
-            "MeshBox\nXCount=2\nYCount=3\nZCount=4\n0,0,0\n2,3,0\n4\n",
-        );
-        a.scene.selected = vec![2];
+    fn control_points_mesh_vertices_and_point_clouds_are_fitted() {
+        // Control points of a line along Y at x=5: the line itself, not the object.
+        let mut a = app();
+        typed(&mut a, "Line\n5,0,0\n5,4,0\n");
+        a.scene.selected = vec![0];
         a.sync();
         typed(&mut a, "PointsOn\n");
         a.scene.selected.clear();
-        a.sel_points = vec![(a.scene.doc.objects[2].id, 0)];
+        a.sel_points = vec![
+            (a.scene.doc.objects[0].id, 0),
+            (a.scene.doc.objects[0].id, 1),
+        ];
         typed(&mut a, "LineThroughPt\n");
-        assert!(
-            said(
-                &a,
-                "control points are not implemented yet; nothing changed"
-            ),
-            "{:?}",
-            a.hud.cmd.transcript()
-        );
-        a.sel_points.clear();
-        a.scene.selected = vec![0, 1, 3];
+        assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript());
+        assert_eq!(ends(&line_of(&a, 1)), [[5.0, 0.0, 0.0], [5.0, 4.0, 0.0]]);
+        // Mesh vertices: a 4x1x1 box, fitted along its long axis through the centroid.
+        let mut a = app();
+        typed(&mut a, "MeshBox\n0,0,0\n4,1,0\n1\n1\n1\n1\n");
+        a.scene.selected = vec![0];
         a.sync();
         typed(&mut a, "LineThroughPt\n");
-        assert!(
-            said(&a, "mesh vertices are not implemented yet; nothing changed"),
-            "{:?}",
-            a.hud.cmd.transcript()
-        );
-        assert_eq!(a.scene.doc.objects.len(), 4);
+        assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript());
+        let [s, e] = ends(&line_of(&a, 1));
+        near(s, [0.0, 0.5, 0.5], 1e-12);
+        near(e, [4.0, 0.5, 0.5], 1e-12);
+        // A point cloud.
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        let cloud = vec![[0.0, 0.0, 1.0], [0.0, 0.0, 3.0]];
+        let archive = narwhal_host_document::build::point_cloud(&cloud, None, None).unwrap();
+        a.history.authority.as_mut().unwrap().pending_archives = vec![archive].into();
+        a.history
+            .replace(&mut a.scene.doc, &[], vec![Geometry::Points(cloud)], [0; 4])
+            .unwrap();
+        a.history
+            .authority
+            .as_mut()
+            .unwrap()
+            .pending_archives
+            .clear();
+        a.sync();
+        a.scene.selected = vec![0];
+        a.sync();
+        typed(&mut a, "LineThroughPt\n");
+        assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript());
+        assert_eq!(ends(&line_of(&a, 1)), [[0.0, 0.0, 1.0], [0.0, 0.0, 3.0]]);
     }
 
     #[test]
