@@ -302,6 +302,63 @@ fn deviation(lines: &[Taken]) -> Option<f64> {
     bound.is_finite().then_some(bound)
 }
 
+/// A net reduced knot line by knot line, and what the reductions cost.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reduced {
+    pub net: Net,
+    /// Knot lines taken out per direction.
+    pub removed: [usize; 2],
+    /// Sum of the per-removal deviation bounds: no point of the reduced net is
+    /// farther than this from the original at the same parameters.
+    pub bound: f64,
+}
+
+/// Greedy reduction (the REDUCE route of Merge Patches): repeatedly take out
+/// the interior knot line whose removal bound is smallest, while the
+/// accumulated bound stays within `tolerance`. Each bound is the rigorous one
+/// of [`remove_line`], so the result is never farther than `bound` from the
+/// input at equal parameters; lines the shape needs stay. `None` for a
+/// malformed net or a negative/non-finite tolerance.
+pub fn reduce_to_tolerance(net: &Net, tolerance: f64) -> Option<Reduced> {
+    if !tolerance.is_finite() || tolerance < 0.0 || !net.valid() {
+        return None;
+    }
+    let mut cur = net.clone();
+    let mut removed = [0usize; 2];
+    let mut bound = 0.0f64;
+    loop {
+        let mut best: Option<(usize, RemovedLine)> = None;
+        for d in 0..2 {
+            let Some(lines) = interior_lines(&cur, d) else {
+                continue;
+            };
+            for t in lines {
+                let Some(r) = remove_line(&cur, d, t) else {
+                    continue;
+                };
+                if bound + r.deviation <= tolerance
+                    && best.as_ref().is_none_or(|(_, b)| r.deviation < b.deviation)
+                {
+                    best = Some((d, r));
+                }
+            }
+        }
+        match best {
+            Some((d, r)) => {
+                bound += r.deviation;
+                removed[d] += 1;
+                cur = r.net;
+            }
+            None => break,
+        }
+    }
+    Some(Reduced {
+        net: cur,
+        removed,
+        bound,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -728,5 +785,48 @@ mod tests {
             assert_eq!(interior_lines(&bad, 0), None);
             assert_eq!(remove_line(&bad, 0, 1.0), None);
         }
+    }
+
+    #[test]
+    fn inserted_lines_reduce_back_to_the_original() {
+        let first = net(false);
+        let mut more = with_line(&first, 0, 0.3);
+        more = with_line(&more, 0, 2.2);
+        more = with_line(&more, 1, 0.7);
+        more = with_line(&more, 1, 3.1);
+        let r = reduce_to_tolerance(&more, 1e-9).unwrap();
+        assert_eq!(r.removed, [2, 2], "{:?}", r.removed);
+        assert_eq!((r.net.count, &r.net.knots), (first.count, &first.knots));
+        assert!(r.bound < 1e-9, "{}", r.bound);
+        assert!(surfaces_apart(&first, &r.net) < 1e-9);
+    }
+
+    #[test]
+    fn needed_lines_stay_at_a_tight_tolerance() {
+        let first = net(false);
+        let r = reduce_to_tolerance(&first, 1e-6).unwrap();
+        assert_eq!(r.removed, [0, 0]);
+        assert_eq!(r.net.cvs, first.cvs);
+        assert_eq!(r.bound, 0.0);
+    }
+
+    #[test]
+    fn a_loose_tolerance_removes_and_the_bound_holds() {
+        let first = net(false);
+        let r = reduce_to_tolerance(&first, 1e3).unwrap();
+        assert!(r.removed[0] + r.removed[1] > 0, "{:?}", r.removed);
+        assert!(r.bound <= 1e3);
+        let real = surfaces_apart(&first, &r.net);
+        assert!(real <= r.bound + 1e-9, "{real} > {}", r.bound);
+    }
+
+    #[test]
+    fn reduction_refuses_bad_input() {
+        let first = net(false);
+        assert!(reduce_to_tolerance(&first, -1.0).is_none());
+        assert!(reduce_to_tolerance(&first, f64::NAN).is_none());
+        let mut bad = first.clone();
+        bad.knots[0].pop();
+        assert!(reduce_to_tolerance(&bad, 1.0).is_none());
     }
 }
