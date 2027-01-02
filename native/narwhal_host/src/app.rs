@@ -109,6 +109,9 @@ mod sphere_tangent;
 // ThicknessAnalysis / ThicknessAnalysisOff (#1864): `shape_cmds`, `thickness`.
 // SplitRefitSurface (#1890), FixedLengthCrvEdit (#1861), Splop (#1880): `step_cmds`.
 mod edge_continuity;
+mod edit_light;
+#[cfg(test)]
+mod edit_light_tests;
 #[cfg(all(test, feature = "exact"))]
 mod exact_bg_tests;
 mod exactcmds;
@@ -1646,6 +1649,9 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "Spotlight",
     "SetViewToSpotlight",
     "SetSpotlightToView",
+    // EditLightByLooking (#1972), EditLightByHighlight (#99): `edit_light`.
+    "EditLightByLooking",
+    "EditLightByHighlight",
     "Group",
     "Ungroup",
     "Explode",
@@ -2706,6 +2712,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "spotlight",
     "setviewtospotlight",
     "setspotlighttoview",
+    "editlightbylooking",
+    "editlightbyhighlight",
     "tracepicture",
     "triangulatemesh",
     "tweencurves",
@@ -6843,6 +6851,10 @@ impl App {
         // was "Unknown command" while `TruncatedCone` ran.
         let normal = normalize_command_prefix(line);
         let line = normal.as_str();
+        // EditLightByLooking gives the view back before another command uses it.
+        if self.looks_through_light() {
+            let _ = self.shapec_cancel();
+        }
         // A command ends a running Turntable or Shade (#1578, #1579).
         let _ = self.view_session_end();
         // A command starts: the view change before it is one UndoView entry.

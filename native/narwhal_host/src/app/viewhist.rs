@@ -78,6 +78,21 @@ pub(super) struct ViewHistory {
     last_wheel: Option<Instant>,
 }
 
+/// A view as it was, with its history, for a command that gives the view back.
+#[derive(Clone, Debug)]
+pub(super) struct ViewMark {
+    /// The pane ([`crate::View::id`]) and the document generation.
+    id: u64,
+    generation: u64,
+    pose: Pose,
+    track: Option<Track>,
+}
+
+/// Whether two cameras show the same view (their pixel rectangles and CPlanes aside).
+pub(super) fn same_view(a: &Camera, b: &Camera) -> bool {
+    Pose::of(a) == Pose::of(b)
+}
+
 fn view_changed() -> Changed {
     Changed {
         redraw: true,
@@ -116,6 +131,42 @@ impl App {
                 None => t.settled = Some(now),
                 _ => {}
             }
+        }
+    }
+
+    /// View `k` as it is now, for [`App::view_return`].
+    pub(super) fn view_mark(&self, k: usize) -> ViewMark {
+        ViewMark {
+            id: self.scene.views[k].id,
+            generation: self.generation,
+            pose: Pose::of(&self.scene.views[k].camera),
+            track: self.view_hist.tracks.get(k).cloned(),
+        }
+    }
+
+    /// The marked view, unless it was closed or another document is open.
+    pub(super) fn view_of_mark(&self, m: &ViewMark) -> Option<&crate::View> {
+        (m.generation == self.generation)
+            .then(|| self.scene.views.iter().find(|v| v.id == m.id))
+            .flatten()
+    }
+
+    /// The marked view goes back; what happened to it in between is in no history.
+    pub(super) fn view_return(&mut self, m: &ViewMark) {
+        if self.view_of_mark(m).is_none() {
+            return;
+        }
+        let Some(k) = self.scene.views.iter().position(|v| v.id == m.id) else {
+            return;
+        };
+        m.pose.apply(&mut self.scene.views[k].camera);
+        let same_panes = self.view_hist.tracks.len() == self.scene.views.len();
+        if let (Some(t), Some(was), true) = (
+            self.view_hist.tracks.get_mut(k),
+            m.track.clone(),
+            same_panes,
+        ) {
+            *t = was;
         }
     }
 

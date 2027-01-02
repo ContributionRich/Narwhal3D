@@ -349,6 +349,17 @@ pub fn planes_clipping(doc: &crate::document::Document, k: usize) -> Vec<[u8; 16
         .collect()
 }
 
+/// The planes the renderer clips pane `k` with.
+pub(crate) fn clips_of_view(
+    doc: &crate::document::Document,
+    k: usize,
+) -> impl Iterator<Item = &Clip> {
+    doc.clips
+        .iter()
+        .take(crate::render::MAX_CLIPS)
+        .filter(move |c| clips_view(doc, c, k))
+}
+
 /// The plane equations clipping pane `k`.
 pub fn view_clips(doc: &crate::document::Document, k: usize) -> Vec<[f64; 4]> {
     doc.clips

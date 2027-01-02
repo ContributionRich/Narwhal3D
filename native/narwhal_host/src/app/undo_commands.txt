@@ -500,6 +500,8 @@ edit Spotlight;0,0,0;3;0,0,4
 view PointLight;1,2,3 >> SelLight
 view Spotlight;0,0,0;3;0,0,4 >> +*;SetViewToSpotlight
 edit Spotlight;0,0,0;3;0,0,4 >> +*;SetSpotlightToView
+view Spotlight;0,0,0;3;0,0,4 >> +*;EditLightByLooking;
+edit Plane;20,20,0;24,24,0;PointLight;23,22,4 >> +*;EditLightByHighlight;22,22,0
 exact ExtractSrf;@0,-2,3;
 exact +Box1;DupFaceBorder
 exact +Box1;Contour;0,0,0;5,0,0;1

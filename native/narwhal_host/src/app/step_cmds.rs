@@ -112,6 +112,9 @@ pub(super) enum Ask {
     Light,
     /// ClippingPlane AroundCurve: the curve.
     ClipCurve,
+    /// `edit_light`: the view looks through the light; the highlight's point.
+    Look,
+    Highlight,
 }
 
 #[derive(Clone, Debug)]
@@ -155,6 +158,9 @@ pub(super) struct State {
     pub(super) flc_drags: usize,
     /// Splop: the reference sphere's radius (its centre and the pick are `points`).
     pub(super) reference: f64,
+    /// EditLightByLooking: the light the view looks through; EditLightByHighlight: its light.
+    pub(super) look: Option<super::edit_light::Look>,
+    pub(super) edit_light: Option<hd::Id>,
 }
 
 impl Default for State {
@@ -188,6 +194,8 @@ impl Default for State {
             flc_t: 0.0,
             flc_drags: 0,
             reference: 1.0,
+            look: None,
+            edit_light: None,
         }
     }
 }
@@ -518,7 +526,7 @@ pub(super) fn prompt(name: &str, st: &State, s: &Sticky) -> String {
         ),
         Ask::From => format!("Point to move from {}", move_opts()),
         Ask::To => format!("Point to move to {}", move_opts()),
-        Ask::Special(_) | Ask::Light | Ask::ClipCurve => String::new(),
+        Ask::Special(_) | Ask::Light | Ask::ClipCurve | Ask::Look | Ask::Highlight => String::new(),
     }
 }
 
@@ -530,8 +538,9 @@ pub(super) fn kind(ask: &Ask) -> StepKind {
         | Ask::EdgeSrf
         | Ask::Face
         | Ask::Light
-        | Ask::ClipCurve => StepKind::Objects,
-        Ask::CountU | Ask::CountV => StepKind::Number,
+        | Ask::ClipCurve
+        | Ask::Highlight => StepKind::Objects,
+        Ask::CountU | Ask::CountV | Ask::Look => StepKind::Number,
         Ask::Preview => StepKind::Name,
         _ => StepKind::Point,
     }
@@ -836,6 +845,10 @@ impl App {
                     };
                 self.step_say(msg)
             }
+            Ask::Look if word.is_empty() => self.look_done(),
+            Ask::Look => self.step_say(format!(
+                "{name}: {word}: navigate the view, then press Enter"
+            )),
             Ask::EdgePt if word.is_empty() => self.orient_edge_finish(),
             Ask::Hole if word.is_empty() && name == "PlaceHole" => self.place_hole_finish(),
             Ask::Hole if word.is_empty() => self.revolved_hole_finish(),
@@ -953,7 +966,8 @@ impl App {
                 };
                 self.step_object(id, near)
             }
-            Ask::CountU | Ask::CountV | Ask::Preview => Changed::default(),
+            Ask::CountU | Ask::CountV | Ask::Preview | Ask::Look => Changed::default(),
+            Ask::Highlight => self.highlight_click(x, y),
             // Where the pick ray meets the face under the cursor.
             Ask::Face => {
                 let hit = self.face_hit(x, y).and_then(|(id, _, t)| {
@@ -1186,6 +1200,7 @@ impl App {
                 st.ask = Ask::Direction;
             }
             Ask::Direction => return self.bounce_run(p),
+            Ask::Highlight => return self.highlight_typed(p),
             Ask::Next => {
                 // Help AutoClose: a pick near the curve's other end closes it (the closing
                 // pick is not kept). OURS: "near" is the document tolerance.
