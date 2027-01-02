@@ -621,6 +621,7 @@ impl Content {
 #[rustfmt::skip]
 const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("File", "", "igesexport", "Export IGES..."),
+    ("File", "", "saveastemplate", "Save as Template..."),
     ("Dimension", "", "setcurrentannotationstyle", "Set Current Annotation Style"),
     ("Edit", "", "repeat", "Repeat Last Command"),
     ("Edit", "", "setlinetype", "Set Linetype"),
