@@ -470,6 +470,8 @@ pub struct App {
     objc_sticky: narwhal_command_core::object_cmds::Sticky,
     /// FilletCorners / RemapCPlane / MakeHole (`shape_cmds`).
     shapec: Option<shape_cmds::Running>,
+    /// A Patch/BlendSrf build in flight: its record to store on publish.
+    pub(super) pending_patch: Option<patch::PendingPatch>,
     shapec_sticky: shape_cmds::Sticky,
     /// MakeHole: the cut solid's layer, for its result (set when the cut starts).
     shapec_layer: Option<narwhal_host_document::Id>,
@@ -3174,6 +3176,7 @@ impl App {
             objc: None,
             objc_sticky: Default::default(),
             shapec: None,
+            pending_patch: None,
             shapec_sticky: Default::default(),
             shapec_layer: None,
             roundh_sticky: Default::default(),
@@ -9922,6 +9925,9 @@ impl App {
                     if near && t - t0 <= 0.5 {
                         self.last_pick = (0.0, [f64::NAN; 2]);
                         if let Some(c) = self.edit_text_on_double_click() {
+                            return c;
+                        }
+                        if let Some(c) = self.edit_patch_on_double_click() {
                             return c;
                         }
                     }

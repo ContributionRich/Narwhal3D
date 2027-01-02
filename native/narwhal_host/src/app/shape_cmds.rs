@@ -190,6 +190,9 @@ pub(super) struct Running {
     /// Patch (Method=LoopFill/Square): picked surface edges as (object id,
     /// OCCT edge index), clicked or preselected before the command.
     pub(super) edges: Vec<(String, u32)>,
+    /// Patch edit mode (double-click): the surface being edited (object id
+    /// string); building replaces it instead of adding a new surface.
+    pub(super) edit_target: Option<String>,
     /// ArraySrf / Bounce / ContinueCurve / MoveCrv: their step state.
     pub(super) step: super::step_cmds::State,
     /// RemapCPlane: the source CPlane (active when the command started).
@@ -895,6 +898,7 @@ impl App {
             stage,
             picked,
             edges: edges_seed,
+            edit_target: None,
             source: self.scene.camera().cplane,
             copy: false,
             solid,
@@ -1248,6 +1252,7 @@ impl App {
             stage,
             picked: if takes_objects { picked } else { Vec::new() },
             edges: Vec::new(),
+            edit_target: None,
             source: self.scene.camera().cplane,
             copy: false,
             solid: None,

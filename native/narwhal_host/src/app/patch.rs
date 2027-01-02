@@ -40,6 +40,9 @@ pub(super) struct Sticky {
     pub v: u32,
     /// Square degree override (None = Auto from the continuity).
     pub degree: Option<u8>,
+    /// Two-edge blend: meet the other corners of the two chains instead
+    /// of the nearer pairing.
+    pub reverse_pairing: bool,
     pub tangency: bool,
     pub trim: bool,
     pub start: bool,
@@ -74,6 +77,7 @@ impl Default for Sticky {
             u: 10,
             v: 10,
             degree: None,
+            reverse_pairing: false,
             tangency: false,
             trim: true,
             start: false,
@@ -113,7 +117,7 @@ fn options(s: &Sticky) -> String {
     format!(
         "( SamplePointSpacing={} USpans={} VSpans={} Stiffness={} AdjustTangency={} \
          AutomaticTrim={} StartingSurface={} PreserveEdges={} DeleteInput={} Method={} \
-         Continuity={} ContinuityA={} ContinuityB={} BulgeA={} BulgeB={} ToolWindow={} Degree={} )",
+         Continuity={} ContinuityA={} ContinuityB={} BulgeA={} BulgeB={} ToolWindow={} Degree={} ReversePairing={} )",
         s.spacing
             .map(narwhal_pure_core::coords_message::py_format_g)
             .unwrap_or_else(|| "Auto".into()),
@@ -138,7 +142,8 @@ fn options(s: &Sticky) -> String {
         yes(s.tool_window),
         s.degree
             .map(|d| d.to_string())
-            .unwrap_or_else(|| "Auto".into())
+            .unwrap_or_else(|| "Auto".into()),
+        yes(s.reverse_pairing)
     )
 }
 
@@ -235,6 +240,7 @@ pub(super) fn option(word: &str, s: &mut Sticky) -> Result<(), String> {
                 }
             },
         },
+        "reversepairing" => s.reverse_pairing = flag(s.reverse_pairing)?,
         "adjusttangency" => s.tangency = flag(s.tangency)?,
         "automatictrim" => s.trim = flag(s.trim)?,
         "startingsurface" => s.start = flag(s.start)?,
@@ -827,8 +833,17 @@ impl App {
         };
         let (names, edges) = (run.picked.clone(), run.edges.clone());
         let key = format!(
-            "{names:?}|{edges:?}|{}|{}|{:?}|{:?}|{:?}|{:?}|{}|{}|{:?}",
-            s.method, s.continuity, s.cont_a, s.cont_b, s.bulge_a, s.bulge_b, s.u, s.v, s.degree
+            "{names:?}|{edges:?}|{}|{}|{:?}|{:?}|{:?}|{:?}|{}|{}|{:?}|{}",
+            s.method,
+            s.continuity,
+            s.cont_a,
+            s.cont_b,
+            s.bulge_a,
+            s.bulge_b,
+            s.u,
+            s.v,
+            s.degree,
+            s.reverse_pairing
         );
         if self.hud.patch_preview_key.as_deref() == Some(key.as_str()) {
             return;
@@ -892,6 +907,89 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Double-click on a recorded Patch/BlendSrf surface: reopen it in
+    /// edit mode with its recorded options and inputs (live preview
+    /// included); Enter rebuilds and replaces it, Esc cancels leaving
+    /// it untouched. Inputs that no longer exist refuse by name.
+    pub(super) fn edit_patch_on_double_click(&mut self) -> Option<Changed> {
+        let ids = self.selected_ids();
+        if ids.len() != 1 {
+            return None;
+        }
+        let target = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| narwhal_host_document::Id(o.id) == ids[0])?;
+        let target_name = target.id_string();
+        let rec = self.scene.doc.patch_records.get(&target_name)?.clone();
+        for n in rec.names.iter().chain(rec.edges.iter().map(|e| &e.0)) {
+            if !self.scene.doc.objects.iter().any(|o| o.id_string() == *n) {
+                self.hud.cmd.message(format!(
+                    "Patch: cannot edit {target_name}: input {n} is no longer in the document"
+                ));
+                return Some(Changed {
+                    redraw: true,
+                    ..Default::default()
+                });
+            }
+        }
+        {
+            let s = &mut self.shapec_sticky.patch;
+            s.method = rec.method;
+            s.continuity = rec.continuity;
+            s.cont_a = rec.cont_a;
+            s.cont_b = rec.cont_b;
+            s.bulge_a = rec.bulge_a;
+            s.bulge_b = rec.bulge_b;
+            s.u = rec.u;
+            s.v = rec.v;
+            s.degree = rec.degree;
+            s.reverse_pairing = rec.reverse_pairing;
+            s.blend_srf = rec.blend_srf;
+        }
+        let keys: Vec<u128> = rec
+            .names
+            .iter()
+            .filter_map(|n| {
+                self.scene
+                    .doc
+                    .objects
+                    .iter()
+                    .position(|o| o.id_string() == *n)
+                    .map(|i| i as u128)
+            })
+            .collect();
+        self.set_selected(&keys);
+        self.sel_parts = rec
+            .edges
+            .iter()
+            .filter_map(|(n, e)| {
+                self.scene
+                    .doc
+                    .objects
+                    .iter()
+                    .find(|o| o.id_string() == *n)
+                    .map(|o| {
+                        (
+                            u128::from_le_bytes(o.id),
+                            narwhal_host_select::PartKind::Edge,
+                            *e,
+                        )
+                    })
+            })
+            .collect();
+        let c = self.shapec_command(if rec.blend_srf { "BlendSrf" } else { "Patch" })?;
+        if let Some(run) = &mut self.shapec {
+            run.edit_target = Some(target_name.clone());
+        }
+        self.hud.cmd.message(format!(
+            "Patch: editing {target_name} - Enter rebuilds, Esc cancels"
+        ));
+        Some(c)
     }
 
     /// A press on the tool window (window pixels, y down): handled here and
@@ -1054,6 +1152,13 @@ fn bulge_word(key: &str, cur: Option<f64>, d: f64) -> String {
     )
 }
 
+/// A Patch build in flight: the record to store on its created object
+/// (and the edited surface it replaces, when editing by double-click).
+pub(super) struct PendingPatch {
+    pub(super) record: crate::document::PatchRecord,
+    pub(super) edit_target: Option<String>,
+}
+
 /// Classified Patch inputs: JSON profiles of the picked objects.
 struct PatchInputs {
     curves: Vec<Value>,
@@ -1095,6 +1200,9 @@ fn patch_method_input(
             input["degree_u"] = json!(d);
             input["degree_v"] = json!(d);
         }
+    }
+    if s.reverse_pairing {
+        input["reverse_pairing"] = json!(true);
     }
     if let Some(ba) = s.bulge_a {
         input["bulge_a"] = json!(ba);
@@ -1320,6 +1428,7 @@ impl App {
     ) -> Changed {
         let what = "Patch";
         let s = self.shapec_sticky.patch.clone();
+        let edit_target = self.shapec.as_ref().and_then(|r| r.edit_target.clone());
         let ins = match self.patch_classify(&names) {
             Ok(x) => x,
             Err(e) => return self.shapec_hole_end(e),
@@ -1393,6 +1502,25 @@ impl App {
             let color = color.unwrap_or(crate::edit::DEFAULT_COLOR);
             let continuity = s.continuity;
             let square = s.method == 2;
+            let remove_edit: Vec<String> = edit_target.clone().into_iter().collect();
+            self.pending_patch = Some(PendingPatch {
+                record: crate::document::PatchRecord {
+                    names: names.clone(),
+                    edges: edges.clone(),
+                    method: s.method,
+                    continuity: s.continuity,
+                    cont_a: s.cont_a,
+                    cont_b: s.cont_b,
+                    bulge_a: s.bulge_a,
+                    bulge_b: s.bulge_b,
+                    u: s.u,
+                    v: s.v,
+                    degree: s.degree,
+                    reverse_pairing: s.reverse_pairing,
+                    blend_srf: s.blend_srf,
+                },
+                edit_target: edit_target.clone(),
+            });
             let build: super::boolean_bg::Build = Box::new(move || {
                 let (bytes, report) = if square {
                     fit_square(&input).map_err(|e| format!("{what}: {e}. Nothing was changed."))?
@@ -1403,7 +1531,7 @@ impl App {
                 let face = super::intersect::native_master_recipe(&bytes);
                 Ok(super::boolean_bg::Built {
                     made: vec![super::exact_solid(what, face)?],
-                    remove: Vec::new(),
+                    remove: remove_edit,
                     color,
                     extra: None,
                     suffix: Some(if square {
@@ -1473,6 +1601,10 @@ mod tests {
         option("Degree=Auto", &mut s).unwrap();
         assert_eq!(s.degree, None);
         assert!(option("Degree=9", &mut s).is_err());
+        option("ReversePairing=On", &mut s).unwrap();
+        assert!(s.reverse_pairing);
+        option("ReversePairing", &mut s).unwrap();
+        assert!(!s.reverse_pairing);
         assert!(
             prompt(&s, true, 0).contains("USpans=Auto "),
             "{}",
@@ -2125,6 +2257,100 @@ mod tests {
         assert_eq!(a.shapec_sticky.patch.degree, None);
         click_act(&mut a, crate::ui::PatchToolAct::DegreeMinus);
         assert_eq!(a.shapec_sticky.patch.degree, Some(7));
+    }
+
+    /// Double-click edit: a recorded LoopFill surface reopens with its
+    /// recorded options/inputs; rebuilding replaces it (same count, new
+    /// record under the new object) instead of adding another surface.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn patch_surface_double_click_edit_rebuilds_in_place() {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        typed(&mut a, "Box\n0,0,0\n10,10,0\n10\n");
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            1,
+            "{}",
+            a.hud.cmd.transcript().join(" | ")
+        );
+        let oid = a.scene.doc.objects[0].id;
+        let d = a.scene.exact.get(&oid).expect("displayed exact box");
+        let mut seeded = 0usize;
+        for (line, edge) in d.edges.iter().zip(&d.edge_ids) {
+            let top = line.iter().all(|p| (p[2] - 10.0).abs() < 1e-9);
+            let perimeter = line.iter().all(|p| {
+                (p[0].abs() < 1e-9 || (p[0] - 10.0).abs() < 1e-9)
+                    && (p[1].abs() < 1e-9 || (p[1] - 10.0).abs() < 1e-9)
+            });
+            let spans = line.iter().any(|p| p[0].abs() < 1e-9)
+                && line.iter().any(|p| (p[0] - 10.0).abs() < 1e-9)
+                || line.iter().any(|p| p[1].abs() < 1e-9)
+                    && line.iter().any(|p| (p[1] - 10.0).abs() < 1e-9);
+            if top && perimeter && spans {
+                a.sel_parts.push((
+                    u128::from_le_bytes(oid),
+                    narwhal_host_select::PartKind::Edge,
+                    *edge,
+                ));
+                seeded += 1;
+            }
+        }
+        assert_eq!(seeded, 4, "top edges seeded");
+        typed(&mut a, "Patch\nMethod=LoopFill\nContinuity=G0\n\n");
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            2,
+            "{}",
+            a.hud.cmd.transcript().join(" | ")
+        );
+        let created = a.scene.doc.objects[1].id_string();
+        let rec = a
+            .scene
+            .doc
+            .patch_records
+            .get(&created)
+            .expect("record stored on build");
+        assert_eq!(rec.method, 1);
+        assert_eq!(rec.continuity, 0);
+        assert_eq!(rec.edges.len(), 4);
+        // Select only the created surface and reopen it for editing.
+        a.set_selected(&[1]);
+        a.sel_parts.clear();
+        assert!(a.edit_patch_on_double_click().is_some(), "edit opens");
+        assert_eq!(a.shapec_sticky.patch.method, 1);
+        assert_eq!(a.shapec_sticky.patch.continuity, 0);
+        assert_eq!(
+            a.shapec.as_ref().and_then(|r| r.edit_target.as_deref()),
+            Some(created.as_str())
+        );
+        // Change an option and rebuild: replaces, does not add.
+        typed(&mut a, "USpans=12\n\n");
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            2,
+            "{}",
+            a.hud.cmd.transcript().join(" | ")
+        );
+        assert!(
+            !a.scene.doc.patch_records.contains_key(&created),
+            "records={:?} objects={} transcript={:?}",
+            a.scene.doc.patch_records.keys().collect::<Vec<_>>(),
+            a.scene.doc.objects.len(),
+            a.hud
+                .cmd
+                .transcript()
+                .iter()
+                .rev()
+                .take(6)
+                .collect::<Vec<_>>()
+        );
+        let replaced = a.scene.doc.objects[1].id_string();
+        assert_ne!(replaced, created);
+        assert_eq!(
+            a.scene.doc.patch_records.get(&replaced).map(|r| r.u),
+            Some(12)
+        );
     }
 
     /// Method=LoopFill refuses picked points by name and changes nothing.

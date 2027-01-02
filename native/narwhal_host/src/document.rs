@@ -102,6 +102,26 @@ impl Object {
 /// A viewport id and a display mode id, as an object stores them.
 pub type ViewMode = ([u8; 16], [u8; 16]);
 
+/// A Patch/BlendSrf surface's rebuild inputs and options, recorded at
+/// build time so a double-click can reopen it for editing (session
+/// state, keyed by the created object's id string).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PatchRecord {
+    pub names: Vec<String>,
+    pub edges: Vec<(String, u32)>,
+    pub method: u8,
+    pub continuity: u8,
+    pub cont_a: Option<u8>,
+    pub cont_b: Option<u8>,
+    pub bulge_a: Option<f64>,
+    pub bulge_b: Option<f64>,
+    pub u: u32,
+    pub v: u32,
+    pub degree: Option<u8>,
+    pub reverse_pairing: bool,
+    pub blend_srf: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Document {
     pub objects: Vec<Object>,
@@ -110,6 +130,9 @@ pub struct Document {
     pub locked: std::collections::BTreeSet<[u8; 16]>,
     /// Picture objects (the Picture command): the image each shows on its rectangle.
     pub pictures: std::collections::BTreeMap<[u8; 16], std::sync::Arc<Picture>>,
+    /// Patch/BlendSrf surfaces' rebuild inputs+options, by created object
+    /// id string (double-click edit source; session state).
+    pub patch_records: std::collections::BTreeMap<String, PatchRecord>,
     /// The exact master of each recipe shown when the whole display was last read from the
     /// document: checked to be what the recipe builds, and shared with the document. A
     /// display made from it needs no replay (#1266); a recipe not in here is replayed.

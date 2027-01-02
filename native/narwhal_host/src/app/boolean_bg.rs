@@ -628,7 +628,23 @@ impl App {
         if let Some(a) = self.history.authority.as_mut() {
             a.prepared_solids.clear();
         }
-        let names = made?;
+        let names = match made {
+            Ok(names) => {
+                if let Some(p) = self.pending_patch.take() {
+                    if let Some(old) = &p.edit_target {
+                        self.scene.doc.patch_records.remove(old);
+                    }
+                    if let Some(first) = names.first() {
+                        self.scene.doc.patch_records.insert(first.clone(), p.record);
+                    }
+                }
+                names
+            }
+            Err(e) => {
+                self.pending_patch = None;
+                return Err(e);
+            }
+        };
         if let Some(m) = built.extra {
             self.hud.cmd.message(m);
         }
@@ -657,6 +673,7 @@ impl App {
     /// Esc while a host-run command's exact work computes: the result is discarded and
     /// the command ends; nothing changes.
     fn host_job_cancelled(&mut self, cmd: HostCmd) -> Changed {
+        self.pending_patch = None;
         let msg = format!("{} cancelled: nothing changed", cmd.name());
         match cmd {
             HostCmd::MakeHole
