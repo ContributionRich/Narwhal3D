@@ -663,6 +663,7 @@ edit Line;1,10,0;1,13,0 >> SplitRefitSurface;#Sheet1;#*
 edit Curve;40,5,0;41,6,0;42,5,0;43,6,0; >> FixedLengthCrvEdit;#*;41.5,5.5,0;41.5,7,0;
 exact Box;50,0,0;51,1,0;1 >> +*;Splop;Copy=No;50.5,0.5,0;1;#Sheet1;1,11,0;1
 edit Match;#Curve1;#Arc1
+edit Match;#Curve1;AverageCurves=Yes;Join=Yes;#Arc1
 edit OrientCrvToEdge;#Curve1;@1.5,10.05,0;1,10,0;2,10,0;
 exact Circle;30,0,0;3;=Front;Circle;30,0,0;3;=Top >> Crv2View;#Circle2;#Circle3
 view Layer

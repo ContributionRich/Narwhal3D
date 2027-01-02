@@ -1,26 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Exact curve geometry for Match (#1562) and Crv2View (#1561), run as `step_cmds` steps.
 //!
-//! * Match moves the end control points of a non-rational clamped NURBS curve so its end
-//!   meets the target curve's nearest end with position (G0), tangency (G1) or curvature
-//!   (G2) continuity, from the B-spline end-derivative formulas -- an exact control-point
-//!   edit, never a refit.
+//! * Match moves the end control points of a NURBS curve so that it meets the target
+//!   curve's nearest end with position (G0), tangency (G1) or curvature (G2) continuity:
+//!   pure_core `match_curve`, an exact control-point edit, never a refit.
 //! * Crv2View extrudes each planar curve along its own plane normal (both ways) as exact
 //!   extrusion recipes; the caller sections them with the exact kernel section.
 //!
-//! OURS (flagged): the target point is the target end nearest the matched end; G1 keeps
-//! the distance from the end control point to the next one; G2 keeps the tangential
-//! component of the third control point; a curve needing its far end moved is refused.
+//! OURS (flagged): the target point is the target end nearest the matched end; the rest
+//! is listed in `match_curve`.
 use super::step_geom as sg;
 use crate::document::{NurbsCurve, NurbsSurface};
 use crate::tess::P3;
+use narwhal_pure_core::match_curve as mc;
 use narwhal_pure_core::nearest::Nurbs;
 
 fn sub(a: P3, b: P3) -> P3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-fn add(a: P3, b: P3) -> P3 {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 fn mul(a: P3, k: f64) -> P3 {
     [a[0] * k, a[1] * k, a[2] * k]
@@ -39,59 +35,94 @@ fn len(a: P3) -> f64 {
     dot(a, a).sqrt()
 }
 
-/// The continuity a Match makes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Continuity {
-    Position,
-    Tangency,
-    Curvature,
+pub(super) use mc::Continuity;
+
+/// Continuity and PreserveOtherEnd as words.
+const WORDS: [(Continuity, &str); 3] = [
+    (Continuity::Position, "Position"),
+    (Continuity::Tangency, "Tangency"),
+    (Continuity::Curvature, "Curvature"),
+];
+
+pub(super) fn word(c: Continuity) -> &'static str {
+    WORDS[c as usize].1
 }
 
-impl Continuity {
-    pub(super) fn word(self) -> &'static str {
-        match self {
-            Self::Position => "Position",
-            Self::Tangency => "Tangency",
-            Self::Curvature => "Curvature",
-        }
+pub(super) fn parse(v: &str) -> Option<Continuity> {
+    WORDS
+        .into_iter()
+        .find(|(_, w)| w.eq_ignore_ascii_case(v) || w[..1].eq_ignore_ascii_case(v))
+        .map(|(c, _)| c)
+}
+
+/// PreserveOtherEnd: `None` is an answer too.
+pub(super) fn keep_word(k: Option<Continuity>) -> &'static str {
+    k.map_or("None", word)
+}
+
+pub(super) fn parse_keep(v: &str) -> Option<Option<Continuity>> {
+    if v.eq_ignore_ascii_case("None") || v.eq_ignore_ascii_case("N") {
+        return Some(None);
     }
-    pub(super) fn parse(v: &str) -> Option<Self> {
-        [Self::Position, Self::Tangency, Self::Curvature]
-            .into_iter()
-            .find(|c| c.word().eq_ignore_ascii_case(v) || c.word()[..1].eq_ignore_ascii_case(v))
-    }
+    parse(v).map(Some)
 }
 
 fn view(c: &NurbsCurve) -> Option<Nurbs<'_>> {
     Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
 }
 
-fn reversed(c: &NurbsCurve) -> NurbsCurve {
-    let (knots, cvs) = narwhal_pure_core::nurbs_trim::reversed(&c.knots, &c.cvs);
-    NurbsCurve {
+/// What Match does besides the continuity at the matched end.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Options {
+    pub make: Continuity,
+    pub keep: Option<Continuity>,
+    pub average: bool,
+}
+
+/// The matched curve, the other one where AverageCurves changed it too, and what to say.
+#[derive(Clone, Debug)]
+pub(super) struct Matched {
+    pub curve: NurbsCurve,
+    pub other: Option<NurbsCurve>,
+    /// Knots added to the two curves.
+    pub added: usize,
+    /// The other end of a curve went along (PreserveOtherEnd=None only).
+    pub far_moved: bool,
+}
+
+fn core(c: &NurbsCurve) -> mc::Curve {
+    mc::Curve {
         order: c.order,
-        knots,
-        cvs,
+        knots: c.knots.clone(),
+        cvs: c.cvs.clone(),
         rational: c.rational,
     }
 }
 
-/// `(point, unit tangent leaving the joint INTO the curve, curvature vector)` at the end
-/// of `c` nearest `q`, and whether that end is the start.
-fn end_frame(c: &NurbsCurve, q: P3) -> Result<(P3, P3, P3, bool), String> {
-    let n = view(c).ok_or("the target curve has invalid data")?;
+fn end_point(c: &NurbsCurve, at_start: bool) -> Option<P3> {
+    let n = view(c)?;
     let (a, b) = n.domain();
-    let (pa, pb) = (n.point(a), n.point(b));
-    let at_start = len(sub(pa, q)) <= len(sub(pb, q));
-    let [p, d1, d2] = n.derivatives(if at_start { a } else { b });
-    let s = len(d1);
-    if s <= 1e-14 {
-        return Err("the target curve has no tangent at its end".into());
+    Some(n.point(if at_start { a } else { b }))
+}
+
+fn refused(r: mc::Refusal, o: &Options) -> String {
+    match r {
+        mc::Refusal::Invalid => "a curve has invalid data".into(),
+        mc::Refusal::TargetDirection => "a curve has no tangent at the end to match".into(),
+        mc::Refusal::Direction => "the curve's first two control points coincide".into(),
+        mc::Refusal::Degree => {
+            "Curvature continuity needs a curve of degree 2 or more; ChangeDegree raises it".into()
+        }
+        mc::Refusal::Straight => format!(
+            "a line or polyline with so few points cannot get {} continuity and keep {} at its \
+             other end; raise its degree with ChangeDegree, or use PreserveOtherEnd=None",
+            word(o.make),
+            keep_word(o.keep)
+        ),
+        mc::Refusal::Opposed => {
+            "the two ends point the same way, so there is no direction halfway between them".into()
+        }
     }
-    let t = mul(d1, 1.0 / s);
-    // The curvature vector is the same for either parameter direction.
-    let k = mul(sub(d2, mul(t, dot(d2, t))), 1.0 / (s * s));
-    Ok((p, if at_start { t } else { mul(t, -1.0) }, k, at_start))
 }
 
 /// Match `c`'s start (`at_start`) or end to the end of `target` nearest it.
@@ -99,74 +130,52 @@ pub(super) fn match_end(
     c: &NurbsCurve,
     at_start: bool,
     target: &NurbsCurve,
-    cont: Continuity,
-) -> Result<NurbsCurve, String> {
-    if c.rational {
-        return Err("matching a rational curve is not implemented yet".into());
-    }
-    let p = c.order - 1;
-    let n = c.cvs.len() / 4;
-    let need = match cont {
-        Continuity::Position => 2,
-        Continuity::Tangency => 3,
-        Continuity::Curvature => 4,
-    };
-    if n < need {
-        return Err(format!(
-            "the curve has {n} control points; {} continuity needs {need} so its other \
-             end stays -- inserting knots is not implemented yet",
-            cont.word()
-        ));
-    }
-    if cont == Continuity::Curvature && p < 2 {
-        return Err("Curvature continuity needs a curve of degree 2 or more".into());
-    }
-    // Work on the start: reverse the curve to match its end, and back afterwards.
-    let mut w = if at_start { c.clone() } else { reversed(c) };
-    let k = &w.knots;
-    if p >= 2 && (k[p - 1] - k[0]).abs() > 0.0 {
-        return Err("matching an unclamped (periodic) end is not implemented yet".into());
-    }
-    let here = {
-        let v = view(&w).ok_or("the curve has invalid data")?;
-        v.point(v.domain().0)
-    };
-    let (tp, into, kappa, _) = end_frame(target, here)?;
-    let cv = |w: &NurbsCurve, i: usize| [w.cvs[4 * i], w.cvs[4 * i + 1], w.cvs[4 * i + 2]];
-    let set = |w: &mut NurbsCurve, i: usize, q: P3| {
-        w.cvs[4 * i..4 * i + 3].copy_from_slice(&q);
-        w.cvs[4 * i + 3] = 1.0;
-    };
-    let (p0, p1, p2) = (
-        cv(&w, 0),
-        cv(&w, 1),
-        if n > 2 { cv(&w, 2) } else { [0.0; 3] },
+    o: &Options,
+) -> Result<Matched, String> {
+    let bad = || "a curve has invalid data".to_string();
+    let here = end_point(c, at_start).ok_or_else(bad)?;
+    let (a, b) = (
+        end_point(target, true).ok_or_else(bad)?,
+        end_point(target, false).ok_or_else(bad)?,
     );
-    set(&mut w, 0, tp);
-    if cont != Continuity::Position {
-        // The curve leaves the joint away from the target: opposite its inward tangent.
-        let t = mul(into, -1.0);
-        let l1 = len(sub(p1, p0));
-        if l1 <= 1e-14 {
-            return Err("the curve's first two control points coincide".into());
-        }
-        let q1 = add(tp, mul(t, l1));
-        set(&mut w, 1, q1);
-        if cont == Continuity::Curvature {
-            let k = &w.knots;
-            let (h1, h2, h22) = (k[p] - k[0], k[p + 1] - k[1], k[p] - k[1]);
-            if h1 <= 0.0 || h2 <= 0.0 || h22 <= 0.0 {
-                return Err("the curve's end knots give no curvature".into());
-            }
-            let speed = p as f64 / h1 * l1;
-            let c2 = (p * (p - 1)) as f64 / h22;
-            // perp(C'') = c2 / h2 * perp(P2 - P1) = kappa * |C'|^2.
-            let along = dot(sub(p2, q1), t);
-            let q2 = add(add(q1, mul(t, along)), mul(kappa, speed * speed * h2 / c2));
-            set(&mut w, 2, q2);
-        }
+    let target_start = len(sub(a, here)) <= len(sub(b, here));
+    let say = |r| refused(r, o);
+    let (first, second) = (core(c), core(target));
+    let mut goal = mc::end(&second, target_start).map_err(say)?;
+    if o.average {
+        goal = mc::average(&mc::end(&first, at_start).map_err(say)?, &goal).map_err(say)?;
     }
-    Ok(if at_start { w } else { reversed(&w) })
+    let m = mc::match_end(&first, at_start, &goal, o.make, o.keep).map_err(say)?;
+    let mut out = Matched {
+        curve: back(m.curve),
+        other: None,
+        added: m.added,
+        far_moved: false,
+    };
+    // OURS: a far end that is not kept is said to move from a billionth of the curve on.
+    let moved = |was: &NurbsCurve, now: &NurbsCurve, far: bool| {
+        let d = end_point(was, far).zip(end_point(now, far));
+        d.is_none_or(|(p, q)| len(sub(p, q)) > 1e-9 * span_of(&[was]))
+    };
+    out.far_moved = moved(c, &out.curve, !at_start);
+    if o.average {
+        let m = mc::match_end(&second, target_start, &mc::turned(&goal), o.make, o.keep)
+            .map_err(say)?;
+        let other = back(m.curve);
+        out.added += m.added;
+        out.far_moved |= moved(target, &other, !target_start);
+        out.other = Some(other);
+    }
+    Ok(out)
+}
+
+fn back(c: mc::Curve) -> NurbsCurve {
+    NurbsCurve {
+        order: c.order,
+        knots: c.knots,
+        cvs: c.cvs,
+        rational: c.rational,
+    }
 }
 
 /// The plane normal of a planar curve (unit), or `None` when it is straight or
@@ -360,6 +369,15 @@ mod tests {
         crate::app::curve_cmds::control_point_curve(points, degree as i64)
     }
 
+    /// As before the other options: the far end stays, and only the one curve changes.
+    fn plain(make: Continuity) -> Options {
+        Options {
+            make,
+            keep: Some(Continuity::Position),
+            average: false,
+        }
+    }
+
     fn at(c: &NurbsCurve, start: bool) -> [P3; 3] {
         let n = view(c).unwrap();
         let (a, b) = n.domain();
@@ -411,7 +429,7 @@ mod tests {
             Continuity::Tangency,
             Continuity::Curvature,
         ] {
-            let m = match_end(&a, false, &b, cont).unwrap();
+            let m = match_end(&a, false, &b, &plain(cont)).unwrap().curve;
             let e = at(&m, false);
             assert!(near(e[0], tb[0], 1e-12), "{cont:?} G0 {:?}", e[0]);
             assert!(near(at(&m, true)[0], far, 1e-12), "{cont:?} far end moved");
@@ -459,24 +477,13 @@ mod tests {
             ],
             3,
         );
-        let m = match_end(&a, true, &b, Continuity::Curvature).unwrap();
+        let m = match_end(&a, true, &b, &plain(Continuity::Curvature))
+            .unwrap()
+            .curve;
         let (s, e) = (at(&m, true), at(&b, false));
         assert!(near(s[0], e[0], 1e-12));
         assert!(near(unit(s[1]), unit(e[1]), 1e-12), "{:?} {:?}", s[1], e[1]);
         assert!(near(curvature(s), curvature(e), 1e-9));
-    }
-
-    #[test]
-    fn too_few_points_and_rational_curves_are_refused() {
-        let a = bspline(&[[0.0; 3], [1.0, 0.0, 0.0], [2.0, 1.0, 0.0]], 2);
-        let b = bspline(&[[3.0, 0.0, 0.0], [4.0, 1.0, 0.0], [5.0, 0.0, 0.0]], 2);
-        assert!(match_end(&a, false, &b, Continuity::Curvature)
-            .unwrap_err()
-            .contains("not implemented yet"));
-        assert!(match_end(&a, false, &b, Continuity::Tangency).is_ok());
-        let mut r = a.clone();
-        r.rational = true;
-        assert!(match_end(&r, false, &b, Continuity::Position).is_err());
     }
 
     #[test]

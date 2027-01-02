@@ -139,6 +139,7 @@ pub mod make_nonperiodic;
 pub mod make_periodic;
 pub mod make_uniform;
 pub mod mapped_fit;
+pub mod match_curve;
 pub mod merge_curves;
 pub mod merge_srf;
 pub mod mesh_boolean;

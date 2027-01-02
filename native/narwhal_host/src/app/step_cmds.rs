@@ -223,6 +223,10 @@ pub(super) struct Sticky {
     end_only: bool,
     copy: bool,
     continuity: super::crv_match::Continuity,
+    /// Match: PreserveOtherEnd (None: `None`), AverageCurves and Join.
+    match_keep: Option<super::crv_match::Continuity>,
+    match_average: bool,
+    match_join: bool,
     orient_copy: bool,
     flip: bool,
     /// ContinueCurve: AutoClose and PersistentClose.
@@ -265,6 +269,10 @@ impl Default for Sticky {
             copy: false,
             // OURS: Tangency is offered first.
             continuity: super::crv_match::Continuity::Tangency,
+            // OURS: what Match kept and did before it had these options.
+            match_keep: Some(super::crv_match::Continuity::Position),
+            match_average: false,
+            match_join: false,
             // OURS: OrientCrvToEdge copies by default, on the normal's side.
             orient_copy: true,
             flip: false,
@@ -437,9 +445,12 @@ pub(super) fn prompt(name: &str, st: &State, s: &Sticky) -> String {
             "Select an open curve to change, near the end to match ( SurfaceEdge )".into()
         }
         Ask::Second => format!(
-            "Select the curve to match ( Continuity={}  PreserveOtherEnd  AverageCurves  Join  \
-             Merge )",
-            s.continuity.word()
+            "Select the curve to match ( Continuity={}  PreserveOtherEnd={}  AverageCurves={}  \
+             Join={}  Merge )",
+            super::crv_match::word(s.continuity),
+            super::crv_match::keep_word(s.match_keep),
+            yes(s.match_average),
+            yes(s.match_join)
         ),
         Ask::Curve if name == "PlaceHole" => format!(
             "Select a closed planar curve for the hole ( {} )",
@@ -652,17 +663,31 @@ pub(super) fn option(name: &str, ask: &Ask, word: &str, s: &mut Sticky) -> Resul
         "Match" => {
             if is("Continuity") {
                 let v = value.ok_or("Match: type Continuity=Position, Tangency or Curvature")?;
-                s.continuity = super::crv_match::Continuity::parse(v)
+                s.continuity = super::crv_match::parse(v)
                     .ok_or("Match: Continuity is Position, Tangency or Curvature")?;
                 return Ok(true);
             }
-            for k in [
-                "SurfaceEdge",
-                "PreserveOtherEnd",
-                "AverageCurves",
-                "Join",
-                "Merge",
+            if is("PreserveOtherEnd") {
+                s.match_keep = value
+                    .and_then(super::crv_match::parse_keep)
+                    .ok_or("Match: type PreserveOtherEnd=None, Position, Tangency or Curvature")?;
+                return Ok(true);
+            }
+            for (k, on) in [
+                ("AverageCurves", &mut s.match_average),
+                ("Join", &mut s.match_join),
             ] {
+                if is(k) {
+                    *on = match value {
+                        None => !*on,
+                        Some(v) if v.eq_ignore_ascii_case("Yes") => true,
+                        Some(v) if v.eq_ignore_ascii_case("No") => false,
+                        Some(_) => return Err(format!("Match: {k} is Yes or No")),
+                    };
+                    return Ok(true);
+                }
+            }
+            for k in ["SurfaceEdge", "Merge"] {
                 if is(k) {
                     return not_yet(k);
                 }
@@ -1826,7 +1851,9 @@ impl App {
         self.step_finish(made)
     }
 
-    /// Match: the picked end's control points moved exactly (`crv_match::match_end`).
+    /// Match: the picked end's control points moved exactly (`crv_match::match_end`), the
+    /// other curve's too with AverageCurves; Join puts both in the first curve's place
+    /// (OURS: it keeps its name, layer and colour). ONE Undo record.
     fn match_make(&mut self, target: String, t: NurbsCurve) -> Result<String, String> {
         const CMD: &str = "Match";
         let st = self.shapec.as_ref().ok_or("not running")?.step.clone();
@@ -1836,20 +1863,93 @@ impl App {
                 "{CMD}: matching a curve to itself is not implemented yet"
             ));
         }
-        let cont = self.shapec_sticky.step.continuity;
-        let out = super::crv_match::match_end(&c, st.at_start, &t, cont)
+        let sticky = &self.shapec_sticky.step;
+        let (average, join) = (sticky.match_average, sticky.match_join);
+        let o = super::crv_match::Options {
+            make: sticky.continuity,
+            keep: sticky.match_keep,
+            average,
+        };
+        if average || join {
+            let what = if average { "AverageCurves" } else { "Join" };
+            let other = self
+                .scene
+                .doc
+                .objects
+                .iter()
+                .find(|o| o.id_string() == target);
+            let other = other.ok_or("the curve to match is gone")?;
+            let label = self.label_of(hd::Id(other.id));
+            if sg::is_closed(&t) {
+                return Err(format!(
+                    "{CMD}: '{label}' is closed; {what} needs an open curve"
+                ));
+            }
+            if self.scene.doc.locked.contains(&other.id) {
+                return Err(format!(
+                    "{CMD}: '{label}' is locked and {what} would change it"
+                ));
+            }
+        }
+        let m = super::crv_match::match_end(&c, st.at_start, &t, &o)
             .map_err(|e| format!("{CMD}: {e}"))?;
-        self.history
-            .modify(&mut self.scene.doc, std::slice::from_ref(&id), |g| {
-                *g = Geometry::Curve(out.clone());
-                Ok(())
-            })
-            .map_err(|e| format!("{CMD}: {e}"))?;
-        Ok(format!(
+        let mut names = vec![id.clone()];
+        let mut line = format!(
             "{CMD}: the {} matched with {} continuity",
             if st.at_start { "start" } else { "end" },
-            cont.word()
-        ))
+            super::crv_match::word(o.make)
+        );
+        if average {
+            line += "; both curves changed and meet halfway";
+        }
+        if m.added > 0 {
+            line += &format!(
+                "; {} knot{} added first, to keep the rest",
+                m.added,
+                if m.added == 1 { "" } else { "s" }
+            );
+        }
+        if m.far_moved {
+            line += "; the other end moved too";
+        }
+        let made = if join {
+            let other = m.other.as_ref().unwrap_or(&t);
+            let parts = [m.curve.clone(), other.clone()];
+            let (shown, archive) = super::effects_curves::join_all(&parts, self.model_tolerance())?
+                .ok_or(format!("{CMD}: the curves could not be joined"))?;
+            line += "; joined into one curve";
+            let a = self.history.authority.as_mut().ok_or("no document")?;
+            a.pending_archive = Some(archive);
+            self.history.modify_and_delete(
+                &mut self.scene.doc,
+                &names,
+                std::slice::from_ref(&target),
+                |_, g| {
+                    g.clone_from(&shown);
+                    Ok(())
+                },
+            )
+        } else {
+            let objects = &self.scene.doc.objects;
+            let first = objects.iter().find(|o| o.id_string() == id).map(|o| o.id);
+            if m.other.is_some() {
+                names.push(target);
+            }
+            self.history
+                .modify_each(&mut self.scene.doc, &names, |k, g| {
+                    let now = match &m.other {
+                        Some(other) if first != Some(*k) => other,
+                        _ => &m.curve,
+                    };
+                    *g = Geometry::Curve(now.clone());
+                    Ok(())
+                })
+        };
+        if let Some(a) = self.history.authority.as_mut() {
+            a.pending_archive = None;
+        }
+        made.map_err(|e| format!("{CMD}: {e}"))?;
+        Ok(line)
     }
 }
 
@@ -2417,9 +2517,9 @@ mod tests {
         let before = curve(&a, &c);
         typed(
             &mut a,
-            &format!("Match\n{c} 10,1,0\nJoin\nContinuity=Wobbly\nContinuity=Curvature\n{t}\n"),
+            &format!("Match\n{c} 10,1,0\nMerge\nContinuity=Wobbly\nContinuity=Curvature\n{t}\n"),
         );
-        assert!(said(&a, "Match: Join is not implemented yet"));
+        assert!(said(&a, "Match: Merge is not implemented yet"));
         assert!(said(
             &a,
             "Match: Continuity is Position, Tangency or Curvature"
@@ -2454,6 +2554,347 @@ mod tests {
         );
         typed(&mut a, &format!("Match\n{o}\n"));
         assert!(said(&a, "is closed; select an open curve"));
+    }
+
+    fn cubic(points: &[P3]) -> Geometry {
+        Geometry::Curve(crate::app::curve_cmds::control_point_curve(points, 3))
+    }
+
+    /// A curve with just four control points, and one that starts near its end.
+    fn two_curves(a: &mut App) -> (String, String) {
+        // The one to match comes first in the document, so their order is not the picks'.
+        let t = add(
+            a,
+            cubic(&[
+                [12.0, 0.0, 0.0],
+                [14.0, 2.0, 1.0],
+                [15.0, 5.0, 0.0],
+                [15.0, 8.0, 0.0],
+            ]),
+        );
+        let c = add(
+            a,
+            cubic(&[
+                [0.0, 0.0, 0.0],
+                [3.0, 4.0, 0.0],
+                [7.0, 4.0, 0.0],
+                [10.0, 1.0, 0.0],
+            ]),
+        );
+        (c, t)
+    }
+
+    /// `[point, unit direction, curvature vector]` along the curve at its start or end.
+    fn frame(c: &NurbsCurve, start: bool) -> [P3; 3] {
+        use narwhal_pure_core::match_curve as mc;
+        let e = mc::end(
+            &mc::Curve {
+                order: c.order,
+                knots: c.knots.clone(),
+                cvs: c.cvs.clone(),
+                rational: c.rational,
+            },
+            start,
+        )
+        .unwrap();
+        let sign = if start { 1.0 } else { -1.0 };
+        [e.point, e.into.map(|v| v * sign), e.curvature]
+    }
+
+    fn same(a: [P3; 3], b: [P3; 3]) -> bool {
+        (0..3).all(|k| (0..3).all(|i| (a[k][i] - b[k][i]).abs() <= 1e-9))
+    }
+
+    fn undo_steps(a: &App) -> usize {
+        a.history.authority.as_ref().unwrap().doc.undo_count()
+    }
+
+    /// PreserveOtherEnd keeps the far end's direction and curvature too, with knots added
+    /// where the curve has too few control points; the prompt shows every option's value,
+    /// and they stay for the next run.
+    #[test]
+    fn match_preserves_the_other_end_with_added_knots() {
+        let mut a = app();
+        let (c, t) = two_curves(&mut a);
+        let (was, n) = (curve(&a, &c), undo_steps(&a));
+        typed(
+            &mut a,
+            &format!("Match\n{c} 9,1,0\nContinuity=Curvature\nPreserveOtherEnd=Curvature\n"),
+        );
+        assert!(a.prompt().starts_with(
+            "Select the curve to match ( Continuity=Curvature  PreserveOtherEnd=Curvature  \
+             AverageCurves=No  Join=No  Merge )"
+        ));
+        typed(&mut a, &format!("{t}\n"));
+        assert!(
+            said(
+                &a,
+                "Match: the end matched with Curvature continuity; 2 knots added first, to keep \
+                 the rest"
+            ),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let now = curve(&a, &c);
+        assert!(same(frame(&now, true), frame(&was, true)));
+        assert!(same(frame(&now, false), frame(&curve(&a, &t), true)));
+        assert_eq!(undo_steps(&a), n + 1);
+        assert!(a.history.undo(&mut a.scene.doc));
+        assert_eq!(curve(&a, &c), was);
+        // With None nothing is added; a quadratic's far end then goes along.
+        let q = add(
+            &mut a,
+            Geometry::Curve(crate::app::curve_cmds::control_point_curve(
+                &[[0.0, 20.0, 0.0], [4.0, 24.0, 0.0], [9.0, 20.0, 0.0]],
+                2,
+            )),
+        );
+        typed(
+            &mut a,
+            &format!("Match\n{q} 9,20,0\nPreserveOtherEnd=None\n{t}\n"),
+        );
+        assert!(said(&a, "Curvature continuity; the other end moved too"));
+        assert_eq!(cvs(&curve(&a, &q)).len(), 3);
+    }
+
+    /// A rational curve keeps its weights: an arc of three quarters changes in the quarter
+    /// at the picked end only and stays the exact arc in the other two.
+    #[test]
+    fn match_takes_rational_curves() {
+        let mut a = app();
+        typed(&mut a, "Arc\n0,0,0\n5,0,0\n270\n");
+        let arc = a.scene.doc.objects[0].id_string();
+        let (_, t) = two_curves(&mut a);
+        let was = curve(&a, &arc);
+        assert!(was.rational && was.cvs.len() > 12);
+        let picked = frame(&was, false)[0];
+        typed(
+            &mut a,
+            &format!(
+                "Match\n{arc} {},{},0\nContinuity=Curvature\n{t}\n",
+                picked[0], picked[1]
+            ),
+        );
+        let now = curve(&a, &arc);
+        assert!(now.rational);
+        assert!(
+            same(frame(&now, false), frame(&curve(&a, &t), true)),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let view =
+            narwhal_pure_core::nearest::Nurbs::new(now.order, &now.knots, &now.cvs, now.rational)
+                .unwrap();
+        let (lo, hi) = view.domain();
+        for i in 0..=10 {
+            let p = view.point(lo + (hi - lo) * 0.6 * i as f64 / 10.0);
+            assert!((p[0].hypot(p[1]) - 5.0).abs() < 1e-9, "{i} {p:?}");
+        }
+    }
+
+    /// AverageCurves: both curves change, meet halfway with equal curvature and keep their
+    /// far ends, as one Undo step.
+    #[test]
+    fn match_average_changes_both_curves_in_one_undo() {
+        let mut a = app();
+        let (c, t) = two_curves(&mut a);
+        let (wc, wt, n) = (curve(&a, &c), curve(&a, &t), undo_steps(&a));
+        typed(
+            &mut a,
+            &format!("Match\n{c} 9,1,0\nContinuity=Curvature\nAverageCurves\n{t}\n"),
+        );
+        assert!(
+            said(&a, "both curves changed and meet halfway"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let (nc, nt) = (curve(&a, &c), curve(&a, &t));
+        let joint = frame(&nc, false);
+        assert!(close(joint[0], [11.0, 0.5, 0.0]), "{joint:?}");
+        assert!(same(joint, frame(&nt, true)));
+        assert!(close(frame(&nc, true)[0], frame(&wc, true)[0]));
+        assert!(close(frame(&nt, false)[0], frame(&wt, false)[0]));
+        assert_eq!(undo_steps(&a), n + 1);
+        assert!(a.history.undo(&mut a.scene.doc));
+        assert_eq!((curve(&a, &c), curve(&a, &t)), (wc, wt));
+        // Knots and a far end that goes along are said for the other curve as well.
+        typed(
+            &mut a,
+            &format!("Match\n{c} 9,1,0\nPreserveOtherEnd=Curvature\n{t}\n"),
+        );
+        assert!(
+            said(&a, "; 4 knots added first, to keep the rest"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert!(a.history.undo(&mut a.scene.doc));
+        let q = add(
+            &mut a,
+            Geometry::Curve(crate::app::curve_cmds::control_point_curve(
+                &[[11.0, 1.0, 0.0], [14.0, 2.0, 0.0], [15.0, 6.0, 0.0]],
+                2,
+            )),
+        );
+        typed(
+            &mut a,
+            &format!("Match\n{c} 9,1,0\nPreserveOtherEnd=None\n{q}\n"),
+        );
+        assert!(said(&a, "; the other end moved too"));
+    }
+
+    /// Join: one curve is left, in the first one's place with its name, that runs through
+    /// both; one Undo brings both back. It works with AverageCurves too.
+    #[test]
+    fn match_join_leaves_one_curve_in_the_first_ones_place() {
+        for average in ["No", "Yes"] {
+            let mut a = app();
+            let (c, t) = two_curves(&mut a);
+            let at = |a: &App, n: &str| {
+                let o = a.scene.doc.objects.iter().find(|o| o.id_string() == n);
+                narwhal_host_document::Id(o.unwrap().id)
+            };
+            let id = at(&a, &c);
+            select(&mut a, &[&c]);
+            typed(&mut a, "SetObjectName\nHull\n");
+            a.scene.selected.clear();
+            let n = undo_steps(&a);
+            typed(
+                &mut a,
+                &format!("Match\n{c} 9,1,0\nJoin=Yes\nAverageCurves={average}\n{t}\n"),
+            );
+            assert!(
+                said(&a, "joined into one curve"),
+                "{:?}",
+                a.hud.cmd.transcript()
+            );
+            assert_eq!(a.scene.doc.objects.len(), 1);
+            let o = a
+                .history
+                .authority
+                .as_ref()
+                .unwrap()
+                .doc
+                .object(id)
+                .unwrap();
+            assert_eq!(o.attributes.name, "Hull");
+            assert_eq!(o.geometry.class, "ON_PolyCurve");
+            let j = curve(&a, &c);
+            let mut ends = [frame(&j, true)[0], frame(&j, false)[0]];
+            ends.sort_by(|p, q| p[0].total_cmp(&q[0]));
+            assert!(close(ends[0], [0.0; 3]) && close(ends[1], [15.0, 8.0, 0.0]));
+            let meets = if average == "Yes" {
+                [11.0, 0.5, 0.0]
+            } else {
+                [12.0, 0.0, 0.0]
+            };
+            assert!(cvs(&j).iter().any(|p| close(*p, meets)));
+            assert_eq!(undo_steps(&a), n + 1);
+            assert!(a.history.undo(&mut a.scene.doc));
+            a.scene.rebuild();
+            assert_eq!(a.scene.doc.objects.len(), 2);
+            assert_eq!(at(&a, &c), id);
+        }
+    }
+
+    /// What Match cannot do is said by name, and nothing changes.
+    #[test]
+    fn match_refuses_by_name() {
+        let mut a = app();
+        let (c, t) = two_curves(&mut a);
+        let round = add(
+            &mut a,
+            Geometry::Curve(crate::geom::polyline(&[
+                [20.0, 0.0, 0.0],
+                [21.0, 0.0, 0.0],
+                [20.0, 1.0, 0.0],
+                [20.0, 0.0, 0.0],
+            ])),
+        );
+        let line = add(
+            &mut a,
+            Geometry::Curve(crate::geom::polyline(&[[0.0, 9.0, 0.0], [5.0, 9.0, 0.0]])),
+        );
+        let n = undo_steps(&a);
+        typed(
+            &mut a,
+            &format!(
+                "Match\n{c} 9,1,0\nSurfaceEdge\nAverageCurves=Maybe\nJoin=Maybe\n\
+                 PreserveOtherEnd\nPreserveOtherEnd=Some\nJoin=Yes\n{round}\n"
+            ),
+        );
+        typed(
+            &mut a,
+            &format!("Match\n{c} 9,1,0\nJoin=No\nAverageCurves=Yes\n{round}\n"),
+        );
+        typed(
+            &mut a,
+            &format!("Match\n{line} 5,9,0\nAverageCurves=No\n{t}\n"),
+        );
+        typed(
+            &mut a,
+            &format!("Match\n{line} 5,9,0\nContinuity=Curvature\n{t}\n"),
+        );
+        for line in [
+            "Match: SurfaceEdge is not implemented yet",
+            "Match: AverageCurves is Yes or No",
+            "Match: Join is Yes or No",
+            "Match: type PreserveOtherEnd=None, Position, Tangency or Curvature",
+            "is closed; Join needs an open curve; nothing changed",
+            "is closed; AverageCurves needs an open curve; nothing changed",
+            "cannot get Tangency continuity and keep Position at its other end; raise its \
+             degree with ChangeDegree",
+            "Curvature continuity needs a curve of degree 2 or more; ChangeDegree raises it",
+        ] {
+            assert!(said(&a, line), "{line}: {:?}", a.hud.cmd.transcript());
+        }
+        assert_eq!(undo_steps(&a), n);
+        // A locked curve can be matched to, but not changed.
+        select(&mut a, &[&t]);
+        typed(&mut a, "Lock\n");
+        let n = undo_steps(&a);
+        for option in ["AverageCurves=Yes", "AverageCurves=No\nJoin=Yes"] {
+            typed(
+                &mut a,
+                &format!("Match\n{c} 9,1,0\nContinuity=Tangency\n{option}\n{t}\n"),
+            );
+        }
+        for what in ["AverageCurves", "Join"] {
+            assert!(
+                said(&a, &format!("is locked and {what} would change it")),
+                "{:?}",
+                a.hud.cmd.transcript()
+            );
+        }
+        assert_eq!(undo_steps(&a), n);
+        typed(&mut a, &format!("Match\n{c} 9,1,0\nJoin=No\n{t}\n"));
+        assert_eq!(undo_steps(&a), n + 1);
+    }
+
+    #[test]
+    fn match_has_a_help_line_and_an_enabled_menu_row() {
+        use narwhal_host_chrome::content::MenuRow;
+        fn row(rows: &[MenuRow]) -> Option<bool> {
+            rows.iter().find_map(|r| match r {
+                MenuRow::Item {
+                    command: Some(c),
+                    enabled,
+                    ..
+                } if c == "match" => Some(*enabled),
+                MenuRow::Submenu { rows, .. } => row(rows),
+                _ => None,
+            })
+        }
+        assert!(
+            crate::help_lines::help_line("Match").is_some_and(|l| l.contains("PreserveOtherEnd"))
+        );
+        let mut a = app();
+        a.width = 1280;
+        a.enable_chrome().unwrap();
+        a.resize(1280, 800);
+        let menus = a.hud.chrome.as_ref().unwrap().menus().to_vec();
+        assert_eq!(menus.iter().find_map(|(_, r)| row(r)), Some(true));
+        a.run_chrome_command("match");
+        assert!(a.prompt().starts_with("Select an open curve to change"));
     }
 
     /// Crv2View: a circle r = 5 in the XY plane and a polyline in the XZ plane whose first
