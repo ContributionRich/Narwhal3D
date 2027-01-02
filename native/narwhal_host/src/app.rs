@@ -245,11 +245,13 @@ mod display_toggles;
 #[cfg(test)]
 mod gpu_bounded_tests;
 mod iges_export;
+// SaveAsTemplate and New <template> (#100).
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
 mod load_open_tests;
 mod make2d;
+mod templates;
 // PointCloudContour (#1930).
 #[cfg(test)]
 mod menu_reach_tests;
@@ -1911,6 +1913,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "OptionsImport",
     "OptionsExport",
     "IGESExport",
+    "SaveAsTemplate",
     "ShowSelected",
     "UnlockSelected",
     "SetLayerToObject",
@@ -2005,6 +2008,7 @@ pub const HOST_CHROME_KEYS: &[&str] = &[
     "revert",
     "save",
     "saveas",
+    "saveastemplate",
     "import",
     "export",
     "insert",
@@ -3831,6 +3835,7 @@ impl App {
         // Open asks after the unsaved-changes question (unsaved::Replace::Open).
         let request = match word.as_str() {
             "saveas" => Some(self.save_request("Save As")),
+            "saveastemplate" if path.is_none() => Some(self.template_request()),
             "save" if untitled => Some(self.save_request("Save")),
             "open" => None,
             // OURS (native extra): an image on the clipboard is offered before the chooser.
@@ -3854,6 +3859,7 @@ impl App {
             if let Some(req) = request {
                 let name = match word.as_str() {
                     "saveas" => "SaveAs".to_string(),
+                    "saveastemplate" => templates::NAME.to_string(),
                     w => format!("{}{}", w[..1].to_ascii_uppercase(), &w[1..]),
                 };
                 match self.choose_full(req) {
@@ -3867,10 +3873,16 @@ impl App {
         Some(match word.as_str() {
             "open" => self.guard(unsaved::Replace::Open(path)),
             "revert" => self.revert(!line.trim_start().starts_with('-')),
-            "new" => self.guard(unsaved::Replace::New),
+            "new" => match path {
+                None => self.guard(unsaved::Replace::New),
+                Some(p) => self
+                    .template_to_open(&p.to_string_lossy())
+                    .and_then(|p| self.guard(unsaved::Replace::Template(p))),
+            },
             "close" => self.guard(unsaved::Replace::Close),
             "exit" => self.guard(unsaved::Replace::Exit),
             "save" | "saveas" => self.guarded_save(path, word == "saveas"),
+            "saveastemplate" => self.save_as_template(rest, path),
             "incrementalsave" => self.incremental_save(),
             "saveacopy" => self.save_a_copy(),
             "insert" => match path {
@@ -6865,8 +6877,10 @@ impl App {
             // the selection and Gumball stay (MEASURED today, edge hunt keys/leak_keys/16).
             let replaced = self.generation != generation;
             let replacing = matches!(word.as_str(), "new" | "open" | "close" | "exit" | "revert");
-            if !matches!(word.as_str(), "export" | "save" | "saveas" | "print")
-                && (replaced || !replacing)
+            if !matches!(
+                word.as_str(),
+                "export" | "save" | "saveas" | "saveastemplate" | "print"
+            ) && (replaced || !replacing)
             {
                 // Another document came with its display: nothing to build again (#1244).
                 changed.geometry |= !replacing;

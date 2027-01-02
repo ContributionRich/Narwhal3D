@@ -24,6 +24,8 @@ pub(super) enum Replace {
     Open(Option<std::path::PathBuf>),
     /// A new empty document.
     New,
+    /// A new document from this template file (#100, `templates`).
+    Template(std::path::PathBuf),
     /// Close the window (the native host holds one document, so Close ends it too).
     Close,
     /// Exit the application.
@@ -34,16 +36,21 @@ impl Replace {
     fn title(&self) -> &'static str {
         match self {
             Replace::Open(_) => "Open",
-            Replace::New => "New",
+            Replace::New | Replace::Template(_) => "New",
             Replace::Close => "Close",
             Replace::Exit => "Exit",
         }
     }
 
+    /// New and Open show their help line again when the answered question runs them.
+    fn shows_help(&self) -> bool {
+        matches!(self, Replace::New | Replace::Template(_) | Replace::Open(_))
+    }
+
     fn action(&self) -> dg::Action {
         match self {
             Replace::Open(_) => dg::Action::Open,
-            Replace::New => dg::Action::New,
+            Replace::New | Replace::Template(_) => dg::Action::New,
             Replace::Close => dg::Action::Close,
             Replace::Exit => dg::Action::Exit,
         }
@@ -58,9 +65,9 @@ pub(super) struct DocGuard {
     seen: Option<(u64, u64)>,
 }
 
-/// MEASURED file_commands.py NewCmd.begin.
-pub(super) const NEW_DONE: &str = "New model (Untitled). Templates are not implemented yet -- \
-this is the reference CAD application's \"No template\": the internal defaults.";
+/// OURS since templates are there (#100): what plain New starts from, and how to use one.
+pub(super) const NEW_DONE: &str = "New model (Untitled) with the internal defaults. \
+To start from a template, type \"New <template>\".";
 /// MEASURED file_commands.py request_exit (the window's Save question is up).
 const EXIT_PREPARING: &str = "Preparing to exit -- Esc cancels Exit without interrupting Save";
 /// MEASURED file_commands.py cancel_exit.
@@ -193,7 +200,7 @@ impl App {
         // up, New and Open end with "<verb>: answer the Save changes question" on the
         // command line. Without a dialog the line itself asks (OURS).
         let dialog = self.hud.chrome.is_some();
-        if dialog && matches!(action, Replace::New | Replace::Open(_)) {
+        if dialog && action.shows_help() {
             self.hud.cmd.message(format!(
                 "{}: answer the Save changes question",
                 action.title()
@@ -224,6 +231,7 @@ impl App {
                 Ok(String::new())
             }
             Replace::New => self.new_document(),
+            Replace::Template(path) => self.new_from_template(path),
             Replace::Open(mut path) => {
                 if path.is_none() && self.dialogs {
                     let req = self.command_request("open").expect("Open asks");
@@ -289,7 +297,7 @@ impl App {
             Ok(dg::Effect::Proceed(_)) => {
                 // MEASURED today (new_unsaved 08): the answered question runs New/Open
                 // again, so its help line shows before the result.
-                if self.hud.chrome.is_some() && matches!(action, Replace::New | Replace::Open(_)) {
+                if self.hud.chrome.is_some() && action.shows_help() {
                     if let Some(help) = crate::help_lines::help_line(title) {
                         self.hud.cmd.message(help);
                     }
@@ -308,7 +316,7 @@ impl App {
                 self.doc_guard.guard.cancel();
                 // MEASURED today (edge/popups unsaved_prompts 03): the answered question
                 // runs New/Open again, so its help line shows before "<verb> cancelled".
-                if self.hud.chrome.is_some() && matches!(action, Replace::New | Replace::Open(_)) {
+                if self.hud.chrome.is_some() && action.shows_help() {
                     if let Some(help) = crate::help_lines::help_line(title) {
                         self.hud.cmd.message(help);
                     }
