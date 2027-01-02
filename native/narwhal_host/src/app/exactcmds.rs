@@ -358,6 +358,10 @@ pub(super) struct Running {
     /// SplitFace: IsoCurves Direction (0 U, 1 V, 2 Both). ReplaceEdge: Mode (0
     /// SelectCurve, 1 ReplaceWithLine, 2 ExtendSideEdges). RefitTrim: Degree (0 Default).
     pub(super) direction: u32,
+    /// SplitFace: the drawn polyline's points so far (reference help: the default), and
+    /// whether the IsoCurves option took over (a point then splits by isocurves).
+    pub(super) split_points: Vec<P3>,
+    pub(super) split_iso: bool,
     /// PushPull: DeleteInput.
     pub(super) delete_input: bool,
     /// Contour: Range -- only the planes from the base point to the direction point.
@@ -523,6 +527,8 @@ impl App {
             explode: true,
             all_coplanar: false,
             direction: 0,
+            split_points: Vec::new(),
+            split_iso: false,
             delete_input: true,
             range: false,
             // OURS defaults (the help gives none).

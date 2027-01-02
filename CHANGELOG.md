@@ -4,6 +4,10 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **Catenary ThroughPoint:** the ends can now be at different heights and the through point can be anywhere between them below the line joining them, not only at mid-span; the curve passes through it exactly (within tolerance). A point above that line is refused by name.
+- **SplitFace:** the default is now drawing a polyline across the face (Undo drops the last point, Enter splits); each piece stays planar and a closed solid stays closed, in one Undo step. `IsoCurves` splits at a point as before. Splitting a curved face by a polyline is not implemented yet and says so.
+- **DimOrdinate:** keeps placing dimensions from the same base point until Enter, each its own Undo step.
+- **MoveHole, RotateHole, MirrorHole:** a shaped (non-round) hole, such as a PlaceHole profile, is now refused by name ("not implemented yet") instead of reported as no hole.
 - **InsertPoint and PatchSingleFace (native host):** InsertPoint adds a vertex to a mesh at a clicked or typed point on a face and splits the face around it; the shape, the area and the other vertices stay. PatchSingleFace closes a hole with three or four sides with one face; a larger hole is refused with a pointer to FillMeshHole.
 - **Clipping plane Section Style:** the Properties panel's new **Section Style** row fills the cut where a clipping plane slices a solid: By Layer (no fill yet), None, Viewport (the object's colour) or a solid colour. The fill is the exact section of the solid, drawn only in the views the plane clips, with its boundary curves; it cannot be picked. Hatch pattern fills are not implemented yet and say so. The section style is saved with the object in .3dm and .narwhal.
 - **RefitTrim:** a `Degree` below the surface's own degree is now refused by name, saying the surface's degree, instead of being silently raised.

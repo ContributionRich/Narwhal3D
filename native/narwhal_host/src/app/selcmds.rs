@@ -1441,7 +1441,7 @@ mod tests {
         for made in [
             "DimAligned\n0,0,0\n3,4,0\n0,5,0\n",
             "DimRotated\n30\n0,0,0\n3,0,0\n1,1,0\n",
-            "DimOrdinate\n1,1,0\n2,3,0\n",
+            "DimOrdinate\n1,1,0\n2,3,0\n\n",
         ] {
             typed(&mut a, made);
             ids[0].push(newest(&a));

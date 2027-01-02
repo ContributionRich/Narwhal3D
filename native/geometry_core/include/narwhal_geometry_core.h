@@ -310,6 +310,7 @@ int64_t narwhal_geometry_core_view_lines_v1(const uint8_t*, size_t, const double
 /* SplitFace (OURS): face (0-based) of the master split in place along its own isocurve(s) through the
  * point nearest point[3] (direction 0 U, 1 V, 2 both); BinTools at format 1..4; -7 refused. */
 int64_t narwhal_geometry_core_face_split_v1(const uint8_t*, size_t, uint32_t, const double*, uint32_t, uint32_t, uint8_t*, size_t);
+int64_t narwhal_geometry_core_face_split_polyline_v1(const uint8_t*, size_t, uint32_t, const double*, size_t, uint32_t, uint8_t*, size_t);
 /* CutVolume (OURS): BRepAlgoAPI_Common of two masters (a, a_len, b, b_len), BinTools at format 1..4. */
 int64_t narwhal_geometry_core_shape_common_v1(const uint8_t*, size_t, const uint8_t*, size_t, uint32_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_surface_split_v1(const uint8_t*, size_t, const uint8_t*, size_t, const double*, uint32_t, uint8_t*, size_t);

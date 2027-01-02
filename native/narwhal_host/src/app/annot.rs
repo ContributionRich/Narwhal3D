@@ -915,6 +915,11 @@ impl App {
             {
                 return self.annotation_finish(None);
             }
+            if p.kind == Kind::DimOrdinate && p.points.is_empty() && !p.base_pick {
+                self.annotating = None;
+                self.sync();
+                return quiet();
+            }
             if p.kind == Kind::Leader && p.points.len() >= 2 {
                 p.text = true;
                 self.ask_annotation();
@@ -1122,6 +1127,16 @@ impl App {
                 }
             }
         })();
+        // Reference help: DimOrdinate keeps placing dimensions from the same base
+        // point until Enter; each dimension is its own Undo step.
+        if p.kind == Kind::DimOrdinate && made.is_ok() {
+            let mut p = p;
+            p.points.clear();
+            self.annotating = Some(p);
+            let changed = self.finish_annotation_edit(made);
+            self.ask_annotation();
+            return changed;
+        }
         self.finish_annotation_edit(made)
     }
 
@@ -2321,6 +2336,23 @@ mod tests {
         assert!(last(&a).starts_with("refused"), "{}", last(&a));
     }
 
+    /// Reference help: DimOrdinate repeats from the same base point until Enter.
+    #[test]
+    fn dim_ordinate_repeats_until_enter() {
+        let mut a = app();
+        let n = undos(&a);
+        typed(&mut a, "DimOrdinate\nBasePoint\n1,1,0\n8,4,0\n8,9,0\n");
+        assert!(a.annotating.is_some(), "still placing dimensions");
+        typed(&mut a, "5,6,0\n10,6,0\n");
+        assert!(
+            (info(&a, newest(&a)).measurement - 5.0).abs() < 1e-12,
+            "second dimension from the same base"
+        );
+        typed(&mut a, "\n");
+        assert!(a.annotating.is_none(), "Enter ends it");
+        assert_eq!(undos(&a), n + 2);
+    }
+
     /// DimOrdinate (#1429): the feature (8,4) from the CPlane origin reads 8 with the
     /// leader above (X) and 4 with it to the right (Y); a point on the negative side is
     /// still positive; XDatum forces X; BasePoint moves the datum. ONE Undo step each, and
@@ -2337,26 +2369,26 @@ mod tests {
         );
         typed(&mut a, "8,4,0\n");
         assert_eq!(last(&a), "Pick leader endpoint:");
-        typed(&mut a, "8,9,0\n");
+        typed(&mut a, "8,9,0\n\n");
         assert_eq!(undos(&a), n + 1, "{:?}", a.hud.cmd.transcript());
         let id = newest(&a);
         let i = info(&a, id);
         assert_eq!(i.kind, K::Dimension(DimensionKind::Ordinate));
         assert!((i.measurement - 8.0).abs() < 1e-12, "{}", i.measurement);
-        typed(&mut a, "DimOrdinate\n8,4,0\n13,4,0\n");
+        typed(&mut a, "DimOrdinate\n8,4,0\n13,4,0\n\n");
         assert!((info(&a, newest(&a)).measurement - 4.0).abs() < 1e-12);
-        typed(&mut a, "DimOrdinate\n-7,-3,0\n-7,-9,0\n");
+        typed(&mut a, "DimOrdinate\n-7,-3,0\n-7,-9,0\n\n");
         assert!(
             (info(&a, newest(&a)).measurement - 7.0).abs() < 1e-12,
             "positive"
         );
         // A 45 degree leader is an X ordinate (OURS tie); XDatum forces X sideways too.
-        typed(&mut a, "DimOrdinate\n2,5,0\n4,7,0\n");
+        typed(&mut a, "DimOrdinate\n2,5,0\n4,7,0\n\n");
         assert!((info(&a, newest(&a)).measurement - 2.0).abs() < 1e-12);
-        typed(&mut a, "DimOrdinate\nXDatum\n2,5,0\n9,5,0\n");
+        typed(&mut a, "DimOrdinate\nXDatum\n2,5,0\n9,5,0\n\n");
         let m = info(&a, newest(&a)).measurement;
         assert!((m - 2.0).abs() < 1e-12, "{m} {:?}", a.hud.cmd.transcript());
-        typed(&mut a, "DimOrdinate\nBasePoint\n1,1,0\n8,4,0\n8,9,0\n");
+        typed(&mut a, "DimOrdinate\nBasePoint\n1,1,0\n8,4,0\n8,9,0\n\n");
         assert!(
             (info(&a, newest(&a)).measurement - 7.0).abs() < 1e-12,
             "from the base"
