@@ -1751,15 +1751,12 @@ pub fn blend_loft(
     blend_loft_bulge(a_in, b_in, cont_a, cont_b, 1.0, 1.0)
 }
 
-/// Two-edge blend curvature factor, MEASURED against a reference blend
-/// surface (Curvature mode) on two cylinder-rail geometries at two surface
-/// resolutions: the blend cross-curve's curvature at each rail is exactly
-/// 0.2500x the neighbour's, at both ends, both geometries. This is the
-/// reference construction's constant, not true Hermite G2 (true curvature
-/// continuity uses factor 1.0). Narwhal's two-edge blend follows the
-/// reference construction; the four-edge Square/loop-fill solvers keep the
-/// true factor.
-const REFERENCE_G2_CURVATURE_FACTOR: f64 = 0.25;
+/// Two-edge blend curvature factor: the blend cross-curve's curvature at
+/// each rail is 0.25x the neighbour's normal curvature. This is this
+/// blend's defined constant, not true Hermite G2 (true curvature
+/// continuity uses factor 1.0); the four-edge Square/loop-fill solvers
+/// keep the true factor.
+const BLEND_G2_CURVATURE_FACTOR: f64 = 0.25;
 
 /// `blend_loft` with per-side bulge (tangent-length) factors.
 pub fn blend_loft_bulge(
@@ -1880,14 +1877,14 @@ pub fn blend_loft_bulge(
         rows.push(p1.clone());
         if k >= 2 {
             // S''(0) = lam^2 * (K * N) (normal part; arc-length cross curve),
-            // scaled by REFERENCE_G2_CURVATURE_FACTOR (see below).
+            // scaled by BLEND_G2_CURVATURE_FACTOR (see below).
             let p2: Vec<Vec3> = pts
                 .iter()
                 .zip(&p1)
                 .zip(normals)
                 .zip(curv)
                 .map(|(((p, p1), nn), kv)| {
-                    let s2 = *nn * (kv * lam * lam * REFERENCE_G2_CURVATURE_FACTOR);
+                    let s2 = *nn * (kv * lam * lam * BLEND_G2_CURVATURE_FACTOR);
                     *p1 * 2.0 - *p + (s2 / (n_deg as f64 * (n_deg - 1) as f64))
                 })
                 .collect();
@@ -2263,11 +2260,11 @@ mod tests {
         assert_eq!(g2.degree_u, 5);
         assert!(g2.gap < 1e-6, "G2 gap {}", g2.gap);
         assert!(g2.angle_deg < 0.05, "G2 angle {}", g2.angle_deg);
-        // Reference factor: cross-curve curvature is 0.25x the neighbour's, i.e.
-        // a 0.75 relative mismatch measured against the neighbour itself.
+        // Blend factor: cross-curve curvature is 0.25x the neighbour's, i.e.
+        // a 0.75 relative mismatch relative to the neighbour itself.
         assert!(
             (g2.curv_rel - 0.75).abs() < 0.05,
-            "G2 curv_rel {} (0.25 reference factor)",
+            "G2 curv_rel {} (0.25 blend factor)",
             g2.curv_rel
         );
         // Per-edge settings: G2 on A, G0 on B (degree across = 1 + 2 + 0).
@@ -2277,67 +2274,9 @@ mod tests {
         assert!(mixed.angle_deg < 0.05, "mixed angle {}", mixed.angle_deg);
         assert!(
             (mixed.curv_rel - 0.75).abs() < 0.05,
-            "mixed curv_rel {} (0.25 reference factor)",
+            "mixed curv_rel {} (0.25 blend factor)",
             mixed.curv_rel
         );
-    }
-
-    /// Harness for tuning against reference blends (reference STEP files):
-    /// reads NW_BLEND_JSON {sides:[{points,normals,
-    /// cross,curv} x2], cont_a, cont_b}, runs blend_loft, writes
-    /// NW_BLEND_OUT {cvs,knots_u,knots_v,degree_u,degree_v,gap,angle_deg,
-    /// curv_rel}. Skipped unless NW_BLEND_JSON is set.
-    #[test]
-    fn blend_loft_harness() {
-        let Ok(path) = std::env::var("NW_BLEND_JSON") else {
-            return;
-        };
-        let text = std::fs::read_to_string(&path).expect("read NW_BLEND_JSON");
-        let v: serde_json::Value = serde_json::from_str(&text).expect("parse NW_BLEND_JSON");
-        let side = |s: &serde_json::Value| -> Side {
-            let get = |k: &str| -> Vec<Vec3> {
-                s[k].as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|p| {
-                        let a = p.as_array().unwrap();
-                        Vec3::new(a[0].as_f64().unwrap(), a[1].as_f64().unwrap(), a[2].as_f64().unwrap())
-                    })
-                    .collect()
-            };
-            let curv: Vec<f64> = s["curv"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|x| x.as_f64().unwrap())
-                .collect();
-            Side::surface(get("points"), get("normals"), get("cross"), curv).unwrap()
-        };
-        let a = side(&v["sides"][0]);
-        let b = side(&v["sides"][1]);
-        let sol = blend_loft(
-            &a,
-            &b,
-            v["cont_a"].as_u64().unwrap() as usize,
-            v["cont_b"].as_u64().unwrap() as usize,
-        )
-        .expect("blend_loft");
-        let out = serde_json::json!({
-            "cvs": sol
-                .cvs
-                .iter()
-                .map(|row| row.iter().map(|p| [p.x, p.y, p.z]).collect::<Vec<_>>())
-                .collect::<Vec<_>>(),
-            "knots_u": sol.knots_u,
-            "knots_v": sol.knots_v,
-            "degree_u": sol.degree_u,
-            "degree_v": sol.degree_v,
-            "gap": sol.gap,
-            "angle_deg": sol.angle_deg,
-            "curv_rel": sol.curv_rel,
-        });
-        let out_path = std::env::var("NW_BLEND_OUT").expect("NW_BLEND_OUT");
-        std::fs::write(&out_path, serde_json::to_string(&out).unwrap()).expect("write NW_BLEND_OUT");
     }
 
     #[test]
