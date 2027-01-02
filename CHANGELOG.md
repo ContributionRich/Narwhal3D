@@ -34,7 +34,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **DimAngle:** a curve that is not a straight line is refused by name instead of being measured as its chord, and two lines that do not lie in one plane are refused as skew.
 - **Pipe:** on a closed rail it asks for one radius and goes straight to the radius stations, instead of asking for a start and an end radius.
 - **Divide:** Length and EqualChordLength measure from the end of the curve you clicked nearest; DeleteRemainder then drops the short piece at the other end.
-- **Ellipsoid:** the Diameter, Corner, FromFoci and Vertical options now work, each making an exact NURBS ellipsoid. MarkFoci and AroundCurve are still refused by name.
+- **Ellipsoid:** can be made from the corners of the rectangle around its middle section (`Corner`), from both ends of its first axis (`Diameter`), from two foci and a point on it (`FromFoci`, with `MarkFoci` to add a point at each focus), with its second axis standing up (`Vertical`), or square to a curve (`AroundCurve`).
 - **BoundingBox:** Output=None reports the box's size at the command line and adds nothing.
 - **AreaCentroid / VolumeCentroid:** meshes are measured too (a closed mesh for VolumeCentroid) instead of being refused.
 - **ArrayLinear:** with Preview=Yes (the default) the copies now follow the cursor at "Second reference point".
