@@ -188,6 +188,9 @@ mod box_edit;
 // AlignVertices (#1518): a child module, for the same reason.
 #[path = "align_vertices.rs"]
 mod align_vertices;
+// Slide (#1991): the same.
+#[path = "slide.rs"]
+mod slide;
 // MatchMeshEdge (#1747): the same.
 #[path = "match_mesh_edge.rs"]
 mod match_mesh_edge;
@@ -348,6 +351,7 @@ pub(super) enum Kind {
     ExtractNonManifoldMeshEdges,
     AlignVertices,
     MatchMeshEdge,
+    Slide,
     TextObject,
     RepairMesh,
     TiltView,
@@ -534,6 +538,7 @@ const NAMES: &[(&str, Kind)] = &[
     // #1847: another name of AlignVertices.
     ("AlignMeshVertices", Kind::AlignVertices),
     ("MatchMeshEdge", Kind::MatchMeshEdge),
+    ("Slide", Kind::Slide),
     ("TextObject", Kind::TextObject),
     ("RepairMesh", Kind::RepairMesh),
     ("TiltView", Kind::TiltView),
@@ -824,6 +829,8 @@ pub(super) struct Running {
     align_vertices: align_vertices::Session,
     /// MatchMeshEdge's options.
     match_mesh_edge: match_mesh_edge::Session,
+    /// Slide's picks, points and options.
+    slide: slide::Session,
     /// TextObject's answers and options.
     text_object: text_object::Session,
     mesh_collapse: mesh_collapse::Options,
@@ -1421,6 +1428,7 @@ impl Kind {
             Kind::BoxEdit if r.first.is_some() => r.box_edit.options(),
             Kind::AlignVertices => r.align_vertices.options(),
             Kind::MatchMeshEdge => r.match_mesh_edge.options(),
+            Kind::Slide => r.slide.options(),
             Kind::OffsetMesh if r.first.is_some() => r.offset_mesh.options(),
             Kind::TextObject => r.text_object.options(),
             Kind::RepairMesh => r
@@ -1839,6 +1847,7 @@ impl Kind {
             | Kind::ExtendCrvOnSrf
             | Kind::MeshTorus
             | Kind::HatchScale
+            | Kind::Slide
             | Kind::Face3D => "",
             // OURS prompts (#1506, #1507).
             Kind::MeshFromLines => "Select lines to mesh:",
@@ -2003,6 +2012,7 @@ impl Kind {
             || (self == Kind::SoftMove && r.first.is_some())
             || (self == Kind::EndBulge && r.first.is_some())
             || (self == Kind::HBar && r.first.is_some())
+            || (self == Kind::Slide && r.slide.wants_points())
             || (self == Kind::ExtendSrf && r.first.is_some() && r.extend_srf.edge.is_none())
             || (self == Kind::RailRevolve && r.rail_revolve.wants_points())
             || (self == Kind::CurveBoolean && r.curve_boolean.wants_points())
@@ -2211,6 +2221,7 @@ impl App {
             box_edit: Default::default(),
             align_vertices: Default::default(),
             match_mesh_edge: Default::default(),
+            slide: Default::default(),
             text_object: Default::default(),
             repair_mesh: None,
             mesh_collapse: self.mesh_collapse,
@@ -2410,6 +2421,10 @@ impl App {
                 self.crv_tool = Some(r);
                 return Some(self.align_vertices_begin(ids));
             }
+            Kind::Slide => {
+                self.crv_tool = Some(r);
+                return Some(self.slide_begin());
+            }
             Kind::MatchMeshEdge if !ids.is_empty() => {
                 self.crv_tool = Some(r);
                 return Some(self.match_mesh_edge_begin(ids));
@@ -2588,6 +2603,7 @@ impl App {
             Some(r) if r.kind == Kind::CrvSeam => seam_wires(&r.seams),
             Some(r) if r.kind == Kind::EndBulge => self.end_bulge_wires(cursor),
             Some(r) if r.kind == Kind::HBar => self.hbar_wires(),
+            Some(r) if r.kind == Kind::Slide => self.slide_wires(),
             Some(r) if r.kind == Kind::CurveBoolean => r.curve_boolean.wires(),
             Some(r) if r.kind == Kind::InsertEditPoint => r.edit_points.wires(),
             Some(r) if r.mesh.is_some() => self.mesh_pick_wires(),
@@ -2703,6 +2719,9 @@ impl App {
         }
         if r.kind == Kind::MeshTorus {
             return Some(prompt(&r.mesh_torus.prompt(), &r.kind.options(r)));
+        }
+        if r.kind == Kind::Slide {
+            return Some(prompt(&r.slide.prompt(), &r.kind.options(r)));
         }
         if r.kind == Kind::HatchScale {
             return Some(prompt(&self.hatch_scale_prompt(), &r.kind.options(r)));
@@ -2953,6 +2972,9 @@ impl App {
         if r.kind == Kind::HBar && r.first.is_some() {
             return self.hbar_click(x, y);
         }
+        if r.kind == Kind::Slide {
+            return self.slide_click(x, y);
+        }
         if r.kind == Kind::SoftMove && r.first.is_some() && r.soft_move.wants_place() {
             return match self.seen_place(x, y) {
                 Some(p) => self.curve_tool_point(p),
@@ -3038,6 +3060,7 @@ impl App {
             Kind::SoftEditCrv => self.soft_edit_point(q),
             Kind::SoftMove => self.soft_move_point(q),
             Kind::HBar => self.hbar_point(q),
+            Kind::Slide => self.slide_point(q),
             Kind::EndBulge => self.end_bulge_point(q),
             Kind::Face3D => self.face3d_point(q),
             Kind::PointCloud => self.point_cloud_point(q),
@@ -3274,6 +3297,7 @@ impl App {
             Kind::BoxEdit => self.box_edit_begin(ids),
             Kind::AlignVertices => self.align_vertices(&ids),
             Kind::MatchMeshEdge => self.match_mesh_edge(&ids),
+            Kind::Slide => self.slide_objects(&ids),
             Kind::OffsetMesh => self.offset_mesh_begin(&ids),
             Kind::RepairMesh => self.repair_mesh_begin(&ids),
             k if k.is_face_filter() => self.mesh_filter_objects(ids),
@@ -3561,6 +3585,12 @@ impl App {
         if kind == Kind::AlignVertices && r.first.is_some() {
             return self.align_vertices_input(&text);
         }
+        if kind == Kind::Slide {
+            if let Some(c) = self.slide_input(&text) {
+                return c;
+            }
+        }
+        let r = self.crv_tool.as_mut().expect("running");
         if kind == Kind::MatchMeshEdge && r.first.is_some() {
             return self.match_mesh_edge_input(&text);
         }
@@ -3819,6 +3849,7 @@ impl App {
             (Kind::OffsetMesh, _) => self.offset_mesh_option(opt, value),
             (Kind::BoxEdit, _) => self.box_edit_option(opt, value),
             (Kind::AlignVertices, _) => self.align_vertices_option(opt, value),
+            (Kind::Slide, _) => self.slide_option(opt, value),
             (Kind::MatchMeshEdge, _) => self.match_mesh_edge_option(opt, value),
             (Kind::TextObject, _) => self.text_object_option(opt, value),
             (Kind::RepairMesh, _) => self.repair_mesh_input(opt),

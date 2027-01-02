@@ -909,6 +909,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Mesh", "Mesh Edit", "collapsemeshedge", "Collapse Mesh Edge"),
     ("Mesh", "Mesh Edit", "alignvertices", "Align Vertices"),
     ("Mesh", "Mesh Edit", "alignmeshvertices", "Align Mesh Vertices"),
+    ("Mesh", "Mesh Edit", "slide", "Slide"),
     ("Mesh", "Mesh Edit", "extrudemesh", "Extrude Mesh"),
     ("Mesh", "Mesh Edit", "meshintersect", "Mesh Intersect"),
     ("Mesh", "Mesh Edit", "meshrepair", "Mesh Repair"),

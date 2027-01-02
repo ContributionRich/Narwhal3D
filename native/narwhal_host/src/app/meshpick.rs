@@ -228,7 +228,7 @@ impl App {
     }
 
     /// The mesh edge drawn nearest to window pixel (x, y), within the curve pick radius.
-    fn mesh_edge_at(&self, x: f64, y: f64) -> Option<(hd::Id, [u32; 2])> {
+    pub(super) fn mesh_edge_at(&self, x: f64, y: f64) -> Option<(hd::Id, [u32; 2])> {
         let cam = self.view_camera(x, y)?;
         let mut best: Option<(f64, hd::Id, [u32; 2])> = None;
         for (id, v, f) in self.pickable_meshes() {
@@ -1070,7 +1070,7 @@ impl App {
 
     /// The mesh vertex drawn nearest to window pixel (x, y), within the curve pick radius
     /// (#1594). OURS: only vertices some face uses.
-    fn mesh_vertex_at(&self, x: f64, y: f64) -> Option<(hd::Id, u32)> {
+    pub(super) fn mesh_vertex_at(&self, x: f64, y: f64) -> Option<(hd::Id, u32)> {
         let cam = self.view_camera(x, y)?;
         let mut best: Option<(f64, hd::Id, u32)> = None;
         for (id, v, f) in self.pickable_meshes() {
