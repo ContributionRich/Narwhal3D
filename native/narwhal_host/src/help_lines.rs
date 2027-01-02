@@ -278,6 +278,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("ImportAnnotationStyles", "Copy the annotation styles of a .3dm file into this document; Overwrite=Yes replaces styles of the same name, No keeps them."),
     ("LayerStateManager", "Save, restore, rename, delete, list, or import layer states from the command line; panel UI pending."),
     ("Layout", "Add a layout page with a name and a size: Width, Height, Units. Details are not implemented yet."),
+    ("LayoutProperties", "Change the name, size or orientation of a layout page."),
     ("Layouts", "List the layout pages, or rename, move, copy or delete one."),
     ("Length", "Report the length of curves or curve segments."),
     ("Line", "Draw a line segment. Enter two points."),

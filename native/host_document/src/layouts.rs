@@ -50,6 +50,15 @@ fn bare(page: &LayoutPage, what: &str) -> Result<()> {
     }
 }
 
+fn valid_size(size_mm: [f64; 2]) -> Result<()> {
+    if size_mm.iter().all(|s| *s > 0.0 && *s <= MAX_SIDE_MM) {
+        return Ok(());
+    }
+    Err(Error::new(
+        "refused: a layout's width and height are above 0 and at most 100 m",
+    ))
+}
+
 impl Document {
     /// The layout pages, in page order.
     pub fn layouts(&self) -> &[LayoutPage] {
@@ -81,11 +90,7 @@ impl Transaction<'_> {
 
     /// Adds a page after the others.
     pub fn add_layout(&mut self, name: &str, size_mm: [f64; 2]) -> Result<Id> {
-        if !size_mm.iter().all(|s| *s > 0.0 && *s <= MAX_SIDE_MM) {
-            return Err(Error::new(
-                "refused: a layout's width and height are above 0 and at most 100 m",
-            ));
-        }
+        valid_size(size_mm)?;
         let id = Id::new_random();
         self.change_layouts(|pages| {
             pages.push(LayoutPage {
@@ -105,6 +110,15 @@ impl Transaction<'_> {
         self.change_layouts(|pages| {
             let name = free_name(pages, name, Some(at))?;
             page(pages, at)?.name = name;
+            Ok(())
+        })
+    }
+
+    /// Gives page `at` another size. What is on it keeps its place from the lower left corner.
+    pub fn resize_layout(&mut self, at: usize, size_mm: [f64; 2]) -> Result<()> {
+        valid_size(size_mm)?;
+        self.change_layouts(|pages| {
+            page(pages, at)?.size_mm = size_mm;
             Ok(())
         })
     }
