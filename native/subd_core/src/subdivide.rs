@@ -393,7 +393,7 @@ impl<'a> Rules<'a> {
 }
 
 /// `ON_SubDSectorType::SectorCoefficientFromTheta`.
-fn coefficient_from_theta(theta: f64) -> f64 {
+pub(crate) fn coefficient_from_theta(theta: f64) -> f64 {
     let mut c = theta.dcos();
     let tol = 1e-6;
     if c.abs() <= tol {
@@ -414,7 +414,7 @@ const MAX_CORNER_ANGLE: f64 = 2.0 * PI - MIN_CORNER_ANGLE;
 /// `ON_SubDSectorType::CornerSectorAngleRadiansFromEdges`: the unsigned angle
 /// in `[0, pi]` between the two crease directions (a concave corner measures
 /// as its convex complement, as in openNURBS).
-fn corner_angle(a: P3, b: P3) -> f64 {
+pub(crate) fn corner_angle(a: P3, b: P3) -> f64 {
     let unit = |v: P3| scale(v, 1.0 / (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt());
     let (a, b) = (unit(a), unit(b));
     let cos = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -449,7 +449,7 @@ fn angle_from_corner_index(i: u32) -> f64 {
 }
 
 /// `ON_SubDSectorType::CornerSectorThetaFromCornerAngle`.
-fn corner_sector_theta(faces: usize, angle: f64) -> Option<f64> {
+pub(crate) fn corner_sector_theta(faces: usize, angle: f64) -> Option<f64> {
     let tol = 0.25 * PI / 180.0;
     // `corner_angle` is already in [0, pi]; openNURBS' fold of angles above pi
     // and its snap of the last quarter degree to pi change nothing here.
