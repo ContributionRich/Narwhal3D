@@ -403,9 +403,15 @@ fn host_surface(s: &patch_core::nurbs::NurbsSurface) -> crate::document::NurbsSu
 
 /// Refit a rational edge as a polynomial B-spline to within `tolerance`
 /// (doubling spans until it fits), returning the fit and its measured max
-/// deviation from the exact curve. Polynomial curves pass through unchanged.
+/// deviation from the exact curve. Deviation is measured on the
+/// midpoints between the fitting samples, never on the fitted
+/// parameters themselves. When no span count reaches the tolerance the
+/// edge is refused by name (the caller creates nothing) instead of
+/// returning the best approximate fit. Polynomial curves pass through
+/// unchanged.
 fn polynomial_edge(
     curve: &patch_core::nurbs::NurbsCurve,
+    name: &str,
     tolerance: f64,
 ) -> Result<(patch_core::nurbs::NurbsCurve, f64), String> {
     if !curve.is_rational() {
@@ -425,9 +431,15 @@ fn polynomial_edge(
         let Ok(fitted) = patch_core::nurbs::fit_curve_ls(&samples, degree, &knots) else {
             continue;
         };
+        // Measured on 128 offset midpoints plus both ends: none of the
+        // interior probes is a fitting sample, so the reported maximum
+        // cannot understate the true deviation the way re-measuring at
+        // the 65 fitted parameters would.
+        let probes = std::iter::once(0.0)
+            .chain((0..128).map(|i| (f64::from(i) + 0.5) / 128.0))
+            .chain(std::iter::once(1.0));
         let mut dev = 0.0f64;
-        for i in 0..=64 {
-            let u = f64::from(i) / 64.0;
+        for u in probes {
             dev = dev.max(fitted.eval(u).distance(curve.eval(t0 + (t1 - t0) * u)));
         }
         if best.as_ref().is_none_or(|(_, bd)| dev < *bd) {
@@ -437,7 +449,86 @@ fn polynomial_edge(
             break;
         }
     }
-    best.ok_or_else(|| "Patch: a rational edge could not be refit".to_string())
+    match best {
+        Some((fitted, dev)) if dev <= tolerance => Ok((fitted, dev)),
+        Some((_, dev)) => Err(format!(
+            "Patch: {name} is a rational edge whose polynomial refit deviates {dev} (more than the fit tolerance {tolerance}); nothing was created - convert the edge to a polynomial curve explicitly"
+        )),
+        None => Err(format!(
+            "Patch: {name} is a rational edge that could not be refit; nothing was created"
+        )),
+    }
+}
+
+#[cfg(test)]
+mod polynomial_edge_tests {
+    use super::polynomial_edge;
+
+    fn rational_arc() -> patch_core::nurbs::NurbsCurve {
+        patch_core::nurbs::NurbsCurve {
+            degree: 2,
+            knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            control: vec![
+                patch_core::math::Vec3::new(1.0, 0.0, 0.0),
+                patch_core::math::Vec3::new(1.0, 1.0, 0.0),
+                patch_core::math::Vec3::new(0.0, 1.0, 0.0),
+            ],
+            weights: vec![1.0, std::f64::consts::FRAC_1_SQRT_2, 1.0],
+        }
+    }
+
+    #[test]
+    fn rational_edge_refit_refuses_by_name_beyond_tolerance() {
+        let e = polynomial_edge(&rational_arc(), "arc-7", 0.0).unwrap_err();
+        assert!(e.contains("arc-7"), "{e}");
+        assert!(e.contains("nothing was created"), "{e}");
+    }
+
+    #[test]
+    fn rational_edge_refit_reports_offset_measured_deviation() {
+        let arc = rational_arc();
+        let (fitted, dev) =
+            polynomial_edge(&arc, "arc-7", 1e-3).expect("the arc fits within tolerance");
+        assert!(dev <= 1e-3, "reported deviation {dev}");
+        // Independent dense check: the reported maximum must not
+        // understate the true maximum over a fine sampling.
+        let (t0, t1) = (arc.t_min(), arc.t_max());
+        let mut dense = 0.0f64;
+        for i in 0..=1024 {
+            let u = f64::from(i) / 1024.0;
+            dense = dense.max(fitted.eval(u).distance(arc.eval(t0 + (t1 - t0) * u)));
+        }
+        assert!(dev >= 0.9 * dense, "reported {dev} vs dense {dense}");
+        assert!(dense <= 1e-3, "dense deviation {dense}");
+        // The reported value is exactly the maximum over the offset
+        // measurement set (128 midpoints plus both ends), recomputed
+        // here independently from the returned curve.
+        let mut offset = fitted.eval(0.0).distance(arc.eval(t0));
+        offset = offset.max(fitted.eval(1.0).distance(arc.eval(t1)));
+        for i in 0..128 {
+            let u = (f64::from(i) + 0.5) / 128.0;
+            offset = offset.max(fitted.eval(u).distance(arc.eval(t0 + (t1 - t0) * u)));
+        }
+        assert!(
+            (dev - offset).abs() <= 1e-12 * offset.max(1.0),
+            "reported {dev} vs offset-set maximum {offset}"
+        );
+    }
+
+    #[test]
+    fn polynomial_edge_passes_through_unchanged() {
+        let line = patch_core::nurbs::NurbsCurve::new(
+            1,
+            vec![0.0, 0.0, 1.0, 1.0],
+            vec![
+                patch_core::math::Vec3::new(0.0, 0.0, 0.0),
+                patch_core::math::Vec3::new(3.0, 0.0, 0.0),
+            ],
+        );
+        let (curve, dev) = polynomial_edge(&line, "line-1", 0.0).expect("polynomial passes");
+        assert_eq!(dev, 0.0);
+        assert_eq!(curve.control.len(), 2);
+    }
 }
 
 fn cand_ends(c: &PatchCand) -> (Pv, Pv) {
@@ -724,7 +815,7 @@ impl App {
             match &o.geometry {
                 Geometry::Curve(c) => {
                     let raw = doc_curve(c, name)?;
-                    let (curve, refit_dev) = polynomial_edge(&raw, st.fit_tolerance)?;
+                    let (curve, refit_dev) = polynomial_edge(&raw, name, st.fit_tolerance)?;
                     cands.push(PatchCand {
                         sel,
                         name: name.clone(),
