@@ -28,6 +28,9 @@ pub(super) struct Session {
     reach: f64,
     /// The parameters of the picked place.
     at: Option<[f64; 2]>,
+    /// The other selected curves and surfaces (reference help: the selected objects
+    /// move together); the place is picked on the first.
+    others: Vec<hd::Id>,
 }
 
 impl Session {
@@ -132,16 +135,23 @@ impl App {
             return quiet();
         };
         self.scene.selected.clear();
-        let net = match self.soft_move_net(id) {
-            Ok((_, net)) => net,
-            Err(e) => {
-                let e = format!("SoftMove: '{}' {e}", self.label_of(id));
-                return self.curve_tool_say(e, false);
+        let mut all = Vec::new();
+        for &k in &ids {
+            match self.soft_move_net(k) {
+                Ok((_, net)) => all.extend_from_slice(&net.cvs),
+                Err(e) => {
+                    let e = format!("SoftMove: '{}' {e}", self.label_of(k));
+                    return self.curve_tool_say(e, false);
+                }
             }
-        };
+        }
+        let mut others: Vec<hd::Id> = ids[1..].to_vec();
+        others.retain(|k| *k != id);
+        others.dedup();
         let r = self.crv_tool.as_mut().expect("running");
         r.first = Some(id);
-        r.soft_move.reach = reach(&net.cvs);
+        r.soft_move.others = others;
+        r.soft_move.reach = reach(&all);
         self.ask_curve_tool();
         quiet()
     }
@@ -193,8 +203,27 @@ impl App {
         let Some(from) = point(&g, at) else {
             return self.curve_tool_end("SoftMove: the picked place is gone".into(), false);
         };
-        let (cvs, count) = moved(&net.cvs, from, sub(q, from), radius, falloff);
-        let all = cvs.len() / 4;
+        let others = s.others.clone();
+        let (cvs, mut count) = moved(&net.cvs, from, sub(q, from), radius, falloff);
+        let mut all = cvs.len() / 4;
+        // The other selected objects move by the same falloff about the same place.
+        let mut more = Vec::new();
+        for k in others {
+            let (og, onet) = match self.soft_move_net(k) {
+                Ok(found) => found,
+                Err(e) => {
+                    let e = format!("SoftMove: '{}' {e}", self.label_of(k));
+                    return self.curve_tool_end(e, false);
+                }
+            };
+            let (ocvs, n) = moved(&onet.cvs, from, sub(q, from), radius, falloff);
+            all += ocvs.len() / 4;
+            count += n;
+            if n > 0 {
+                more.push((k, New::Shape(with_net(og, Net { cvs: ocvs, ..onet }))));
+            }
+        }
+        let objects = 1 + more.len();
         let told = py_format_g(radius);
         if count == 0 {
             let why = if q == from {
@@ -208,7 +237,8 @@ impl App {
         let made = with_net(g, Net { cvs, ..net });
         let went = point(&made, at).map_or(0.0, |p| dist(p, from));
         self.scene.keep_after_rebuild = self.scene.selected_ids();
-        let new = vec![(id, New::Shape(made))];
+        let mut new = vec![(id, New::Shape(made))];
+        new.extend(more);
         let done = match copy {
             true => self.bend_copies("SoftMove", new),
             false => self.bend_in_place(new),
@@ -216,7 +246,12 @@ impl App {
         if let Err(e) = done {
             return self.curve_tool_end(format!("SoftMove: {e}"), false);
         }
-        let on = if copy { " of a copy" } else { "" };
+        let on = match (copy, objects) {
+            (true, 1) => " of a copy".to_string(),
+            (false, 1) => String::new(),
+            (true, n) => format!(" of copies of {n} objects"),
+            (false, n) => format!(" on {n} objects"),
+        };
         let said = format!(
             "SoftMove: {count} of {all} control points{on} moved within {told} ({falloff:?}); \
              the picked place went {} of {}",
@@ -308,6 +343,29 @@ mod tests {
         if !keys.is_empty() {
             typed(a, &format!("{keys}\n"));
         }
+    }
+
+    /// Reference help: SoftMove takes the selected objects, not one. Two curves
+    /// preselected move together, each with the falloff, in ONE Undo step.
+    #[test]
+    fn two_selected_curves_move_together_in_one_undo() {
+        assert!(hd::opennurbs_available(), "this test must not skip");
+        let mut a = app();
+        let one = put(&mut a, straight(0.));
+        let two = put(&mut a, straight(1.));
+        let (b1, b2, n) = (net(&a, one), net(&a, two), undos(&a));
+        let n_objects = a.scene.doc.objects.len() as u32;
+        a.scene.selected = vec![n_objects - 2, n_objects - 1];
+        assert_eq!(a.scene.selected.len(), 2, "{}", said(&a));
+        typed(&mut a, "SoftMove\nRadius=3\n3,0,0\n3,0,5\n");
+        assert_eq!(undos(&a), n + 1, "one Undo: {}", said(&a));
+        let (h1, h2) = (heights(&net(&a, one)), heights(&net(&a, two)));
+        assert!(h1[3] > 0.5, "the first curve's middle rose: {h1:?}");
+        assert!(h2[3] > 1.5, "the second curve's middle rose too: {h2:?}");
+        assert!(said(&a).contains("on 2 objects"), "{}", said(&a));
+        typed(&mut a, "Undo\n");
+        close(&heights(&net(&a, one)), &heights(&b1));
+        close(&heights(&net(&a, two)), &heights(&b2));
     }
 
     /// The middle goes up by 5: the control points there follow, the ends stay.

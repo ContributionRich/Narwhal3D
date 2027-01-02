@@ -20,9 +20,10 @@
 //! OURS (flagged): defaults XCount = YCount = 10, AroundFaces = VerticalFaces = 10,
 //! Solid = Yes, CapFaceStyle = Quad; a Tri cap is a fan to a centre vertex and a Quad
 //! cap pairs neighbouring fan triangles into planar quads about that centre. The height
-//! is always measured along the CPlane Z (DirectionConstraint=Vertical). The other
+//! is measured along the CPlane Z by default (DirectionConstraint=Vertical); with
+//! DirectionConstraint=None the end pick sets the axis direction too. The other
 //! rectangle and circle modes (3Point, EdgeMidpoint, Vertical, AroundCurve, 2Point,
-//! Tangent, FitPoints) and DirectionConstraint=None/AroundCurve say "not implemented yet".
+//! Tangent, FitPoints) and DirectionConstraint=AroundCurve say "not implemented yet".
 use super::{App, Changed, Kind, Running};
 use crate::document::Geometry;
 use crate::tess::P3;
@@ -261,6 +262,9 @@ pub(super) struct Session {
     both_sides: bool,
     center: bool,
     diameter: bool,
+    /// DirectionConstraint=None (reference help): the end point sets the axis
+    /// direction as well as the height, so the solid leans toward it.
+    free_axis: bool,
 }
 
 impl Default for Session {
@@ -276,6 +280,7 @@ impl Default for Session {
             both_sides: false,
             center: false,
             diameter: false,
+            free_axis: false,
         }
     }
 }
@@ -293,7 +298,6 @@ const NOT_YET: &[&str] = &[
     "2Point",
     "Tangent",
     "FitPoints",
-    "DirectionConstraint",
     "Deformable",
 ];
 
@@ -326,6 +330,10 @@ pub(super) fn options(r: &Running) -> Vec<String> {
                     if quad { "Quad" } else { "Tri" }
                 ));
             }
+            o.push(format!(
+                "DirectionConstraint={}",
+                if s.free_axis { "None" } else { "Vertical" }
+            ));
             if r.kind == Kind::MeshCylinder && s.radius.is_some() {
                 o.push(format!("BothSides={}", yn(s.both_sides)));
             }
@@ -462,6 +470,26 @@ impl App {
                 }
                 Some(_) => Some("CapFaceStyle is Tri or Quad".into()),
             },
+            "DirectionConstraint" => {
+                match value.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                    Some("none") => {
+                        s.free_axis = true;
+                        None
+                    }
+                    Some("vertical") => {
+                        s.free_axis = false;
+                        None
+                    }
+                    Some("aroundcurve") => {
+                        Some("DirectionConstraint=AroundCurve is not implemented yet".into())
+                    }
+                    None => {
+                        s.free_axis = !s.free_axis;
+                        None
+                    }
+                    Some(_) => Some("DirectionConstraint is None or Vertical".into()),
+                }
+            }
             "Diameter" | "Radius" => {
                 s.diameter = opt == "Diameter";
                 None
@@ -514,6 +542,29 @@ impl App {
             self.mesh_prim().radius = Some(r);
             return self.mesh_prim_ask();
         }
+        if s.free_axis {
+            // DirectionConstraint=None: the axis runs from the base centre to the pick,
+            // and the base is perpendicular to it.
+            let h = d.iter().map(|v| v * v).sum::<f64>().sqrt();
+            if h <= 1e-9 {
+                let name = kind.name();
+                return self.curve_tool_say(format!("{name}: the height must not be zero"), false);
+            }
+            let fz: P3 = d.map(|v| v / h);
+            let [_, cx, cy, _] = self.scene.camera().cplane;
+            let dot = |a: P3, b: P3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+            let seed = if dot(cx, fz).abs() < 0.9 { cx } else { cy };
+            let k = dot(seed, fz);
+            let px: P3 = std::array::from_fn(|i| seed[i] - k * fz[i]);
+            let n = px.iter().map(|v| v * v).sum::<f64>().sqrt();
+            let fx: P3 = px.map(|v| v / n);
+            let fy: P3 = [
+                fz[1] * fx[2] - fz[2] * fx[1],
+                fz[2] * fx[0] - fz[0] * fx[2],
+                fz[0] * fx[1] - fz[1] * fx[0],
+            ];
+            return self.mesh_prim_build_in([fx, fy, fz], h);
+        }
         self.mesh_prim_build(along)
     }
 
@@ -547,12 +598,6 @@ impl App {
 
     /// The height step: `height` along the CPlane Z from the base centre.
     fn mesh_prim_build(&mut self, height: f64) -> Changed {
-        let r = self.crv_tool.as_ref().expect("running");
-        let (kind, s) = (r.kind, r.mesh_prim.clone());
-        let name = kind.name();
-        let (Some(c), Some(radius)) = (s.first, s.radius) else {
-            return self.curve_tool_say(format!("{name}: pick the base first"), false);
-        };
         let [_, x, y, z] = self.scene.camera().cplane;
         // A negative height runs down the CPlane Z: the frame turns over (x and y swap,
         // so it stays right-handed and the faces still point out).
@@ -561,7 +606,19 @@ impl App {
         } else {
             (x, y, z)
         };
-        let h = height.abs();
+        self.mesh_prim_build_in([fx, fy, fz], height.abs())
+    }
+
+    /// Builds the tube on axes `[x, y, z]` (right-handed, `z` the axis) at the base
+    /// centre, `h` along `z`.
+    fn mesh_prim_build_in(&mut self, axes: [P3; 3], h: f64) -> Changed {
+        let r = self.crv_tool.as_ref().expect("running");
+        let (kind, s) = (r.kind, r.mesh_prim.clone());
+        let name = kind.name();
+        let (Some(c), Some(radius)) = (s.first, s.radius) else {
+            return self.curve_tool_say(format!("{name}: pick the base first"), false);
+        };
+        let [fx, fy, fz] = axes;
         let both = kind == Kind::MeshCylinder && s.both_sides;
         let (base, h) = if both { (-h, 2.0 * h) } else { (0.0, h) };
         match mesh_tube(
@@ -934,5 +991,37 @@ mod flow_tests {
                 "outward {f:?}"
             );
         }
+    }
+
+    /// MeshCone DirectionConstraint=None (reference help): the end pick off the base
+    /// normal puts the apex there, and the base ring is perpendicular to the axis.
+    #[test]
+    fn mesh_cone_direction_none_follows_the_picked_axis() {
+        let mut a = app();
+        typed(
+            &mut a,
+            "MeshCone\nDirectionConstraint=None\nAroundFaces=8\nVerticalFaces=1\n0,0,0\n2\n3,0,4\n",
+        );
+        assert_eq!(last(&a), "Created MeshCone");
+        let (v, _) = mesh(&a);
+        assert!(
+            v.iter()
+                .any(|p| (0..3).all(|i| (p[i] - [3.0, 0.0, 4.0][i]).abs() < 1e-9)),
+            "apex at the pick: {v:?}"
+        );
+        let axis = [0.6, 0.0, 0.8];
+        let ring: Vec<&[f64; 3]> = v
+            .iter()
+            .filter(|p| (p[0].hypot(p[1]).hypot(p[2]) - 2.0).abs() < 1e-9)
+            .collect();
+        assert_eq!(ring.len(), 8, "{v:?}");
+        for p in ring {
+            let d = p[0] * axis[0] + p[1] * axis[1] + p[2] * axis[2];
+            assert!(d.abs() < 1e-9, "base ring perpendicular to the axis: {p:?}");
+        }
+        // Vertical (the default) still ignores the lean.
+        typed(&mut a, "MeshCone\nVerticalFaces=1\n0,0,0\n2\n3,0,4\n");
+        let (v, _) = mesh(&a);
+        assert!(v.contains(&[0.0, 0.0, 4.0]), "{v:?}");
     }
 }

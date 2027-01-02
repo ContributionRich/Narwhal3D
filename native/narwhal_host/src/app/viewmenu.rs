@@ -38,6 +38,8 @@ pub(super) enum Row {
     Close,
     /// A row today's app also lists greyed: reports "not implemented yet" by name.
     Todo(&'static str),
+    /// "Locked": runs LockViewport on the menu's pane (ticked while it is locked).
+    Locked,
     Separator,
 }
 
@@ -66,7 +68,7 @@ pub(super) const ROWS: &[Row] = &[
     Row::Command("Flat Shade", "FlatShade"),
     Row::Todo("SubD Display Toggle"),
     Row::Command("Shade Selected Objects Only", "ShadeSelected"),
-    Row::Todo("Locked"),
+    Row::Locked,
     Row::Separator,
     Row::PanZoomRotate,
     Row::Separator,
@@ -211,6 +213,7 @@ impl App {
                 // CloseViewport command still closes the pane.
                 Row::Close => lab(false, false, "Close Viewport"),
                 Row::Todo(l) => lab(false, false, l),
+                Row::Locked => lab(v.locked, true, "Locked"),
                 Row::Separator => crate::ui::POPUP_SEPARATOR.to_string(),
             })
             .collect()
@@ -370,6 +373,12 @@ impl App {
                     let actions = vec![super::ctxmenu::Action::Run(cmd.into())];
                     return self.popup_pick(actions, 0);
                 }
+            }
+            Some(Row::Locked) => {
+                // The same toggle as typed LockViewport, on this (now active) pane.
+                self.sync();
+                let actions = vec![super::ctxmenu::Action::Run("LockViewport".into())];
+                return self.popup_pick(actions, 0);
             }
             Some(Row::Todo(label)) => {
                 self.hud
@@ -862,6 +871,29 @@ mod tests {
         pick(&mut a, Row::SetWorldView("Perspective"));
         assert_eq!(a.scene.views[0].camera, before, "locked: nothing changed");
         assert!(last(&a).contains("locked"), "{}", last(&a));
+    }
+
+    /// The title menu's "Locked" row is LockViewport on its pane: it locks the
+    /// pane (title "(Locked)", row ticked) and picking it again unlocks.
+    #[test]
+    fn locked_row_toggles_lock_viewport() {
+        let mut a = four_views();
+        open(&mut a, 1);
+        let rows = a.hud.choose_popup.clone().unwrap().1;
+        let k = all_rows().iter().position(|r| *r == Row::Locked).unwrap();
+        assert!(
+            !rows[k].starts_with('~'),
+            "Locked is not greyed: {}",
+            rows[k]
+        );
+        pick(&mut a, Row::Locked);
+        assert!(a.scene.views[1].locked, "the menu's pane is locked");
+        assert!(!a.scene.views[0].locked);
+        open(&mut a, 1);
+        let rows = a.hud.choose_popup.clone().unwrap().1;
+        assert!(rows[k].contains("* Locked"), "ticked: {}", rows[k]);
+        pick(&mut a, Row::Locked);
+        assert!(!a.scene.views[1].locked, "picked again: unlocked");
     }
 
     /// HiDPI: at interface scale 2 the corner button is 40 px and a real press near
