@@ -4191,7 +4191,7 @@ impl App {
                 quiet()
             }
             (Kind::OffsetMultiple, _) => {
-                if let Err(e) = r.offsets.set(value) {
+                if let Err(e) = r.offsets.set(opt, value) {
                     return self.curve_tool_say(e, false);
                 }
                 self.ask_curve_tool();

@@ -2056,35 +2056,35 @@ impl App {
             );
         }
         let result = if copy {
-            let mut geometry = Vec::new();
-            let mut layers = Vec::new();
+            // Reference help: the copies keep each input's attributes (layer, colour,
+            // name), so each new object is built from its input's document attributes.
+            let mut made = Vec::new();
             for n in &names {
                 let Some(o) = self.shapec_object(n) else {
                     continue;
                 };
-                let mut g = o.geometry.clone();
+                let (id, mut g) = (hd::Id(o.id), o.geometry.clone());
                 if let Err(e) = crate::geom::transform(&mut g, &m) {
                     return self.shapec_end(format!("RemapCPlane: {n}: {e}"), false);
                 }
-                layers.push(self.layer_id_of(hd::Id(o.id)));
-                geometry.push(g);
+                let object = (|| {
+                    let a = self.history.authority.as_ref().ok_or("no document")?;
+                    let input = a.doc.object(id).ok_or("no such object")?;
+                    let mut object = a
+                        .doc
+                        .new_object(crate::authority::encode(&g)?, input.attributes.layer)
+                        .map_err(|e| e.message().to_string())?;
+                    object.attributes.color_source = input.attributes.color_source;
+                    object.attributes.color = input.attributes.color;
+                    object.attributes.name = input.attributes.name.clone();
+                    Ok::<_, String>(object)
+                })();
+                match object {
+                    Ok(o) => made.push(o),
+                    Err(e) => return self.shapec_end(format!("RemapCPlane: {n}: {e}"), false),
+                }
             }
-            let attrs: Vec<crate::authority::NewAttrs> = layers
-                .into_iter()
-                .map(|layer| crate::authority::NewAttrs {
-                    layer,
-                    name: None,
-                    group: None,
-                })
-                .collect();
-            self.history.set_new_attrs(attrs, Vec::new());
-            self.history
-                .replace(
-                    &mut self.scene.doc,
-                    &[],
-                    geometry,
-                    crate::edit::DEFAULT_COLOR,
-                )
+            self.commit_exact("RemapCPlane", &[], Vec::new(), None, made)
                 .map(|v| v.len())
         } else {
             self.history.modify(&mut self.scene.doc, &names, |g| {
@@ -3286,6 +3286,37 @@ mod tests {
             .transcript()
             .join("\n")
             .contains("no CPlane named"));
+    }
+
+    /// Reference help: RemapCPlane Copy=Yes copies keep colour and name.
+    #[test]
+    fn remap_cplane_copy_keeps_colour_and_name() {
+        let mut a = app();
+        let n = put(&mut a, Geometry::Point([1.0, 2.0, 0.0]));
+        let id = hd::Id(a.scene.doc.objects[0].id);
+        let auth = a.history.authority.as_mut().unwrap();
+        let mut object = auth.doc.object(id).unwrap().clone();
+        object.attributes.color_source = 1;
+        object.attributes.color = [200, 30, 40, 255];
+        object.attributes.name = "Red".into();
+        let mut tx = auth.doc.begin("Set up");
+        tx.replace_object(object).unwrap();
+        tx.commit();
+        a.history.refresh(&mut a.scene.doc).unwrap();
+        a.scene.rebuild();
+        select(&mut a, &[&n]);
+        typed(&mut a, "RemapCPlane\nCopy\nFront\n");
+        assert_eq!(last(&a), "RemapCPlane: 1 object copied");
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        let copy = hd::Id(a.scene.doc.objects[1].id);
+        let auth = a.history.authority.as_ref().unwrap();
+        let at = &auth.doc.object(copy).unwrap().attributes;
+        assert_eq!((at.color_source, at.color), (1, [200, 30, 40, 255]));
+        assert_eq!(at.name, "Red");
+        assert_eq!(
+            a.scene.doc.objects[1].geometry,
+            Geometry::Point([1.0, 0.0, 2.0])
+        );
     }
 
     #[cfg(feature = "exact")]

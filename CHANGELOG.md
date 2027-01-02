@@ -38,6 +38,10 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 - **Gumball, extruding a face:** with one planar face of a closed solid picked, Ctrl-drag extrudes it: a move arrow (or the extrude dot, without Ctrl) along the arrow, a Move-2D handle along the drag, a scale handle along the face's own normal. Outward adds to the solid, inward cuts it; it stays one airtight object with its name, layer and recipe, in one Undo step. Curved faces, several faces and open polysurfaces are refused by name.
 - **Layout and Layouts:** layout pages are part of the document: Layout adds one with a name and a size, and Layouts lists, renames, moves, copies and deletes them. They are saved in the .3dm file, and saving a file that has layout pages no longer changes them (#1779, #1780).
 - **BoxEdit:** resize, move and turn the selected objects by the box around them: SizeX, SizeY, SizeZ, Position, Rotation, Uniform and Copy, applied exactly as one step, under Transform > Scale.
+- **OffsetMultiple:** one click sets the side for every curve: open curves offset toward the click, closed curves go inside when the click is inside one, and islands go the opposite way. New Corner, Loose and OffsetCount options; the offsets stay exact.
+- **RemapCPlane:** Copy=Yes copies keep the colour and name of their originals.
+- **CopyHole:** the prompt no longer offers FromLastPoint, UseLastDistance and UseLastDirection, which are not implemented yet.
+- **CreateSolid:** now accepts ordinary NURBS surfaces and polysurfaces, rebuilt exactly (never faceted); faces that cannot be rebuilt exactly are refused with the reason.
 - **RefitTrim:** a `Degree` below the surface's own degree is now refused by name, saying the surface's degree, instead of being silently raised.
 - **MatchAnnotation:** its select prompts only take texts, leaders and dimensions; other objects cannot be picked while it runs.
 - Delete or Backspace with a curve control point selected now removes only that point and rebuilds the curve, as one Undo step; it no longer deletes the whole curve. Surface and mesh points are refused by name.

@@ -36,6 +36,142 @@ pub(super) fn solid_named(
     }
 }
 
+/// The exact OCCT shape of the object `name` for CreateSolid, and its colour: an OCCT solid
+/// as it is, or an openNURBS surface / polysurface rebuilt face for face as the exact
+/// `brep_data` recipe (each face its own NURBS surface, bounded by its own 3-D trim edges,
+/// the faces sewn). Reference help: CreateSolid takes surfaces and polysurfaces.
+#[cfg_attr(not(feature = "exact"), allow(dead_code))]
+fn shape_named(doc: &Document, cmd: &str, name: &str) -> Result<(Vec<u8>, [u8; 4]), String> {
+    let o = doc
+        .objects
+        .iter()
+        .find(|o| o.id_string() == name)
+        .ok_or_else(|| format!("{cmd}: {name} is no longer in the document"))?;
+    match &o.geometry {
+        Geometry::Solid(s) => Ok((crate::exact::brep_bytes(s)?, o.color)),
+        Geometry::Brep { faces, .. } if !faces.is_empty() => {
+            let recipe =
+                brep_recipe(faces).map_err(|e| format!("{cmd}: {name}: {e} -- nothing changed"))?;
+            let bytes = crate::exact::replay(&recipe.to_string()).map_err(|e| {
+                format!("{cmd}: {name}: OCCT could not rebuild it exactly ({e}) -- nothing changed")
+            })?;
+            Ok((bytes, o.color))
+        }
+        _ => Err(format!(
+            "{cmd}: {name} is not a surface or polysurface -- nothing changed"
+        )),
+    }
+}
+
+/// Euclidean poles and weights of homogeneous CVs.
+fn euclidean(cvs: &[f64]) -> (Vec<[f64; 3]>, Vec<f64>) {
+    cvs.chunks(4)
+        .map(|c| ([c[0] / c[3], c[1] / c[3], c[2] / c[3]], c[3]))
+        .unzip()
+}
+
+fn curve_json(c: &crate::document::NurbsCurve) -> serde_json::Value {
+    let (poles, weights) = euclidean(&c.cvs);
+    serde_json::json!({"degree": c.order - 1, "poles": poles, "weights": weights,
+        "knots": c.knots, "periodic": false})
+}
+
+fn clamped(knots: &[f64], order: usize) -> bool {
+    let (d, n) = (order - 1, knots.len());
+    n >= 2 * d
+        && knots[..d].iter().all(|k| *k == knots[0])
+        && knots[n - d..].iter().all(|k| *k == knots[n - 1])
+}
+
+/// The `brep_data` recipe of openNURBS faces: untrimmed faces bounded by their four
+/// boundary isocurves (exact: rows of the control net), trimmed faces by their 3-D loop
+/// edges chained head to tail. Anything else is refused by name, never approximated.
+fn brep_recipe(faces: &[crate::document::Face]) -> Result<serde_json::Value, String> {
+    use crate::document::NurbsCurve;
+    let (mut edges, mut out) = (Vec::new(), Vec::new());
+    for (f, face) in faces.iter().enumerate() {
+        let s = &face.surface;
+        if !clamped(&s.knots[0], s.order[0]) || !clamped(&s.knots[1], s.order[1]) {
+            return Err(format!(
+                "face {f} is a periodic (unclamped) surface, which is not implemented yet"
+            ));
+        }
+        let [nu, nv] = s.count;
+        let cv = |i: usize, j: usize| s.cvs[(i * nv + j) * 4..(i * nv + j) * 4 + 4].to_vec();
+        let (poles, weights): (Vec<Vec<[f64; 3]>>, Vec<Vec<f64>>) = (0..nu)
+            .map(|i| euclidean(&(0..nv).flat_map(|j| cv(i, j)).collect::<Vec<_>>()))
+            .unzip();
+        let loops: Vec<Vec<NurbsCurve>> = if face.outer_loop.is_empty() {
+            if !face.uv_loops.is_empty() {
+                return Err(format!(
+                    "face {f} is trimmed but carries no 3-D trim edges; not implemented yet"
+                ));
+            }
+            let row = |pick: &dyn Fn(usize) -> Vec<f64>, n: usize, dir: usize| NurbsCurve {
+                order: s.order[dir],
+                knots: s.knots[dir].clone(),
+                cvs: (0..n).flat_map(pick).collect(),
+                rational: s.rational,
+            };
+            vec![vec![
+                row(&|i| cv(i, 0), nu, 0),
+                row(&|j| cv(nu - 1, j), nv, 1),
+                row(&|i| cv(i, nv - 1), nu, 0),
+                row(&|j| cv(0, j), nv, 1),
+            ]]
+        } else {
+            std::iter::once(face.outer_loop.clone())
+                .chain(face.inner_loops.iter().cloned())
+                .collect()
+        };
+        let mut json_loops = Vec::new();
+        for (l, curves) in loops.iter().enumerate() {
+            let ends: Vec<(P3, P3, f64)> = curves
+                .iter()
+                .map(|c| {
+                    let p = crate::tess::sample_curve(c, 0.0);
+                    let len = p.windows(2).map(|w| dist(w[0], w[1])).sum::<f64>();
+                    (p[0], p[p.len() - 1], len)
+                })
+                .collect();
+            let size = ends.iter().map(|e| e.2).sum::<f64>().max(1e-9);
+            let tol = 1e-7 * size.max(1.0);
+            let mut trims = Vec::new();
+            let mut at: Option<P3> = None;
+            for (k, c) in curves.iter().enumerate() {
+                let (a, b, len) = ends[k];
+                if len <= 1e-9 * size {
+                    continue; // a collapsed side (a pole of the surface)
+                }
+                let back = match at {
+                    Some(p) => dist(p, a) > tol,
+                    // The first curve runs toward the next one.
+                    None => ends[k + 1..]
+                        .iter()
+                        .find(|n| n.2 > 1e-9 * size)
+                        .is_some_and(|n| dist(a, n.0).min(dist(a, n.1)) <= tol),
+                };
+                at = Some(if back { a } else { b });
+                trims.push(serde_json::json!([edges.len(), back]));
+                edges.push(curve_json(c));
+            }
+            json_loops.push(serde_json::json!({"outer": l == 0, "trims": trims}));
+        }
+        out.push(serde_json::json!({
+            "surface": {"degree_u": s.order[0] - 1, "degree_v": s.order[1] - 1,
+                "poles": poles, "weights": weights,
+                "knots_u": s.knots[0], "knots_v": s.knots[1]},
+            "reversed": false, "loops": json_loops}));
+    }
+    Ok(serde_json::json!({"kind": "brep_data", "data": {"edges": edges, "faces": out}}))
+}
+
+type P3 = [f64; 3];
+
+fn dist(a: P3, b: P3) -> f64 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
 /// Geometry-core's two-pass buffer contract.
 #[cfg(feature = "exact")]
 fn two_pass(what: &str, call: impl Fn(*mut u8, usize) -> i64) -> Result<Vec<u8>, String> {
@@ -289,9 +425,9 @@ pub(super) fn create_solid_built(doc: &Document, r: &SurfaceRequest) -> Result<B
     let mut parts = Vec::new();
     let mut color = None;
     for name in &r.names {
-        let (s, c) = solid_named(doc, CMD, name)?;
+        let (bytes, c) = shape_named(doc, CMD, name)?;
         color.get_or_insert(c);
-        parts.push(crate::exact::brep_bytes(&s)?);
+        parts.push(bytes);
     }
     if parts.is_empty() {
         return Err(format!("{CMD}: nothing selected -- nothing changed"));
@@ -610,6 +746,85 @@ mod tests {
         assert!(close(b.volume, 480.0), "{}", b.volume);
         typed(&mut a, "Undo\n");
         assert_eq!(a.scene.doc.objects, before, "ONE Undo step");
+    }
+
+    /// An untrimmed bilinear openNURBS face on four corners (not an OCCT solid).
+    fn nurbs_face(c: [[f64; 3]; 4]) -> crate::document::Face {
+        crate::document::Face {
+            surface: crate::document::NurbsSurface {
+                order: [2, 2],
+                count: [2, 2],
+                knots: [vec![0.0, 1.0], vec![0.0, 1.0]],
+                cvs: [c[0], c[1], c[3], c[2]]
+                    .iter()
+                    .flat_map(|p| [p[0], p[1], p[2], 1.0])
+                    .collect(),
+                rational: false,
+            },
+            planar: false,
+            outer_loop: Vec::new(),
+            inner_loops: Vec::new(),
+            uv_loops: Vec::new(),
+        }
+    }
+
+    /// Acceptance (reference help: CreateSolid takes surfaces): six openNURBS surfaces on
+    /// the sides of a 10 x 8 x 6 box make ONE exact airtight solid of 6 PLANE faces; the
+    /// surfaces are consumed; ONE Undo. A trimmed face without 3-D trim edges is refused by
+    /// name and nothing changes.
+    #[test]
+    fn opennurbs_surfaces_make_an_exact_solid() {
+        let mut a = app();
+        let (x, y, z) = (10.0, 8.0, 6.0);
+        let p = |i: usize| {
+            [
+                if i & 1 == 0 { 0.0 } else { x },
+                if i & 2 == 0 { 0.0 } else { y },
+                if i & 4 == 0 { 0.0 } else { z },
+            ]
+        };
+        let sides = [
+            [0, 1, 3, 2],
+            [4, 5, 7, 6],
+            [0, 1, 5, 4],
+            [2, 3, 7, 6],
+            [0, 2, 6, 4],
+            [1, 3, 7, 5],
+        ];
+        for s in sides {
+            let g = Geometry::Brep {
+                faces: vec![nurbs_face(s.map(p))],
+                edges: Vec::new(),
+            };
+            a.history.add(&mut a.scene.doc, g).unwrap();
+        }
+        a.scene.rebuild();
+        let names: Vec<String> = a.scene.doc.objects.iter().map(|o| o.id_string()).collect();
+        assert!(a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .all(|o| matches!(o.geometry, Geometry::Brep { .. })));
+        let before = a.scene.doc.objects.clone();
+        typed(&mut a, &format!("CreateSolid\n{}\n\n", names.join("\n")));
+        assert!(last(&a).starts_with("Created solid "), "{}", last(&a));
+        let made = all(&a);
+        assert_eq!(made.len(), 1, "{:?}", a.hud.cmd.transcript());
+        let b = made[0];
+        assert_eq!(
+            (b.valid, b.airtight, b.face_count, b.kinds[0]),
+            (1, 1, 6, 6),
+            "{b:?}"
+        );
+        assert!(close(b.volume, 480.0), "{}", b.volume);
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects, before, "ONE Undo step");
+        // Refused by name: a trimmed face that carries no 3-D trim edges.
+        let mut trimmed = nurbs_face(sides[0].map(p));
+        trimmed.uv_loops = vec![Vec::new()];
+        let e = super::brep_recipe(&[trimmed]).unwrap_err();
+        assert!(e.contains("carries no 3-D trim edges"), "{e}");
     }
 
     /// An open tube cut by two crossing planes: one exact cylinder {CYLINDER:1, PLANE:2},
