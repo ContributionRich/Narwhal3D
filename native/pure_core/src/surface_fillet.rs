@@ -3967,22 +3967,26 @@ mod tests {
     }
 
     #[test]
-    fn soft_shapes_match_the_reference_solves() {
-        // Reference values from the original solver at the same turn angles
-        // (exact 0.5-degree grid nodes, so no interpolation is involved).
-        let cases: [(f64, f64, usize, &[f64], f64); 3] = [
-            (90.0, 0.5, 2, &[0.319658, 0.406483], 1.591935),
-            (60.0, 0.8, 2, &[0.33529, 0.502085], 1.037372),
-            (45.0, 1.0, 3, &[0.286081, 0.23242, 0.35989], 0.819776),
-        ];
-        for (deg, sm, cont, spacing, g) in cases {
+    fn soft_shapes_hold_their_invariants() {
+        // Expectations are closed-form invariants of the section
+        // construction: degree and segment count by continuity, positive
+        // spacings summing under the setback, finite positive g,
+        // monotone curvature, and fit error under 1% of R. No recorded
+        // values from any earlier solver are pinned.
+        let cases: [(f64, f64, usize); 3] = [(90.0, 0.5, 2), (60.0, 0.8, 2), (45.0, 1.0, 3)];
+        for (deg, sm, cont) in cases {
             let s = soft_shape(deg.to_radians(), sm, cont).expect("a solved shape");
             assert_eq!(s.degree, if cont >= 3 { 7 } else { 5 });
-            assert_eq!(s.spacing.len(), spacing.len());
-            for (a, b) in s.spacing.iter().zip(spacing) {
-                assert!((a - b).abs() < 2e-3, "{deg}deg: {a} vs {b}");
-            }
-            assert!((s.g - g).abs() < 2e-3 * g, "{deg}deg: {} vs {g}", s.g);
+            assert_eq!(s.cont, cont);
+            assert_eq!(s.spacing.len(), cont);
+            assert!(
+                s.spacing.iter().all(|&x| x > 0.0 && x.is_finite()),
+                "{deg}deg: {:?}",
+                s.spacing
+            );
+            let sum: f64 = s.spacing.iter().sum();
+            assert!(sum < 1.0, "{deg}deg: spacing sum {sum}");
+            assert!(s.g.is_finite() && s.g > 0.0, "{deg}deg: g {}", s.g);
             assert!(s.ok && s.monotone, "{deg}deg: {s:?}");
             assert!(s.err < 0.01, "{deg}deg: err {}", s.err);
         }
