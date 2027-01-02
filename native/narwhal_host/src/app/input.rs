@@ -1166,7 +1166,7 @@ pub enum PointerShape {
 
 impl App {
     fn logical_scale(&self) -> f64 {
-        let s = self.hud.chrome_state.scale;
+        let s = self.hud.chrome_state.interface_scale();
         if s.is_finite() && s > 0.0 {
             s
         } else {

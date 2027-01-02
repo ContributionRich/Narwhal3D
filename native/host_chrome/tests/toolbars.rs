@@ -594,13 +594,21 @@ fn view_menu_carries_todays_preferences_block() {
     let c = Chrome::new(&registry(&[])).unwrap();
     let rows = &c.menus().iter().find(|(t, _)| t == "View").unwrap().1;
     let first_sep = rows.iter().position(|r| *r == MenuRow::Separator).unwrap();
-    let labels: Vec<&str> = rows[first_sep..first_sep + 5]
+    let labels: Vec<&str> = rows[first_sep..first_sep + 7]
         .iter()
         .map(|r| r.label())
         .collect();
     assert_eq!(
         labels,
-        ["", "Theme", "Interface Scale", "Show Unavailable", ""]
+        [
+            "",
+            "Theme",
+            "Interface Scale",
+            "Text Size",
+            "Icon Size",
+            "Show Unavailable",
+            ""
+        ]
     );
     let MenuRow::Submenu { rows: theme, .. } = &rows[first_sep + 1] else {
         panic!()
@@ -638,7 +646,7 @@ fn view_menu_carries_todays_preferences_block() {
             "200%"
         ]
     );
-    assert!(rows[first_sep + 1..first_sep + 4]
+    assert!(rows[first_sep + 1..first_sep + 6]
         .iter()
         .all(|r| r.enabled()));
 }
@@ -650,7 +658,13 @@ fn view_preference_rows_run_and_show_their_choice() {
     use narwhal_host_chrome::content::MenuRow;
     let mut c = Chrome::new(&registry(&[])).unwrap();
     let s = ChromeState::default();
-    c.set_view_prefs(narwhal_ui_core::theme::ThemeId::Dark, 125, 130, true);
+    c.set_view_prefs(
+        narwhal_ui_core::theme::ThemeId::Dark,
+        125,
+        130,
+        [150, 90],
+        true,
+    );
     let view = c.menus().iter().position(|(t, _)| t == "View").unwrap();
     let rows = &c.menus()[view].1;
     let sep = rows.iter().position(|r| *r == MenuRow::Separator).unwrap();
@@ -799,7 +813,7 @@ fn show_unavailable_hides_or_greys_unavailable_items() {
     assert!(f.contains(&(IMAGE_TONE | IMAGE_DARK)));
     assert!(f.contains(&(IMAGE_TONE | IMAGE_DARK | IMAGE_UNAVAILABLE)));
 
-    c.set_view_prefs(ThemeId::Light, 0, 100, false);
+    c.set_view_prefs(ThemeId::Light, 0, 100, [100, 100], false);
     assert!(c.is_checked(VIEW_SHOW_UNAVAILABLE));
     let shown = c.toolbar_tabs()[0].1.clone();
     assert!(
@@ -827,7 +841,7 @@ fn show_unavailable_hides_or_greys_unavailable_items() {
     let f = flags(&lay(&mut c, &s));
     assert!(!f.iter().any(|x| x & IMAGE_UNAVAILABLE != 0), "{f:?}");
 
-    c.set_view_prefs(ThemeId::Light, 0, 100, true);
+    c.set_view_prefs(ThemeId::Light, 0, 100, [100, 100], true);
     assert_eq!(c.toolbar_tabs()[0].1.len(), standard);
     assert_eq!(
         c.menus().iter().map(|(_, r)| r.len()).sum::<usize>(),
@@ -864,22 +878,22 @@ fn recent_files_survive_show_unavailable_toggle() {
     let files = [("1 a.3dm".to_string(), "Open \"/tmp/a.3dm\"".to_string())];
     c.set_recent_files(&files);
     assert_eq!(listed(&c), Some(vec!["1 a.3dm".to_string()]));
-    c.set_view_prefs(ThemeId::Light, 0, 100, false);
+    c.set_view_prefs(ThemeId::Light, 0, 100, [100, 100], false);
     assert_eq!(
         listed(&c),
         Some(vec!["1 a.3dm".to_string()]),
         "hidden-unavailable"
     );
-    c.set_view_prefs(ThemeId::Light, 0, 100, true);
+    c.set_view_prefs(ThemeId::Light, 0, 100, [100, 100], true);
     assert_eq!(listed(&c), Some(vec!["1 a.3dm".to_string()]), "shown again");
-    c.set_view_prefs(ThemeId::Light, 0, 100, false);
+    c.set_view_prefs(ThemeId::Light, 0, 100, [100, 100], false);
     let more = [
         ("1 b.3dm".to_string(), "Open \"/tmp/b.3dm\"".to_string()),
         files[0].clone(),
     ];
     c.set_recent_files(&more);
     assert_eq!(listed(&c).map(|v| v.len()), Some(2), "set while hiding");
-    c.set_view_prefs(ThemeId::Light, 0, 100, true);
+    c.set_view_prefs(ThemeId::Light, 0, 100, [100, 100], true);
     assert_eq!(listed(&c).map(|v| v.len()), Some(2));
 }
 

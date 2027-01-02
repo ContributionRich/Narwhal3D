@@ -44,9 +44,10 @@ impl App {
             // projection follows at the next sync either way.
             .filter(|&k| !self.scene.views[k].camera.parallel || self.hud.view_gizmo_all_panes)
             .filter_map(|k| {
-                let mut g = Gizmo::new(
+                let mut g = Gizmo::under_title(
                     &self.scene.views[k].camera,
                     [self.width, self.height],
+                    self.hud.chrome_state.interface_scale(),
                     self.hud.chrome_state.scale,
                 )?;
                 g.set_pointer(cursor);
