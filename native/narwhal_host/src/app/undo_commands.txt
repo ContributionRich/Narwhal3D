@@ -343,6 +343,8 @@ view +Sheet1;DraftAngleAnalysis
 view DraftAngleAnalysisOff
 view +Sheet1;EMap
 view EMapOff
+view +Sheet1;CurvatureAnalysis
+view CurvatureAnalysisOff
 edit CopyCPlaneToAll
 view AutoAlignCPlane Enabled=Yes
 view AutoAlignCPlane;Enabled;Mode=World;

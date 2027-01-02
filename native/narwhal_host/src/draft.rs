@@ -56,6 +56,50 @@ pub fn environment(n: P3) -> [f32; 4] {
     [0.35 + 0.45 * t, 0.50 + 0.35 * t, 0.70 + 0.25 * t, 1.0]
 }
 
+/// The display vertices of one object's drawn exact faces, as the kernel's per-point reads
+/// take them.
+pub(crate) struct FacePoints {
+    /// Points per face, for faces 0 ..= the last drawn one.
+    pub counts: Vec<u64>,
+    pub points: Vec<P3>,
+    /// The vertex of the display mesh behind each point.
+    pub at: Vec<usize>,
+}
+
+/// The [`FacePoints`] of object `id` in `shaded`, whose owners index `objects` (None: it
+/// draws no exact face).
+pub(crate) fn face_points(
+    objects: &[Object],
+    shaded: &Shaded,
+    id: &[u8; 16],
+) -> Option<FacePoints> {
+    let owner = objects.iter().position(|o| &o.id == id)?;
+    let mut spans: Vec<_> = shaded
+        .face_spans
+        .iter()
+        .filter(|s| s.owner as usize == owner)
+        .collect();
+    spans.sort_by_key(|s| s.face);
+    let mut out = FacePoints {
+        counts: vec![0; spans.last().map_or(0, |s| s.face as usize + 1)],
+        points: Vec::new(),
+        at: Vec::new(),
+    };
+    for s in spans {
+        let range = s.start as usize..(s.start + s.len) as usize;
+        let (Some(count), Some(p)) = (
+            out.counts.get_mut(s.face as usize),
+            shaded.positions.get(range.clone()),
+        ) else {
+            continue;
+        };
+        *count = u64::from(s.len);
+        out.points.extend_from_slice(p);
+        out.at.extend(range);
+    }
+    (!out.points.is_empty()).then_some(out)
+}
+
 impl Draft {
     /// The draft angle per vertex of `shaded` (None: not analysed, or no normal there).
     /// `objects` are the drawn objects `shaded`'s owners index.
@@ -70,37 +114,13 @@ impl Draft {
     pub fn normals(&self, objects: &[Object], shaded: &Shaded) -> Vec<Option<P3>> {
         let mut out = vec![None; shaded.positions.len()];
         for (id, bytes) in &self.objects {
-            let Some(owner) = objects.iter().position(|o| &o.id == id) else {
+            let Some(f) = face_points(objects, shaded, id) else {
                 continue;
             };
-            let mut spans: Vec<_> = shaded
-                .face_spans
-                .iter()
-                .filter(|s| s.owner as usize == owner)
-                .collect();
-            spans.sort_by_key(|s| s.face);
-            let (mut counts, mut points, mut at) = (Vec::new(), Vec::new(), Vec::new());
-            // Counts for faces 0 ..= the last drawn one.
-            counts.resize(spans.last().map_or(0, |s| s.face as usize + 1), 0u64);
-            for s in spans {
-                let range = s.start as usize..(s.start + s.len) as usize;
-                let (Some(count), Some(p)) = (
-                    counts.get_mut(s.face as usize),
-                    shaded.positions.get(range.clone()),
-                ) else {
-                    continue;
-                };
-                *count = u64::from(s.len);
-                points.extend_from_slice(p);
-                at.extend(range);
-            }
-            if points.is_empty() {
-                continue;
-            }
-            let Ok(normals) = crate::exact::face_point_normals(bytes, &counts, &points) else {
+            let Ok(normals) = crate::exact::face_point_normals(bytes, &f.counts, &f.points) else {
                 continue;
             };
-            for (k, n) in at.into_iter().zip(normals) {
+            for (k, n) in f.at.into_iter().zip(normals) {
                 out[k] = (n != [0.0; 3]).then_some(n);
             }
         }

@@ -920,6 +920,8 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Analyze", "Inspect", "draftanglepoint", "Draft Angle Point"),
     ("Analyze", "Inspect", "emap", "Environment Map"),
     ("Analyze", "Inspect", "emapoff", "Environment Map Off"),
+    ("Analyze", "Inspect", "curvatureanalysis", "Curvature Analysis"),
+    ("Analyze", "Inspect", "curvatureanalysisoff", "Curvature Analysis Off"),
     ("Analyze", "Inspect", "zoomnaked", "Zoom to Naked Edges"),
     ("Analyze", "Inspect", "zoomnonmanifold", "Zoom to Non-Manifold Edges"),
     ("Tools", "Document Settings and Maintenance", "audit", "Audit"),
