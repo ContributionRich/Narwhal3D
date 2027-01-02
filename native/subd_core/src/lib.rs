@@ -1,0 +1,18 @@
+//! SPDX-License-Identifier: GPL-3.0-or-later
+//!
+//! SubD control cage: a manifold polygon mesh with crease and corner marks.
+//!
+//! The cage is the whole definition of a SubD object; the limit surface is a
+//! pure function of it and is never stored here. Tag rules follow openNURBS
+//! `ON_SubD` (`ON_SubDVertex::SuggestedVertexTag`, `ON_SubDLevel::UpdateEdgeTags`).
+//!
+//! Limits of this model: creases are hard only (openNURBS also has semi-sharp
+//! edge sharpness, which this record cannot hold), and wire edges, isolated
+//! vertices and non-manifold components are refused by name.
+
+mod cage;
+mod codec;
+mod slots;
+
+pub use cage::{Cage, CageError, EdgeId, EdgeTag, FaceId, HalfEdge, VertexId, VertexTag};
+pub use codec::{CodecError, ContentHash, CODEC_VERSION};

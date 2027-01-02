@@ -1,0 +1,18 @@
+[package]
+name = "narwhal-subd-core"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+description = "SubD control cage topology, tags and binary record for Narwhal 3D"
+
+[dependencies]
+sha2 = "=0.10.9"
+
+[lib]
+name = "narwhal_subd_core"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+panic = "abort"
