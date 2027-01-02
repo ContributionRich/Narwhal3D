@@ -1533,6 +1533,62 @@ extern "C" std::int32_t narwhal_occt_adapter_minimum_distance(const std::uint8_t
   }
 }
 
+// Clash (#1987): out = {minimum distance, point on a, point on b}; the distance is +inf when
+// the query does not complete. BRepExtrema looks for the smallest distance between faces at
+// common normals, so two faces that only cross each other (a ball pushed through a face, clear
+// of every edge and vertex) get the depth there instead of 0. Shapes whose boxes meet are
+// therefore intersected as well, and a shared place is the answer.
+extern "C" std::int32_t narwhal_occt_adapter_closest_points(const std::uint8_t* a,
+                                                            std::size_t a_length,
+                                                            const std::uint8_t* b,
+                                                            std::size_t b_length,
+                                                            double* out) noexcept {
+  if (a == nullptr || b == nullptr || a_length == 0 || b_length == 0 || out == nullptr) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape left, right;
+  try {
+    left = decoded_distance_shape(a, a_length);
+    right = decoded_distance_shape(b, b_length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    const auto answer = [out](double distance, const gp_Pnt& p, const gp_Pnt& q) {
+      const double row[7] = {distance, p.X(), p.Y(), p.Z(), q.X(), q.Y(), q.Z()};
+      std::memcpy(out, row, sizeof(row));
+    };
+    BRepExtrema_DistShapeShape query(left, right);
+    query.Perform();
+    const bool measured = query.IsDone() && query.NbSolution() > 0;
+    if (measured) {
+      answer(query.Value(), query.PointOnShape1(1), query.PointOnShape2(1));
+      if (query.Value() <= Precision::Confusion()) return kOk;
+    }
+    Bnd_Box left_box, right_box;
+    BRepBndLib::Add(left, left_box, false);
+    BRepBndLib::Add(right, right_box, false);
+    if (!left_box.IsOut(right_box)) {
+      BRepAlgoAPI_Section section(left, right);
+      if (!section.IsDone()) return kKernelFailure;
+      TopExp_Explorer vertex(section.Shape(), TopAbs_VERTEX);
+      if (vertex.More()) {
+        const gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(vertex.Current()));
+        answer(0.0, p, p);
+        return kOk;
+      }
+    }
+    if (!measured) {
+      answer(std::numeric_limits<double>::infinity(), gp_Pnt(), gp_Pnt());
+    }
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
 // occt_backend.face_edge_descriptors: the edges of the face_index-th unique face of a copy of
 // `shape` with BRepLib::EncodeRegularity applied at `angle` radians, in that face's
 // TopExp_Explorer order.

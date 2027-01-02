@@ -429,6 +429,8 @@ pub struct App {
     set_pt_options: curves1::SetPtOptions,
     /// The values of the collapse and unweld commands (`curves1::mesh_collapse`).
     mesh_collapse: curves1::mesh_collapse::Options,
+    /// The values of Clash (`curves1::clash`).
+    clash: curves1::clash::Options,
     /// OffsetMesh: the options used last.
     offset_mesh: curves1::offset_mesh::Options,
     /// MeshBoolean* DeleteInput, sticky for the session (parity B36).
@@ -1956,6 +1958,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "MeshSplit",
     // IntersectTwoSets (#91): `intersect_two_sets`.
     "IntersectTwoSets",
+    // Clash (#1987): `curves1::clash`.
+    "Clash",
     // CSec (#1869): `csec`.
     "CSec",
     // MeshTrim (#1744): `mesh_trim`.
@@ -2462,6 +2466,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "alignmeshvertices",
     // MatchMeshEdge (#1747): `curves1::match_mesh_edge`.
     "matchmeshedge",
+    // Clash (#1987): `curves1::clash`.
+    "clash",
     // TextObject (#1751): `curves1::text_object`.
     "textobject",
     // RepairMesh (#1792): `curves1::repair_mesh`.
@@ -3116,6 +3122,7 @@ impl App {
             mesh_extract: Default::default(),
             set_pt_options: Default::default(),
             mesh_collapse: Default::default(),
+            clash: Default::default(),
             offset_mesh: Default::default(),
             mesh_bool_delete: true,
             planar_delete_input: true,

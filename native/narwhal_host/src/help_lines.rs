@@ -251,6 +251,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("InterpCrv", "Draw a curve through points. Empty input finishes. StartTangent / EndTangent set the end directions exactly from a direction point."),
     ("Intersect", "Create points or curves where the selected objects intersect."),
     ("IntersectSelf", "Mark where each selected curve crosses or runs back over itself."),
+    ("Clash", "Find the objects of a first set that touch, overlap or come closer than Distance to objects of a second set; MarkPoints=Yes adds points at the closest places."),
     ("IntersectTwoSets", "Create points or curves where the objects of a first set meet those of a second set; objects of the same set are not intersected."),
     ("Invert", "Select everything that is not selected, and deselect the rest."),
     ("InvertPt", "Select the shown control points that are not selected, and deselect the rest."),

@@ -171,6 +171,13 @@ extern "C" {
         b_length: usize,
         out: *mut f64,
     ) -> i32;
+    fn narwhal_occt_adapter_closest_points(
+        a: *const u8,
+        a_length: usize,
+        b: *const u8,
+        b_length: usize,
+        out: *mut f64,
+    ) -> i32;
     fn narwhal_occt_adapter_edge_curves(
         data: *const u8,
         length: usize,
@@ -1244,6 +1251,44 @@ pub unsafe extern "C" fn narwhal_geometry_core_minimum_distance_v1(
             return adapter_error(status);
         }
         unsafe { out.write(value) };
+        0
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Clash (#1987): the exact minimum distance between two caller-owned BinTools shapes and the
+/// closest place on each, `out = [distance, ax, ay, az, bx, by, bz]`. Shapes that cross or
+/// contain each other (a solid and what is inside it) are 0 apart; +inf when OCCT's query does
+/// not complete. Returns 0 or a negative error.
+/// # Safety
+/// Both spans readable; `out` seven writable f64s.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_closest_points_v1(
+    a: *const u8,
+    a_length: usize,
+    b: *const u8,
+    b_length: usize,
+    out: *mut f64,
+) -> i64 {
+    if a_length == 0 || b_length == 0 || a_length > MAX_BUFFER_BYTES || b_length > MAX_BUFFER_BYTES
+    {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(a, a_length)
+        || !span_metadata_is_valid(b, b_length)
+        || !span_metadata_is_valid(out.cast_const(), 7)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut row = [0f64; 7];
+        let status = unsafe {
+            narwhal_occt_adapter_closest_points(a, a_length, b, b_length, row.as_mut_ptr())
+        };
+        if status != ADAPTER_OK {
+            return adapter_error(status);
+        }
+        unsafe { ptr::copy_nonoverlapping(row.as_ptr(), out, row.len()) };
         0
     }))
     .unwrap_or(ERROR_UNEXPECTED_FAILURE)
@@ -2887,6 +2932,85 @@ mod tests {
             },
             ERROR_INVALID_ARGUMENT
         );
+    }
+
+    fn closest(a: &[u8], b: &[u8]) -> (f64, [f64; 3], [f64; 3]) {
+        let mut r = [f64::NAN; 7];
+        let status = unsafe {
+            narwhal_geometry_core_closest_points_v1(
+                a.as_ptr(),
+                a.len(),
+                b.as_ptr(),
+                b.len(),
+                r.as_mut_ptr(),
+            )
+        };
+        assert_eq!(status, 0);
+        (r[0], [r[1], r[2], r[3]], [r[4], r[5], r[6]])
+    }
+
+    fn placed(kind: &str, x: f64, y: f64, z: f64) -> Vec<u8> {
+        replayed(&format!(
+            r#"{{{kind},"xform":[1,0,0,{x}, 0,1,0,{y}, 0,0,1,{z}, 0,0,0,1]}}"#
+        ))
+    }
+
+    /// Clash (#1987): the distance with a place on each shape, and 0 for shapes that touch,
+    /// cross or contain each other.
+    #[test]
+    fn closest_points_name_a_place_on_each_shape() {
+        let cube = box_bytes(2., 2., 2.);
+        let (d, p, q) = closest(&cube, &placed(r#""kind":"sphere","radius":1"#, 5., 1., 1.));
+        assert!((d - 2.0).abs() < 1e-9, "{d}");
+        for k in 0..3 {
+            assert!((p[k] - [2., 1., 1.][k]).abs() < 1e-6, "{p:?}");
+            assert!((q[k] - [4., 1., 1.][k]).abs() < 1e-6, "{q:?}");
+        }
+        // Turned round, so are the places.
+        let (_, q, p) = closest(&placed(r#""kind":"sphere","radius":1"#, 5., 1., 1.), &cube);
+        assert!((p[0] - 2.0).abs() < 1e-6 && (q[0] - 4.0).abs() < 1e-6);
+        for (what, x, r) in [
+            ("touches", 3.0, 1.0),
+            ("is inside", 1.0, 0.25),
+            ("crosses one face only, away from its edges", 2.2, 0.5),
+            ("crosses it from outside", 2.45, 0.5),
+        ] {
+            let ball = placed(&format!(r#""kind":"sphere","radius":{r}"#), x, 1., 1.);
+            for (a, b) in [(&cube, &ball), (&ball, &cube)] {
+                let (d, p, q) = closest(a, b);
+                assert!(d.abs() <= 1e-7, "a ball that {what}: {d}");
+                assert!((0..3).all(|k| (p[k] - q[k]).abs() < 1e-6), "{what}");
+            }
+        }
+        // For these the distance query alone answers 0.2 to 2.4 though the faces cross.
+        let big = box_bytes(1000., 1000., 1000.);
+        for (i, r, deep) in [(2, 1.208, 0.5904), (24, 2.996, 0.7848), (33, 1.682, 0.2916)] {
+            let (s, c) = (f64::from(i).sin(), f64::from(i).cos());
+            let ball = replayed(&format!(
+                r#"{{"kind":"sphere","radius":{r},"xform":[{c},{},0,{}, {s},{c},0,{}, 0,0,1,500, 0,0,0,1]}}"#,
+                -s,
+                1000.0 + deep * r,
+                500.0 + 3.0 * f64::from(i),
+            ));
+            for (a, b) in [(&big, &ball), (&ball, &big)] {
+                let (d, p, q) = closest(a, b);
+                assert!(d.abs() <= 1e-7, "a turned ball {i}: {d}");
+                assert!((0..3).all(|k| (p[k] - q[k]).abs() < 1e-6), "{i}");
+                assert!((p[0] - 1000.0).abs() < 1e-6, "on the face: {p:?}");
+            }
+        }
+        let mut out = [0f64; 7];
+        let bad = [1u8; 8];
+        let status = unsafe {
+            narwhal_geometry_core_closest_points_v1(
+                bad.as_ptr(),
+                bad.len(),
+                cube.as_ptr(),
+                cube.len(),
+                out.as_mut_ptr(),
+            )
+        };
+        assert!(status < 0);
     }
 
     fn face_edges(bytes: &[u8], face: u32) -> (i64, Vec<i64>) {

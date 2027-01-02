@@ -239,6 +239,7 @@ int64_t narwhal_geometry_core_brep_description_v1(const uint8_t*, size_t, uint8_
 int64_t narwhal_geometry_core_distances_v1(const uint8_t*, size_t, const double*, size_t, double*);
 int64_t narwhal_geometry_core_subshape_distances_v1(const uint8_t*, size_t, uint32_t, const double*, size_t, double*, size_t);
 int64_t narwhal_geometry_core_minimum_distance_v1(const uint8_t*, size_t, const uint8_t*, size_t, double*);
+int64_t narwhal_geometry_core_closest_points_v1(const uint8_t*, size_t, const uint8_t*, size_t, double*);
 int64_t narwhal_geometry_core_step_import_v1(const char*, const char*, uint8_t*, size_t);
 
 /* Exact volume: output[5] = {volume, cx, cy, cz, error}; centre NaN for zero volume.

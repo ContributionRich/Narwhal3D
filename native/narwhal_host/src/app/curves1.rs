@@ -244,6 +244,9 @@ mod mesh_from_lines;
 mod mesh_convert;
 #[path = "rev_cloud.rs"]
 mod rev_cloud;
+// Clash (#1987): a child module sharing the running-tool state.
+#[path = "clash.rs"]
+pub(in crate::app) mod clash;
 // IntersectTwoSets (#91): a child module sharing the running-tool state.
 #[path = "intersect_two_sets.rs"]
 mod intersect_two_sets;
@@ -423,6 +426,7 @@ pub(super) enum Kind {
     PolylineOnMesh,
     MeshSplit,
     IntersectTwoSets,
+    Clash,
     CSec,
     MeshTrim,
     ExtractConnectedMeshFaces,
@@ -612,6 +616,7 @@ const NAMES: &[(&str, Kind)] = &[
     ("PolylineOnMesh", Kind::PolylineOnMesh),
     ("MeshSplit", Kind::MeshSplit),
     ("IntersectTwoSets", Kind::IntersectTwoSets),
+    ("Clash", Kind::Clash),
     ("CSec", Kind::CSec),
     ("MeshTrim", Kind::MeshTrim),
     ("ExtractConnectedMeshFaces", Kind::ExtractConnectedMeshFaces),
@@ -815,6 +820,8 @@ pub(super) struct Running {
     /// TextObject's answers and options.
     text_object: text_object::Session,
     mesh_collapse: mesh_collapse::Options,
+    /// Clash's options.
+    clash: clash::Options,
     /// OffsetMesh's options.
     offset_mesh: offset_mesh::Options,
     /// TiltView's view and how far it is tilted.
@@ -1405,6 +1412,7 @@ impl Kind {
             Kind::BoxEdit if r.first.is_some() => r.box_edit.options(),
             Kind::AlignVertices => r.align_vertices.options(),
             Kind::MatchMeshEdge => r.match_mesh_edge.options(),
+            Kind::Clash => r.clash.shown(),
             Kind::OffsetMesh if r.first.is_some() => r.offset_mesh.options(),
             Kind::TextObject => r.text_object.options(),
             Kind::RepairMesh => r
@@ -1519,6 +1527,7 @@ impl Kind {
             Kind::MeshSplit => "Select cutting objects. Press Enter when done:",
             // OURS prompts (#91).
             Kind::IntersectTwoSets => intersect_two_sets::prompt(r.set.is_empty()),
+            Kind::Clash => clash::prompt(r.set.is_empty()),
             // OURS prompts (#1869).
             Kind::CSec => r.csec.prompt(!r.points.is_empty()),
             Kind::Points if n == 1 => "Location of point object:",
@@ -2186,6 +2195,7 @@ impl App {
             text_object: Default::default(),
             repair_mesh: None,
             mesh_collapse: self.mesh_collapse,
+            clash: self.clash,
             offset_mesh: self.offset_mesh,
             show_ends: Default::default(),
             merge_srf: Default::default(),
@@ -2314,6 +2324,10 @@ impl App {
                     Kind::MeshTrim => self.mesh_trim_objects(&ids),
                     _ => self.mesh_split_objects(&ids),
                 });
+            }
+            Kind::Clash if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.clash_objects(&ids));
             }
             Kind::CSec if !ids.is_empty() => {
                 self.crv_tool = Some(r);
@@ -3283,6 +3297,7 @@ impl App {
             Kind::PolylineOnMesh => self.polyline_on_mesh_object(&ids),
             Kind::MeshSplit => self.mesh_split_objects(&ids),
             Kind::IntersectTwoSets => self.two_sets_objects(&ids),
+            Kind::Clash => self.clash_objects(&ids),
             Kind::CSec => self.csec_objects(&ids),
             Kind::MeshTrim => self.mesh_trim_objects(&ids),
             Kind::MergeSrf => {
@@ -3677,6 +3692,9 @@ impl App {
             return self.curve_tool_objects(ids);
         }
         let ids = self.selected_ids();
+        if ids.is_empty() && kind == Kind::Clash {
+            return self.clash_empty();
+        }
         if ids.is_empty() {
             // cancel_on_empty_set (CloseCrv, MatchCrvDir); an empty set ends the others.
             let _ = name;
@@ -3769,6 +3787,7 @@ impl App {
             (Kind::BoxEdit, _) => self.box_edit_option(opt, value),
             (Kind::AlignVertices, _) => self.align_vertices_option(opt, value),
             (Kind::MatchMeshEdge, _) => self.match_mesh_edge_option(opt, value),
+            (Kind::Clash, _) => self.clash_option(opt, value),
             (Kind::TextObject, _) => self.text_object_option(opt, value),
             (Kind::RepairMesh, _) => self.repair_mesh_input(opt),
             (k, _) if k.is_face_filter() => self.mesh_filter_option(opt, value),

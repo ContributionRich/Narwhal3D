@@ -4,6 +4,7 @@ All notable public changes are recorded here. Narwhal 3D is an early prerelease;
 
 ## Unreleased
 
+- **Clash (native host):** finds the pairs of objects, one from a first and one from a second set, that touch, overlap or come closer than `Distance`. Every pair is named with its exact distance and selected, and `MarkPoints=Yes` adds the closest points. Works on curves, surfaces, polysurfaces and solids (#1987).
 - **InsertPoint and PatchSingleFace (native host):** InsertPoint adds a vertex to a mesh at a clicked or typed point on a face and splits the face around it; the shape, the area and the other vertices stay. PatchSingleFace closes a hole with three or four sides with one face; a larger hole is refused with a pointer to FillMeshHole.
 - **Clipping plane Section Style:** the Properties panel's new **Section Style** row fills the cut where a clipping plane slices a solid: By Layer (no fill yet), None, Viewport (the object's colour) or a solid colour. The fill is the exact section of the solid, drawn only in the views the plane clips, with its boundary curves; it cannot be picked. Hatch pattern fills are not implemented yet and say so. The section style is saved with the object in .3dm and .narwhal.
 - **Helix / Spiral:** the coil now starts at the picked radius point instead of always on the construction plane's X axis; a typed radius keeps its size and takes the pick's direction.

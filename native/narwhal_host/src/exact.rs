@@ -513,7 +513,7 @@ fn measure_bounds(source: &Source) -> Result<(P3, P3), String> {
 
 /// The exact tight bounds of BinTools bytes ([`tight_bounds`] without its cache).
 #[cfg(feature = "exact")]
-fn bounds_of(bytes: &[u8]) -> Result<(P3, P3), String> {
+pub(crate) fn bounds_of(bytes: &[u8]) -> Result<(P3, P3), String> {
     count_measure();
     BOUNDS_MEASURED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     extern "C" {
@@ -540,7 +540,7 @@ fn measure_bounds(_source: &Source) -> Result<(P3, P3), String> {
 }
 
 #[cfg(not(feature = "exact"))]
-fn bounds_of(_: &[u8]) -> Result<(P3, P3), String> {
+pub(crate) fn bounds_of(_: &[u8]) -> Result<(P3, P3), String> {
     Err("exact solids need the exact build".into())
 }
 
@@ -660,6 +660,41 @@ pub fn face_point_normals(bytes: &[u8], counts: &[u64], points: &[P3]) -> Result
 
 #[cfg(not(feature = "exact"))]
 pub fn face_point_normals(_: &[u8], _: &[u64], _: &[P3]) -> Result<Vec<P3>, String> {
+    Err("exact solids need the exact build".into())
+}
+
+/// Clash (#1987, geometry_core `closest_points_v1`): the exact minimum distance between two
+/// shapes and the closest place on each; 0 where they touch, cross or contain each other.
+#[cfg(feature = "exact")]
+pub fn closest_points(a: &[u8], b: &[u8]) -> Result<(f64, P3, P3), String> {
+    extern "C" {
+        fn narwhal_geometry_core_closest_points_v1(
+            a: *const u8,
+            a_length: usize,
+            b: *const u8,
+            b_length: usize,
+            out: *mut f64,
+        ) -> i64;
+    }
+    count_measure();
+    let mut r = [f64::NAN; 7];
+    let status = unsafe {
+        narwhal_geometry_core_closest_points_v1(
+            a.as_ptr(),
+            a.len(),
+            b.as_ptr(),
+            b.len(),
+            r.as_mut_ptr(),
+        )
+    };
+    if status != 0 || !r.iter().all(|v| v.is_finite()) {
+        return Err(format!("the exact kernel refused ({status})"));
+    }
+    Ok((r[0], [r[1], r[2], r[3]], [r[4], r[5], r[6]]))
+}
+
+#[cfg(not(feature = "exact"))]
+pub fn closest_points(_: &[u8], _: &[u8]) -> Result<(f64, P3, P3), String> {
     Err("exact solids need the exact build".into())
 }
 
