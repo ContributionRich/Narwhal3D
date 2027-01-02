@@ -33,8 +33,13 @@ use serde_json::{json, Value};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Sticky {
+    /// USpans/VSpans for LoopFill CV counts (spans + 5) and the plate fit;
+    /// 0 = Auto (LoopFill picks the fewest CVs holding every side, the
+    /// plate uses 10).
     pub u: u32,
     pub v: u32,
+    /// Square degree override (None = Auto from the continuity).
+    pub degree: Option<u8>,
     pub tangency: bool,
     pub trim: bool,
     pub start: bool,
@@ -68,6 +73,7 @@ impl Default for Sticky {
         Self {
             u: 10,
             v: 10,
+            degree: None,
             tangency: false,
             trim: true,
             start: false,
@@ -95,16 +101,24 @@ fn yes(b: bool) -> &'static str {
     }
 }
 
+fn spans_disp(n: u32) -> String {
+    if n == 0 {
+        "Auto".into()
+    } else {
+        n.to_string()
+    }
+}
+
 fn options(s: &Sticky) -> String {
     format!(
         "( SamplePointSpacing={} USpans={} VSpans={} Stiffness={} AdjustTangency={} \
          AutomaticTrim={} StartingSurface={} PreserveEdges={} DeleteInput={} Method={} \
-         Continuity={} ContinuityA={} ContinuityB={} BulgeA={} BulgeB={} ToolWindow={} )",
+         Continuity={} ContinuityA={} ContinuityB={} BulgeA={} BulgeB={} ToolWindow={} Degree={} )",
         s.spacing
             .map(narwhal_pure_core::coords_message::py_format_g)
             .unwrap_or_else(|| "Auto".into()),
-        s.u,
-        s.v,
+        spans_disp(s.u),
+        spans_disp(s.v),
         narwhal_pure_core::coords_message::py_format_g(s.stiffness),
         yes(s.tangency),
         yes(s.trim),
@@ -121,7 +135,10 @@ fn options(s: &Sticky) -> String {
         s.bulge_b
             .map(narwhal_pure_core::coords_message::py_format_g)
             .unwrap_or_else(|| "Auto".into()),
-        yes(s.tool_window)
+        yes(s.tool_window),
+        s.degree
+            .map(|d| d.to_string())
+            .unwrap_or_else(|| "Auto".into())
     )
 }
 
@@ -191,14 +208,33 @@ pub(super) fn option(word: &str, s: &mut Sticky) -> Result<(), String> {
         }
     };
     let spans = || -> Result<u32, String> {
-        v.as_deref()
-            .and_then(|t| t.parse::<u32>().ok())
-            .filter(|n| (1..=100).contains(n))
-            .ok_or_else(|| format!("Patch: {word}: spans must be a whole number 1..100"))
+        match v.as_deref() {
+            Some("auto") => Ok(0),
+            t => t
+                .and_then(|t| t.parse::<u32>().ok())
+                .filter(|n| (1..=100).contains(n))
+                .ok_or_else(|| {
+                    format!("Patch: {word}: spans must be a whole number 1..100 or Auto")
+                }),
+        }
     };
     match k.as_str() {
         "uspans" | "spansu" => s.u = spans()?,
         "vspans" | "spansv" => s.v = spans()?,
+        "degree" => match v.as_deref() {
+            Some("auto") => s.degree = None,
+            t => match t
+                .and_then(|t| t.parse::<u8>().ok())
+                .filter(|n| (1..=7).contains(n))
+            {
+                Some(d) => s.degree = Some(d),
+                None => {
+                    return Err(format!(
+                        "Patch: {word}: Degree must be a whole number 1..7 or Auto"
+                    ))
+                }
+            },
+        },
         "adjusttangency" => s.tangency = flag(s.tangency)?,
         "automatictrim" => s.trim = flag(s.trim)?,
         "startingsurface" => s.start = flag(s.start)?,
@@ -535,6 +571,154 @@ pub(super) fn fit_square(_: &Value) -> Result<(Vec<u8>, [f64; 9]), String> {
     Err("needs the exact (OCCT) build of the native host".into())
 }
 
+/// geometry_core `patch_preview_v1`: solve-only preview returning the
+/// CV grid (see the geometry_core preview format) and its report.
+#[cfg(feature = "exact")]
+pub(super) fn fit_preview(input: &Value) -> Result<(Vec<f64>, [f64; 9]), String> {
+    extern "C" {
+        fn narwhal_geometry_core_patch_preview_v1(
+            input: *const u8,
+            input_length: usize,
+            output: *mut f64,
+            capacity: usize,
+            report: *mut f64,
+            detail: *mut u8,
+            detail_capacity: usize,
+        ) -> i64;
+    }
+    let payload = input.to_string();
+    let mut capacity = 1usize << 14;
+    loop {
+        let mut out = vec![0f64; capacity];
+        let mut report = [f64::NAN; 9];
+        let mut detail = vec![0u8; 1024];
+        let n = unsafe {
+            narwhal_geometry_core_patch_preview_v1(
+                payload.as_ptr(),
+                payload.len(),
+                out.as_mut_ptr(),
+                capacity,
+                report.as_mut_ptr(),
+                detail.as_mut_ptr(),
+                detail.len(),
+            )
+        };
+        if n < 0 {
+            let end = detail.iter().position(|&b| b == 0).unwrap_or(detail.len());
+            let d = String::from_utf8_lossy(&detail[..end]).into_owned();
+            return Err(if d.is_empty() {
+                format!("the patch preview failed ({n})")
+            } else {
+                d
+            });
+        }
+        let n = n as usize;
+        if n <= capacity {
+            out.truncate(n);
+            return Ok((out, report));
+        }
+        capacity = n;
+    }
+}
+#[cfg(not(feature = "exact"))]
+pub(super) fn fit_preview(_: &Value) -> Result<(Vec<f64>, [f64; 9]), String> {
+    Err("needs the exact (OCCT) build of the native host".into())
+}
+
+/// Parse a preview CV grid (None when malformed).
+fn parse_patch_preview(vals: &[f64], report: [f64; 9]) -> Option<crate::ui::PatchPreview> {
+    if vals.len() < 6 {
+        return None;
+    }
+    let (nu, nv, du, dv, ku, kv) = (
+        vals[0] as usize,
+        vals[1] as usize,
+        vals[2] as usize,
+        vals[3] as usize,
+        vals[4] as usize,
+        vals[5] as usize,
+    );
+    if nu == 0 || nv == 0 || vals.len() != 6 + ku + kv + nu * nv * 3 {
+        return None;
+    }
+    let knots_u = vals[6..6 + ku].to_vec();
+    let knots_v = vals[6 + ku..6 + ku + kv].to_vec();
+    let mut cvs = Vec::with_capacity(nu * nv);
+    let mut at = 6 + ku + kv;
+    while at + 2 < vals.len() + 1 && cvs.len() < nu * nv {
+        cvs.push([vals[at], vals[at + 1], vals[at + 2]]);
+        at += 3;
+    }
+    Some(crate::ui::PatchPreview {
+        report,
+        cvs,
+        nu,
+        nv,
+        knots_u,
+        knots_v,
+        degree: (du, dv),
+    })
+}
+
+/// B-spline basis functions at `u` by Cox-de Boor recursion (the preview
+/// evaluator; `knots` holds `n_ctrl + degree + 1` entries).
+fn preview_basis(knots: &[f64], degree: usize, u: f64) -> Vec<f64> {
+    let n_ctrl = knots.len() - degree - 1;
+    let mut t = u;
+    let lo = knots[degree];
+    let hi = knots[n_ctrl];
+    if t <= lo {
+        t = lo;
+    } else if t >= hi {
+        t = f64::next_down(hi);
+    }
+    let mut span = degree;
+    while span + 1 < n_ctrl && knots[span + 1] <= t {
+        span += 1;
+    }
+    let mut vals = vec![0.0; n_ctrl];
+    vals[span] = 1.0;
+    for d in 1..=degree {
+        let mut next = vec![0.0; n_ctrl];
+        for i in 0..n_ctrl {
+            let left_den = knots[i + d] - knots[i];
+            let left = if left_den > 0.0 {
+                (t - knots[i]) / left_den * vals[i]
+            } else {
+                0.0
+            };
+            let right_den = knots[i + d + 1] - knots[i + 1];
+            let right = if i + 1 < n_ctrl && right_den > 0.0 {
+                (knots[i + d + 1] - t) / right_den * vals[i + 1]
+            } else {
+                0.0
+            };
+            next[i] = left + right;
+        }
+        vals = next;
+    }
+    vals
+}
+
+/// Evaluate a preview surface at (u, v) in [0, 1]^2.
+fn preview_eval(pv: &crate::ui::PatchPreview, u: f64, v: f64) -> [f64; 3] {
+    let bu = preview_basis(&pv.knots_u, pv.degree.0, u);
+    let bv = preview_basis(&pv.knots_v, pv.degree.1, v);
+    let mut p = [0.0f64; 3];
+    for i in 0..pv.nu {
+        for j in 0..pv.nv {
+            let w = bu[i] * bv[j];
+            if w != 0.0 {
+                let c = pv.cvs[i * pv.nv + j];
+                p[0] += w * c[0];
+                p[1] += w * c[1];
+                p[2] += w * c[2];
+            }
+        }
+    }
+    p
+}
+
 /// The Square result line: achieved boundary fit, tangency and curvature.
 pub(super) fn message_square(r: &[f64; 9]) -> String {
     let g = |x: f64| narwhal_pure_core::coords_message::py_format_g(x.max(1e-12));
@@ -569,8 +753,11 @@ impl App {
         if !running || !self.shapec_sticky.patch.tool_window {
             self.hud.patch_tool_view = None;
             self.hud.patch_tool_drag = None;
+            self.hud.patch_preview = None;
+            self.hud.patch_preview_key = None;
             return;
         }
+        self.update_patch_preview();
         let s = &self.shapec_sticky.patch;
         let (edges, picked) = self
             .shapec
@@ -582,11 +769,20 @@ impl App {
             o.map(narwhal_pure_core::coords_message::py_format_g)
                 .unwrap_or_else(|| "Auto".into())
         };
-        let status = if s.blend_srf {
+        let mut status = if s.blend_srf {
             format!("Edges picked: {edges}")
         } else {
             format!("Edges: {edges}  Objects: {picked}")
         };
+        if let Some(pv) = &self.hud.patch_preview {
+            let num = narwhal_pure_core::coords_message::py_format_g;
+            status += &format!(
+                "  preview: gap {} tangency {} deg curvature {}%",
+                num(pv.report[0]),
+                num(pv.report[1]),
+                num(pv.report[2] * 100.0)
+            );
+        }
         if self.hud.patch_tool_rect.is_none() {
             let scale = self.hud.chrome_state.scale.max(0.5);
             self.hud.patch_tool_rect = Some(crate::ui::patch_tool_default_rect(
@@ -605,6 +801,91 @@ impl App {
             bulge_b: bulge(s.bulge_b),
             status,
         });
+    }
+
+    /// Resolve the live preview surface for the running LoopFill/Square
+    /// command, cached by picks+options so unrelated frames do not
+    /// re-solve. Failures clear the preview silently - the refusal is
+    /// reported by name when the user actually builds.
+    fn update_patch_preview(&mut self) {
+        let s = self.shapec_sticky.patch.clone();
+        if s.method != 1 && s.method != 2 {
+            self.hud.patch_preview = None;
+            self.hud.patch_preview_key = None;
+            return;
+        }
+        let Some(run) = &self.shapec else {
+            self.hud.patch_preview = None;
+            self.hud.patch_preview_key = None;
+            return;
+        };
+        let (names, edges) = (run.picked.clone(), run.edges.clone());
+        let key = format!(
+            "{names:?}|{edges:?}|{}|{}|{:?}|{:?}|{:?}|{:?}|{}|{}|{:?}",
+            s.method, s.continuity, s.cont_a, s.cont_b, s.bulge_a, s.bulge_b, s.u, s.v, s.degree
+        );
+        if self.hud.patch_preview_key.as_deref() == Some(key.as_str()) {
+            return;
+        }
+        self.hud.patch_preview_key = Some(key);
+        self.hud.patch_preview = None;
+        let ins = match self.patch_classify(&names) {
+            Ok(x) => x,
+            Err(_) => return,
+        };
+        if !ins.points.is_empty() {
+            return;
+        }
+        let edge_inputs = match self.patch_edge_inputs(&edges) {
+            Ok(x) => x,
+            Err(_) => return,
+        };
+        if ins.curves.is_empty() && ins.surfaces.is_empty() && edge_inputs.is_empty() {
+            return;
+        }
+        let tol = super::effects_sweeps::refit_tolerance(self.history.authority.as_ref());
+        let mut input = patch_method_input(&s, &ins.curves, &ins.surfaces, &edge_inputs, tol);
+        input["method"] = json!(if s.method == 2 { "square" } else { "loopfill" });
+        if let Ok((vals, report)) = fit_preview(&input) {
+            self.hud.patch_preview = parse_patch_preview(&vals, report);
+        }
+    }
+
+    /// Iso-line preview of the solved patch surface, projected per pane
+    /// into the PREVIEW band like the guide placement preview.
+    pub(super) fn patch_preview_marks(
+        &self,
+        marks: &mut crate::ui::Marks,
+        cams: &[&crate::camera::Camera],
+    ) {
+        let Some(pv) = &self.hud.patch_preview else {
+            return;
+        };
+        let surf = pv;
+        let seg = 16usize;
+        for cam in cams {
+            for fixed in 0..=8usize {
+                let t = f64::from(fixed as u32) / 8.0;
+                for dir in 0..2 {
+                    let mut last: Option<(f64, f64)> = None;
+                    for k in 0..=seg {
+                        let u = f64::from(k as u32) / seg as f64;
+                        let p = if dir == 0 {
+                            preview_eval(surf, t, u)
+                        } else {
+                            preview_eval(surf, u, t)
+                        };
+                        let pr = crate::snap::project(cam, p);
+                        if let (Some(a), Some(b)) = (last, pr) {
+                            if let Some(s2) = super::clip(cam, a, b) {
+                                marks.preview.push(s2);
+                            }
+                        }
+                        last = pr;
+                    }
+                }
+            }
+        }
     }
 
     /// A press on the tool window (window pixels, y down): handled here and
@@ -727,6 +1008,57 @@ fn bulge_word(key: &str, cur: Option<f64>, d: f64) -> String {
     )
 }
 
+/// Classified Patch inputs: JSON profiles of the picked objects.
+struct PatchInputs {
+    curves: Vec<Value>,
+    surfaces: Vec<Value>,
+    points: Vec<Value>,
+    color: Option<[u8; 4]>,
+}
+
+/// The geometry_core input for a LoopFill/Square run from classified
+/// inputs (shared by the build path and the live preview).
+fn patch_method_input(
+    s: &Sticky,
+    curves: &[Value],
+    surfaces: &[Value],
+    edge_inputs: &[Value],
+    tol: f64,
+) -> Value {
+    let cont = ["G0", "G1", "G2"][s.continuity as usize];
+    let mut input = if s.method == 2 {
+        // Square: spans/degree auto from the continuity (USpans and
+        // VSpans do not apply) unless a Degree override is set.
+        json!({"curves": curves, "surfaces": surfaces, "edges": edge_inputs,
+            "tol": tol, "continuity": cont})
+    } else {
+        json!({"curves": curves, "surfaces": surfaces, "edges": edge_inputs,
+            "tol": tol,
+            "cvs_u": if s.u == 0 { 0 } else { s.u + 5 },
+            "cvs_v": if s.v == 0 { 0 } else { s.v + 5 },
+            "degree": 5, "continuity": cont, "fair": 1.0})
+    };
+    if let Some(ca) = s.cont_a {
+        input["continuity_a"] = json!(["G0", "G1", "G2"][ca as usize]);
+    }
+    if let Some(cb) = s.cont_b {
+        input["continuity_b"] = json!(["G0", "G1", "G2"][cb as usize]);
+    }
+    if s.method == 2 {
+        if let Some(d) = s.degree {
+            input["degree_u"] = json!(d);
+            input["degree_v"] = json!(d);
+        }
+    }
+    if let Some(ba) = s.bulge_a {
+        input["bulge_a"] = json!(ba);
+    }
+    if let Some(bb) = s.bulge_b {
+        input["bulge_b"] = json!(bb);
+    }
+    input
+}
+
 impl App {
     /// The starting-surface step typed: an object's name picks it; Enter cancels.
     pub(super) fn patch_start_typed(&mut self, word: &str) -> Changed {
@@ -832,6 +1164,108 @@ impl App {
     /// Fits the patch through `names` (the plate fit runs on the exact worker), deformed
     /// from `start` when given. `edges` are picked surface edges (object id,
     /// OCCT edge index) for Method=LoopFill/Square.
+    /// Classify picked objects into patch inputs, refusing by name on
+    /// anything unusable (the caller ends the command with the message).
+    fn patch_classify(&self, names: &[String]) -> Result<PatchInputs, String> {
+        let mut curves = Vec::new();
+        let mut points = Vec::new();
+        let mut surfaces = Vec::new();
+        let mut color = None;
+        for n in names {
+            let Some(o) = self.scene.doc.objects.iter().find(|o| o.id_string() == *n) else {
+                return Err(format!("Patch: {n}: no longer in the document"));
+            };
+            color.get_or_insert(o.color);
+            match &o.geometry {
+                Geometry::Curve(c) => curves.push(super::curve_profile(c)),
+                Geometry::Point(pt) => points.push(json!(pt)),
+                Geometry::Mesh { vertices, .. } => {
+                    points.extend(vertices.iter().map(|pt| json!(pt)))
+                }
+                // A point cloud: each of its points, exactly as a point object would be.
+                Geometry::Points(ps) => points.extend(ps.iter().map(|pt| json!(pt))),
+                Geometry::Solid(_) | Geometry::Brep { .. } => match self.patch_shape(o.id) {
+                    Ok(b) => surfaces.push(super::intersect::native_master_recipe(&b)),
+                    Err(e) => return Err(format!("Patch: {n}: {e}. Nothing was changed.")),
+                },
+                _ => {
+                    return Err(format!(
+                        "Patch: only curves, points, meshes and surfaces can be patched ({n}). \
+                         Nothing was changed."
+                    ))
+                }
+            }
+        }
+        Ok(PatchInputs {
+            curves,
+            surfaces,
+            points,
+            color,
+        })
+    }
+
+    /// The starting-surface JSON value (Null when none) and the objects
+    /// to remove after a successful fit.
+    fn patch_start_value(
+        &self,
+        start: &Option<String>,
+        delete: bool,
+    ) -> Result<(Value, Vec<String>), String> {
+        let mut remove = Vec::new();
+        let value = match start {
+            None => Value::Null,
+            Some(n) => {
+                let o = self.scene.doc.objects.iter().find(|o| o.id_string() == *n);
+                let Some(o) =
+                    o.filter(|o| matches!(o.geometry, Geometry::Solid(_) | Geometry::Brep { .. }))
+                else {
+                    return Err(format!(
+                        "Patch: the starting surface ({n}) must be a surface. Nothing was changed."
+                    ));
+                };
+                match self.patch_shape(o.id) {
+                    Ok(b) => {
+                        if delete {
+                            remove.push(n.clone());
+                        }
+                        super::intersect::native_master_recipe(&b)
+                    }
+                    Err(e) => return Err(format!("Patch: {n}: {e}. Nothing was changed.")),
+                }
+            }
+        };
+        Ok((value, remove))
+    }
+
+    /// Picked surface edges as geometry inputs (one sampled side each).
+    fn patch_edge_inputs(&self, edges: &[(String, u32)]) -> Result<Vec<Value>, String> {
+        let mut edge_inputs: Vec<Value> = Vec::new();
+        for (ename, eidx) in edges {
+            let Some(o) = self
+                .scene
+                .doc
+                .objects
+                .iter()
+                .find(|o| o.id_string() == *ename)
+            else {
+                return Err(format!("Patch: {ename}: no longer in the document"));
+            };
+            if !matches!(o.geometry, Geometry::Solid(_) | Geometry::Brep { .. }) {
+                return Err(format!(
+                    "Patch: {ename} is not a surface (picked edges come from surfaces)"
+                ));
+            }
+            match self.patch_shape(o.id) {
+                Ok(b) => edge_inputs.push(json!({
+                    "surface": super::intersect::native_master_recipe(&b),
+                    "edge": eidx,
+                })),
+                Err(e) => return Err(format!("Patch: {ename}: {e}")),
+            }
+        }
+        Ok(edge_inputs)
+    }
+
     pub(super) fn patch_run(
         &mut self,
         names: Vec<String>,
@@ -840,59 +1274,19 @@ impl App {
     ) -> Changed {
         let what = "Patch";
         let s = self.shapec_sticky.patch.clone();
-        let (mut curves, mut points, mut surfaces) = (Vec::new(), Vec::new(), Vec::new());
-        let mut color = None;
-        for n in &names {
-            let Some(o) = self.scene.doc.objects.iter().find(|o| o.id_string() == *n) else {
-                return self.shapec_hole_end(format!("{what}: {n}: no longer in the document"));
-            };
-            color.get_or_insert(o.color);
-            match &o.geometry {
-                Geometry::Curve(c) => curves.push(super::curve_profile(c)),
-                Geometry::Point(p) => points.push(json!(p)),
-                Geometry::Mesh { vertices, .. } => points.extend(vertices.iter().map(|p| json!(p))),
-                // A point cloud: each of its points, exactly as a point object would be.
-                Geometry::Points(ps) => points.extend(ps.iter().map(|p| json!(p))),
-                Geometry::Solid(_) | Geometry::Brep { .. } => match self.patch_shape(o.id) {
-                    Ok(b) => surfaces.push(super::intersect::native_master_recipe(&b)),
-                    Err(e) => {
-                        return self
-                            .shapec_hole_end(format!("{what}: {n}: {e}. Nothing was changed."))
-                    }
-                },
-                _ => {
-                    return self.shapec_hole_end(format!(
-                        "{what}: only curves, points, meshes and surfaces can be patched ({n}). \
-                         Nothing was changed."
-                    ))
-                }
-            }
-        }
-        let mut remove = Vec::new();
-        let start = match &start {
-            None => Value::Null,
-            Some(n) => {
-                let o = self.scene.doc.objects.iter().find(|o| o.id_string() == *n);
-                let Some(o) =
-                    o.filter(|o| matches!(o.geometry, Geometry::Solid(_) | Geometry::Brep { .. }))
-                else {
-                    return self.shapec_hole_end(format!(
-                        "{what}: the starting surface ({n}) must be a surface. Nothing was changed."
-                    ));
-                };
-                match self.patch_shape(o.id) {
-                    Ok(b) => {
-                        if s.delete {
-                            remove.push(n.clone());
-                        }
-                        super::intersect::native_master_recipe(&b)
-                    }
-                    Err(e) => {
-                        return self
-                            .shapec_hole_end(format!("{what}: {n}: {e}. Nothing was changed."))
-                    }
-                }
-            }
+        let ins = match self.patch_classify(&names) {
+            Ok(x) => x,
+            Err(e) => return self.shapec_hole_end(e),
+        };
+        let PatchInputs {
+            curves,
+            surfaces,
+            points,
+            color,
+        } = ins;
+        let (start, remove) = match self.patch_start_value(&start, s.delete) {
+            Ok(x) => x,
+            Err(e) => return self.shapec_hole_end(e),
         };
         if curves.is_empty() && surfaces.is_empty() && points.len() < 3 && edges.is_empty() {
             return self.shapec_hole_end(format!(
@@ -913,33 +1307,10 @@ impl App {
             // surface are refused by name.
             let mname = if s.method == 2 { "Square" } else { "LoopFill" };
             // Picked surface edges: each contributes its own sampled side.
-            let mut edge_inputs: Vec<Value> = Vec::new();
-            for (ename, eidx) in &edges {
-                let Some(o) = self
-                    .scene
-                    .doc
-                    .objects
-                    .iter()
-                    .find(|o| o.id_string() == *ename)
-                else {
-                    return self
-                        .shapec_hole_end(format!("{what}: {ename}: no longer in the document"));
-                };
-                if !matches!(o.geometry, Geometry::Solid(_) | Geometry::Brep { .. }) {
-                    return self.shapec_hole_end(format!(
-                        "{what}: {ename} is not a surface (picked edges come from surfaces)"
-                    ));
-                }
-                match self.patch_shape(o.id) {
-                    Ok(b) => edge_inputs.push(json!({
-                        "surface": super::intersect::native_master_recipe(&b),
-                        "edge": eidx,
-                    })),
-                    Err(e) => {
-                        return self.shapec_hole_end(format!("{what}: {ename}: {e}"));
-                    }
-                }
-            }
+            let edge_inputs = match self.patch_edge_inputs(&edges) {
+                Ok(x) => x,
+                Err(e) => return self.shapec_hole_end(e),
+            };
             if !points.is_empty() {
                 return self.shapec_hole_end(format!(
                     "{what}: Method={mname} takes the boundary's curves and surfaces only \
@@ -966,29 +1337,7 @@ impl App {
                 ));
             }
             let has_surfaces = !surfaces.is_empty();
-            let cont = ["G0", "G1", "G2"][s.continuity as usize];
-            let mut input = if s.method == 2 {
-                // Square: spans/degree auto from the continuity (USpans and
-                // VSpans do not apply).
-                json!({"curves": curves, "surfaces": surfaces, "edges": edge_inputs,
-                    "tol": tol, "continuity": cont})
-            } else {
-                json!({"curves": curves, "surfaces": surfaces, "edges": edge_inputs,
-                    "tol": tol, "cvs_u": s.u + 5, "cvs_v": s.v + 5, "degree": 5,
-                    "continuity": cont, "fair": 1.0})
-            };
-            if let Some(ca) = s.cont_a {
-                input["continuity_a"] = json!(["G0", "G1", "G2"][ca as usize]);
-            }
-            if let Some(cb) = s.cont_b {
-                input["continuity_b"] = json!(["G0", "G1", "G2"][cb as usize]);
-            }
-            if let Some(ba) = s.bulge_a {
-                input["bulge_a"] = json!(ba);
-            }
-            if let Some(bb) = s.bulge_b {
-                input["bulge_b"] = json!(bb);
-            }
+            let mut input = patch_method_input(&s, &curves, &surfaces, &edge_inputs, tol);
             let target = names
                 .first()
                 .cloned()
@@ -1027,7 +1376,10 @@ impl App {
             );
         }
         let input = json!({"curves": curves, "points": points, "surfaces": surfaces,
-            "start": start, "spans_u": s.u, "spans_v": s.v, "tangency": s.tangency,
+            "start": start,
+            "spans_u": s.u,
+            "spans_v": s.v,
+            "tangency": s.tangency,
             "trim": s.trim, "tol": tol, "stiffness": s.stiffness,
             "sample_spacing": s.spacing, "preserve": s.preserve && !start.is_null()});
         if names.is_empty() {
@@ -1062,6 +1414,26 @@ mod tests {
     use crate::document::NurbsCurve;
 
     #[test]
+    #[test]
+    fn options_auto_spans_and_degree() {
+        let mut s = Sticky::default();
+        option("USpans=Auto", &mut s).unwrap();
+        assert_eq!(s.u, 0);
+        option("VSpans=Auto", &mut s).unwrap();
+        assert_eq!(s.v, 0);
+        assert!(option("USpans=0", &mut s).is_err());
+        option("Degree=5", &mut s).unwrap();
+        assert_eq!(s.degree, Some(5));
+        option("Degree=Auto", &mut s).unwrap();
+        assert_eq!(s.degree, None);
+        assert!(option("Degree=9", &mut s).is_err());
+        assert!(
+            prompt(&s, true, 0).contains("USpans=Auto "),
+            "{}",
+            prompt(&s, true, 0)
+        );
+    }
+
     fn options_toggle_set_and_refuse_by_name() {
         let mut s = Sticky::default();
         option("USpans=4", &mut s).unwrap();
@@ -1581,6 +1953,94 @@ mod tests {
             "{t:?}"
         );
         assert_eq!(a.scene.doc.objects.len(), 1, "{t:?}");
+    }
+
+    /// The live preview solves while Patch runs and clears on cancel.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn patch_preview_shows_while_picking_and_clears_on_cancel() {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        typed(&mut a, "Box\n0,0,0\n10,10,0\n10\n");
+        let oid = a.scene.doc.objects[0].id;
+        let d = a.scene.exact.get(&oid).expect("displayed exact box");
+        let mut seeded = 0usize;
+        for (line, edge) in d.edges.iter().zip(&d.edge_ids) {
+            let top = line.iter().all(|p| (p[2] - 10.0).abs() < 1e-9);
+            let perimeter = line.iter().all(|p| {
+                (p[0].abs() < 1e-9 || (p[0] - 10.0).abs() < 1e-9)
+                    && (p[1].abs() < 1e-9 || (p[1] - 10.0).abs() < 1e-9)
+            });
+            let spans = line.iter().any(|p| p[0].abs() < 1e-9)
+                && line.iter().any(|p| (p[0] - 10.0).abs() < 1e-9)
+                || line.iter().any(|p| p[1].abs() < 1e-9)
+                    && line.iter().any(|p| (p[1] - 10.0).abs() < 1e-9);
+            if top && perimeter && spans {
+                a.sel_parts.push((
+                    u128::from_le_bytes(oid),
+                    narwhal_host_select::PartKind::Edge,
+                    *edge,
+                ));
+                seeded += 1;
+            }
+        }
+        assert_eq!(seeded, 4, "top edges seeded");
+        typed(&mut a, "Patch\nMethod=LoopFill\nContinuity=G0\n");
+        assert!(
+            a.hud.marks.preview.len() >= 100,
+            "preview iso lines drawn: {}",
+            a.hud.marks.preview.len()
+        );
+        typed(&mut a, "\u{1b}");
+        assert!(a.hud.patch_preview.is_none());
+        assert!(
+            a.hud.marks.preview.is_empty(),
+            "preview cleared after cancel: {}",
+            a.hud.marks.preview.len()
+        );
+    }
+
+    /// USpans/VSpans=Auto: LoopFill picks its CV counts and still builds.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn loopfill_auto_spans_builds_the_square_loop() {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        typed(&mut a, "Box\n0,0,0\n10,10,0\n10\n");
+        let oid = a.scene.doc.objects[0].id;
+        let d = a.scene.exact.get(&oid).expect("displayed exact box");
+        let mut seeded = 0usize;
+        for (line, edge) in d.edges.iter().zip(&d.edge_ids) {
+            let top = line.iter().all(|p| (p[2] - 10.0).abs() < 1e-9);
+            let perimeter = line.iter().all(|p| {
+                (p[0].abs() < 1e-9 || (p[0] - 10.0).abs() < 1e-9)
+                    && (p[1].abs() < 1e-9 || (p[1] - 10.0).abs() < 1e-9)
+            });
+            let spans = line.iter().any(|p| p[0].abs() < 1e-9)
+                && line.iter().any(|p| (p[0] - 10.0).abs() < 1e-9)
+                || line.iter().any(|p| p[1].abs() < 1e-9)
+                    && line.iter().any(|p| (p[1] - 10.0).abs() < 1e-9);
+            if top && perimeter && spans {
+                a.sel_parts.push((
+                    u128::from_le_bytes(oid),
+                    narwhal_host_select::PartKind::Edge,
+                    *edge,
+                ));
+                seeded += 1;
+            }
+        }
+        assert_eq!(seeded, 4, "top edges seeded");
+        typed(
+            &mut a,
+            "Patch\nUSpans=Auto\nVSpans=Auto\nMethod=LoopFill\nContinuity=G0\n\n",
+        );
+        let t = a.hud.cmd.transcript();
+        assert!(
+            t.iter()
+                .any(|l| l.starts_with("Patch (loop fill): 1 trimmed surface created")),
+            "{t:?}"
+        );
+        assert_eq!(a.scene.doc.objects.len(), 2);
     }
 
     /// Method=LoopFill refuses picked points by name and changes nothing.

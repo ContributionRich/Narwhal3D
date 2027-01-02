@@ -5757,6 +5757,7 @@ impl App {
             }
         }
         self.guide_marks(&mut marks, &cams, snapped.map(|s| s.point));
+        self.patch_preview_marks(&mut marks, &cams);
         self.part_marks(&mut marks, &cams);
         self.gumball_marks(&mut marks);
         self.hover_marks(&mut marks);

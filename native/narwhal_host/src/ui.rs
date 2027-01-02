@@ -977,6 +977,10 @@ pub struct HostUi {
     pub patch_tool_rect: Option<[f64; 4]>,
     /// Title-bar drag in flight: grab offset from the rect's top-left.
     pub patch_tool_drag: Option<(f64, f64)>,
+    /// The running Patch command's live preview surface (None: no preview).
+    pub patch_preview: Option<PatchPreview>,
+    /// Cache key of the picks/options the current preview was solved from.
+    pub patch_preview_key: Option<String>,
     /// The selection rectangle being dragged (`x0, y0, x1, y1`, window pixels).
     pub sel_rect: Option<[f64; 4]>,
     /// The chrome scale follows today's interface-scale policy ([`interface_scale`]) on
@@ -1232,6 +1236,20 @@ pub struct PatchToolView {
 
 /// The tool window width at scale 1 (ALL rows share it).
 pub const PATCH_TOOL_W: f64 = 300.0;
+/// A solved-but-not-built patch surface for the live tool-window
+/// preview: the CV grid the solver produced for the current picks.
+#[derive(Clone, Debug)]
+pub struct PatchPreview {
+    /// Achieved values of the preview solve (gap, angle, curvature, ...),
+    /// shown in the tool window status before the user builds.
+    pub report: [f64; 9],
+    pub cvs: Vec<[f64; 3]>,
+    pub nu: usize,
+    pub nv: usize,
+    pub knots_u: Vec<f64>,
+    pub knots_v: Vec<f64>,
+    pub degree: (usize, usize),
+}
 
 fn patch_tool_metrics(s: f64) -> (f64, f64, f64, f64, f64, f64) {
     // (pad, title_h, row_h, status_h, btn_h, gap), all at scale `s`.
@@ -1401,6 +1419,8 @@ impl HostUi {
             patch_tool_view: None,
             patch_tool_rect: None,
             patch_tool_drag: None,
+            patch_preview: None,
+            patch_preview_key: None,
             sel_rect: None,
             follow_interface_scale: false,
             scale_percent: None,

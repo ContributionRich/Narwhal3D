@@ -69,9 +69,13 @@ pub fn patch(json: &[u8]) -> Result<(Vec<u8>, [f64; REPORT_LEN]), Refusal> {
             None => Ok(d as u32),
             Some(v) => v
                 .as_u64()
-                .filter(|n| (1..=100).contains(n))
+                .filter(|n| *n <= 100)
                 .map(|n| n as u32)
-                .ok_or_else(|| refuse(format!("patch '{k}' must be an integer 1..100"))),
+                .ok_or_else(|| {
+                    refuse(format!(
+                        "patch '{k}' must be an integer 0..100 (0 = auto spans)"
+                    ))
+                }),
         }
     };
     let (su, sv) = (int("spans_u", 10)?, int("spans_v", 10)?);
@@ -297,7 +301,7 @@ fn finish_untrimmed(
     degree_v: usize,
     lead: [f64; 3],
     side_count: usize,
-) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
+) -> Result<(PatchSolveOut, [f64; 9]), Refusal> {
     let poles: Vec<f64> = cvs.iter().flatten().flat_map(|p| [p.x, p.y, p.z]).collect();
     let status = unsafe {
         narwhal_occt_adapter_replay_loopfill_build_untrimmed(
@@ -329,7 +333,10 @@ fn finish_untrimmed(
         degree_v as f64,
         side_count as f64,
     ];
-    Ok((crate::recipe::serialize_top(replay)?, report))
+    Ok((
+        PatchSolveOut::Face(crate::recipe::serialize_top(replay)?),
+        report,
+    ))
 }
 
 fn sides_only_point(sd: &patch_core::loopfill::Side, at_end: bool) -> patch_core::math::Vec3 {
@@ -463,7 +470,68 @@ fn refuse_unmet_continuity(
     Ok(())
 }
 
+/// How an inner patch solve ends: a built face (BinTools bytes) for the
+/// build path, or the solved CV grid for preview (flattened as
+/// [nu, nv, degree_u, degree_v, knots_u_len, knots_v_len, knots_u...,
+/// knots_v..., cvs xyz row-major]).
+enum PatchSolveOut {
+    Face(Vec<u8>),
+    Preview(Vec<f64>),
+}
+
+fn preview_vec(
+    cvs: &[Vec<patch_core::math::Vec3>],
+    knots_u: &[f64],
+    knots_v: &[f64],
+    degree_u: usize,
+    degree_v: usize,
+) -> Vec<f64> {
+    let mut out = vec![
+        cvs.len() as f64,
+        cvs[0].len() as f64,
+        degree_u as f64,
+        degree_v as f64,
+        knots_u.len() as f64,
+        knots_v.len() as f64,
+    ];
+    out.extend(knots_u.iter());
+    out.extend(knots_v.iter());
+    for row in cvs {
+        for pt in row {
+            out.extend([pt.x, pt.y, pt.z]);
+        }
+    }
+    out
+}
+
+fn preview_report(
+    lead: [f64; 3],
+    cvs: &[Vec<patch_core::math::Vec3>],
+    degree_u: usize,
+    degree_v: usize,
+    side_count: usize,
+) -> [f64; 9] {
+    [
+        lead[0],
+        lead[1],
+        lead[2],
+        cvs.len() as f64,
+        cvs[0].len() as f64,
+        0.0,
+        degree_u as f64,
+        degree_v as f64,
+        side_count as f64,
+    ]
+}
+
 pub fn patch_loopfill(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
+    match patch_loopfill_inner(json, false)? {
+        (PatchSolveOut::Face(bytes), report) => Ok((bytes, report)),
+        (PatchSolveOut::Preview(_), _) => Err(refuse("internal: preview result on the build path")),
+    }
+}
+
+fn patch_loopfill_inner(json: &[u8], preview: bool) -> Result<(PatchSolveOut, [f64; 9]), Refusal> {
     use patch_core::math::Vec3 as Xyz;
     use patch_core::spec::Continuity;
     let value: Value = serde_json::from_slice(json)
@@ -494,10 +562,24 @@ pub fn patch_loopfill(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
                 .ok_or_else(|| refuse(format!("the patch '{k}' must be an integer {lo}..{hi}"))),
         }
     };
-    let nu = int_opt("cvs_u", 24, 6, 40)? as usize;
-    let nv = int_opt("cvs_v", nu as i64, 6, 40)? as usize;
+    // CV counts: absent or 0 = auto (fewest CVs whose net holds every
+    // side within tolerance, searched over a candidate ladder below).
+    let cvs_opt = |k: &str| -> Result<Option<usize>, Refusal> {
+        match input.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => match v.as_i64() {
+                Some(0) => Ok(None),
+                Some(n) if (6..=40).contains(&n) => Ok(Some(n as usize)),
+                _ => Err(refuse(format!(
+                    "the patch '{k}' must be an integer 6..40 or 0 (auto)"
+                ))),
+            },
+        }
+    };
+    let nu_fixed = cvs_opt("cvs_u")?;
+    let nv_fixed = cvs_opt("cvs_v")?;
     let degree = int_opt("degree", 5, 2, 5)? as usize;
-    if nu <= degree || nv <= degree {
+    if nu_fixed.is_some_and(|n| n <= degree) || nv_fixed.is_some_and(|n| n <= degree) {
         return Err(refuse("the patch CV counts must exceed the degree"));
     }
     let fair = input.get("fair").and_then(Value::as_f64).unwrap_or(1.0);
@@ -607,6 +689,24 @@ pub fn patch_loopfill(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
                 bulge_b,
             )
             .map_err(|e| refuse(format!("the loop-fill patch failed: {e}")))?;
+            if preview {
+                return Ok((
+                    PatchSolveOut::Preview(preview_vec(
+                        &sol2.cvs,
+                        &sol2.knots_u,
+                        &sol2.knots_v,
+                        sol2.degree_u,
+                        sol2.degree_v,
+                    )),
+                    preview_report(
+                        [sol2.gap, sol2.angle_deg, sol2.curv_rel],
+                        &sol2.cvs,
+                        sol2.degree_u,
+                        sol2.degree_v,
+                        only.len(),
+                    ),
+                ));
+            }
             return finish_untrimmed(
                 &replay,
                 curves.len(),
@@ -644,6 +744,24 @@ pub fn patch_loopfill(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
         } else if closing > tol_loop {
             let sol3 = patch_core::square::loft_sections(&only)
                 .map_err(|e| refuse(format!("the loop-fill patch failed: {e}")))?;
+            if preview {
+                return Ok((
+                    PatchSolveOut::Preview(preview_vec(
+                        &sol3.cvs,
+                        &sol3.knots_u,
+                        &sol3.knots_v,
+                        sol3.degree_u,
+                        sol3.degree_v,
+                    )),
+                    preview_report(
+                        [sol3.max_section_dev, 0.0, 0.0],
+                        &sol3.cvs,
+                        sol3.degree_u,
+                        sol3.degree_v,
+                        only.len(),
+                    ),
+                ));
+            }
             return finish_untrimmed(
                 &replay,
                 curves.len(),
@@ -666,16 +784,52 @@ pub fn patch_loopfill(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
     let sides_in: Vec<patch_core::loopfill::Side> =
         sampled_sides.into_iter().map(|(side, _)| side).collect();
 
-    let opts = patch_core::loopfill::SolveQuadOptions {
-        nu,
-        nv,
-        degree,
-        fair,
-        guides,
-        ..Default::default()
+    // Auto CV counts: fewest whose net holds every side within the
+    // continuity tolerances (the same scoring as Square), else the best.
+    let auto_us: Vec<usize> = nu_fixed.map_or_else(|| vec![10, 14, 20, 28, 38], |n| vec![n]);
+    let auto_vs: Vec<usize> = nv_fixed.map_or_else(|| vec![10, 14, 20, 28, 38], |n| vec![n]);
+    let size = loop_size(&sides_in).max(1e-300);
+    let gap_rel = if conts.iter().any(|c| *c != Continuity::G0) {
+        1e-3
+    } else {
+        1e-4
     };
-    let sol = patch_core::loopfill::solve_quad(&sides_in, &conts, &opts)
-        .map_err(|e| refuse(format!("the loop-fill patch failed: {e}")))?;
+    let mut best: Option<(patch_core::loopfill::QuadSolution, f64, usize, usize)> = None;
+    'candidates: for &cu in &auto_us {
+        for &cv in &auto_vs {
+            if cu <= degree || cv <= degree {
+                continue;
+            }
+            let opts = patch_core::loopfill::SolveQuadOptions {
+                nu: cu,
+                nv: cv,
+                degree,
+                fair,
+                guides: guides.clone(),
+                ..Default::default()
+            };
+            let cand = patch_core::loopfill::solve_quad(&sides_in, &conts, &opts)
+                .map_err(|e| refuse(format!("the loop-fill patch failed: {e}")))?;
+            let mut worst = 0.0f64;
+            for (i, c) in conts.iter().enumerate() {
+                let f = &cand.side_fits[i];
+                worst = worst.max(f.gap / (gap_rel * size));
+                if matches!(c, Continuity::G1 | Continuity::G2) {
+                    worst = worst.max(f.angle_deg / G1_TOL_DEG);
+                }
+                if matches!(c, Continuity::G2) {
+                    worst = worst.max(f.curv_rel / G2_TOL_REL);
+                }
+            }
+            if best.as_ref().is_none_or(|(_, bw, _, _)| worst < *bw) {
+                best = Some((cand, worst, cu, cv));
+            }
+            if worst <= 1.0 {
+                break 'candidates;
+            }
+        }
+    }
+    let (sol, _worst, nu, nv) = best.expect("at least one candidate CV count");
     for (i, c) in conts.iter().enumerate() {
         refuse_unmet_continuity(
             "loop-fill",
@@ -685,6 +839,36 @@ pub fn patch_loopfill(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
             sol.side_fits[i].angle_deg,
             sol.side_fits[i].curv_rel,
         )?;
+    }
+
+    if preview {
+        let max_gap = sol.side_fits.iter().map(|f| f.gap).fold(0.0f64, f64::max);
+        let max_ang = sol
+            .side_fits
+            .iter()
+            .map(|f| f.angle_deg)
+            .fold(0.0f64, f64::max);
+        let report = [
+            max_gap,
+            sol.guide_dev,
+            max_ang,
+            (nu - degree) as f64,
+            (nv - degree) as f64,
+            1.0,
+            degree as f64,
+            sol.order.len() as f64,
+            sol.sample_uv.iter().map(|v| v.len()).sum::<usize>() as f64,
+        ];
+        return Ok((
+            PatchSolveOut::Preview(preview_vec(
+                &sol.cvs,
+                &sol.knots_u,
+                &sol.knots_v,
+                degree,
+                degree,
+            )),
+            report,
+        ));
     }
 
     // Loop-ordered (u, v) samples for the trim edges.
@@ -746,7 +930,10 @@ pub fn patch_loopfill(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
         sol.order.len() as f64,
         counts.iter().sum::<i32>() as f64,
     ];
-    Ok((crate::recipe::serialize_top(&replay)?, report))
+    Ok((
+        PatchSolveOut::Face(crate::recipe::serialize_top(&replay)?),
+        report,
+    ))
 }
 
 /// FFI of [`patch_loopfill`]: same contract as [`narwhal_geometry_core_patch_v1`].
@@ -803,6 +990,13 @@ pub unsafe extern "C" fn narwhal_geometry_core_patch_loopfill_v1(
 /// (deg), max curvature mismatch (relative), spans u, spans v, folded net
 /// quads, degree u, degree v, side count.
 pub fn patch_square(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
+    match patch_square_inner(json, false)? {
+        (PatchSolveOut::Face(bytes), report) => Ok((bytes, report)),
+        (PatchSolveOut::Preview(_), _) => Err(refuse("internal: preview result on the build path")),
+    }
+}
+
+fn patch_square_inner(json: &[u8], preview: bool) -> Result<(PatchSolveOut, [f64; 9]), Refusal> {
     use patch_core::square::SquareCont;
     let value: Value = serde_json::from_slice(json)
         .map_err(|e| refuse(format!("the Square patch input is not JSON: {e}")))?;
@@ -912,6 +1106,29 @@ pub fn patch_square(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
                 bulge_b,
             )
             .map_err(|e| refuse(format!("the Square patch failed: {e}")))?;
+            if preview {
+                let spans_v = sol2.cvs[0].len() - sol2.degree_v;
+                return Ok((
+                    PatchSolveOut::Preview(preview_vec(
+                        &sol2.cvs,
+                        &sol2.knots_u,
+                        &sol2.knots_v,
+                        sol2.degree_u,
+                        sol2.degree_v,
+                    )),
+                    [
+                        sol2.gap,
+                        sol2.angle_deg,
+                        sol2.curv_rel,
+                        1.0,
+                        spans_v as f64,
+                        0.0,
+                        sol2.degree_u as f64,
+                        sol2.degree_v as f64,
+                        2.0,
+                    ],
+                ));
+            }
             let poles: Vec<f64> = sol2
                 .cvs
                 .iter()
@@ -949,7 +1166,10 @@ pub fn patch_square(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
                 sol2.degree_v as f64,
                 2.0,
             ];
-            return Ok((crate::recipe::serialize_top(&replay)?, report));
+            return Ok((
+                PatchSolveOut::Face(crate::recipe::serialize_top(&replay)?),
+                report,
+            ));
         }
     }
     let conts: Vec<SquareCont> = sampled_sides
@@ -978,6 +1198,32 @@ pub fn patch_square(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
                 sol.fits[pos].curv_rel,
             )?;
         }
+    }
+    if preview {
+        let max_gap = sol.fits.iter().map(|f| f.gap).fold(0.0f64, f64::max);
+        let max_ang = sol.fits.iter().map(|f| f.angle_deg).fold(0.0f64, f64::max);
+        let max_curv = sol.fits.iter().map(|f| f.curv_rel).fold(0.0f64, f64::max);
+        let report = [
+            max_gap,
+            max_ang,
+            max_curv,
+            sol.spans.0 as f64,
+            sol.spans.1 as f64,
+            sol.folds as f64,
+            sol.degree.0 as f64,
+            sol.degree.1 as f64,
+            sides_in.len() as f64,
+        ];
+        return Ok((
+            PatchSolveOut::Preview(preview_vec(
+                &sol.cvs,
+                &sol.knots_u,
+                &sol.knots_v,
+                sol.degree.0,
+                sol.degree.1,
+            )),
+            report,
+        ));
     }
     let poles: Vec<f64> = sol
         .cvs
@@ -1018,7 +1264,81 @@ pub fn patch_square(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
         sol.degree.1 as f64,
         sides_in.len() as f64,
     ];
-    Ok((crate::recipe::serialize_top(&replay)?, report))
+    Ok((
+        PatchSolveOut::Face(crate::recipe::serialize_top(&replay)?),
+        report,
+    ))
+}
+
+/// Solve-only preview: runs the loop-fill or Square solve selected by
+/// the input's `"method"` ("square" selects Square, anything else
+/// loop-fill) and returns the CV grid (see [`PatchSolveOut`]) plus the
+/// same report the build path would produce, without building any
+/// OCCT face. Used by the host for the live tool-window preview.
+pub fn patch_preview(json: &[u8]) -> Result<(Vec<f64>, [f64; 9]), Refusal> {
+    let value: Value = serde_json::from_slice(json)
+        .map_err(|e| refuse(format!("the patch preview input is not JSON: {e}")))?;
+    let square = value
+        .get("method")
+        .and_then(Value::as_str)
+        .is_some_and(|m| m.eq_ignore_ascii_case("square"));
+    let out = if square {
+        patch_square_inner(json, true)?
+    } else {
+        patch_loopfill_inner(json, true)?
+    };
+    match out {
+        (PatchSolveOut::Preview(vals), report) => Ok((vals, report)),
+        (PatchSolveOut::Face(_), _) => Err(refuse("internal: face result on the preview path")),
+    }
+}
+
+/// FFI of [`patch_preview`]: the output buffer holds f64 values
+/// (`capacity` counts f64s); returns the value count, or a negative
+/// error code with the refusal detail written like the other patch FFIs.
+///
+/// # Safety
+///
+/// Same requirements as [`narwhal_geometry_core_patch_v1`], with
+/// `output` a writable f64 buffer of `capacity` elements.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_patch_preview_v1(
+    input: *const u8,
+    input_length: usize,
+    output: *mut f64,
+    capacity: usize,
+    report: *mut f64,
+    detail: *mut u8,
+    detail_capacity: usize,
+) -> i64 {
+    crate::recipe::write_detail(detail, detail_capacity, "");
+    let cap_bytes = capacity.checked_mul(std::mem::size_of::<f64>());
+    if input_length == 0
+        || report.is_null()
+        || (capacity > 0 && output.is_null())
+        || !crate::span_metadata_is_valid(input, input_length)
+        || input_length > crate::MAX_BUFFER_BYTES
+        || cap_bytes.is_none_or(|b| b > crate::MAX_BUFFER_BYTES)
+    {
+        return crate::ERROR_INVALID_ARGUMENT;
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let json = unsafe { std::slice::from_raw_parts(input, input_length) };
+        match patch_preview(json) {
+            Ok((vals, r)) => {
+                unsafe { std::ptr::copy_nonoverlapping(r.as_ptr(), report, REPORT_LEN) };
+                if vals.len() <= capacity && !vals.is_empty() {
+                    unsafe { std::ptr::copy_nonoverlapping(vals.as_ptr(), output, vals.len()) };
+                }
+                vals.len() as i64
+            }
+            Err(refusal) => {
+                crate::recipe::write_detail(detail, detail_capacity, &refusal.detail);
+                refusal.code
+            }
+        }
+    }))
+    .unwrap_or(crate::ERROR_UNEXPECTED_FAILURE)
 }
 
 /// FFI of [`patch_square`]: same contract as [`narwhal_geometry_core_patch_v1`].
@@ -1236,6 +1556,42 @@ mod tests {
     }
 
     #[test]
+    fn preview_loopfill_returns_cv_grid_without_building() {
+        let mut v = loopfill_saddle();
+        v["method"] = json!("loopfill");
+        let (vals, r) = patch_preview(v.to_string().as_bytes()).unwrap();
+        // Header: nu, nv, degree_u, degree_v (12x12 CVs at degree 3 here).
+        assert_eq!(&vals[0..4], &[12.0, 12.0, 3.0, 3.0], "{r:?}");
+        let nk = vals[4] as usize + vals[5] as usize;
+        assert_eq!(vals.len(), 6 + nk + 12 * 12 * 3);
+        assert!(vals[6..].iter().all(|x| x.is_finite()));
+    }
+
+    #[test]
+    fn preview_square_returns_cv_grid_without_building() {
+        let mut v = loopfill_saddle();
+        v.as_object_mut().unwrap().remove("cvs_u");
+        v.as_object_mut().unwrap().remove("cvs_v");
+        v.as_object_mut().unwrap().remove("degree");
+        v["method"] = json!("square");
+        let (vals, _r) = patch_preview(v.to_string().as_bytes()).unwrap();
+        let (nu, nv) = (vals[0] as usize, vals[1] as usize);
+        assert!(nu >= 4 && nv >= 4, "dims {nu}x{nv}");
+        let nk = vals[4] as usize + vals[5] as usize;
+        assert_eq!(vals.len(), 6 + nk + nu * nv * 3);
+    }
+
+    #[test]
+    fn auto_loopfill_cv_counts_still_build_one_face() {
+        let mut v = loopfill_saddle();
+        v.as_object_mut().unwrap().remove("cvs_u");
+        v.as_object_mut().unwrap().remove("cvs_v");
+        let (bytes, r) = patch_loopfill(v.to_string().as_bytes()).unwrap();
+        assert_eq!(faces(&bytes), 1);
+        assert!(r[3] >= 1.0 && r[4] >= 1.0, "auto spans chosen: {r:?}");
+    }
+
+    #[test]
     fn loopfill_refuses_bad_continuity_and_empty_input() {
         let mut v = loopfill_saddle();
         v["continuity"] = json!("G9");
@@ -1372,6 +1728,16 @@ mod tests {
         v["stiffness"] = json!(0.5);
         let e = patch(v.to_string().as_bytes()).unwrap_err();
         assert!(e.detail.contains("stiffness"), "{}", e.detail);
+    }
+
+    #[test]
+    fn auto_spans_plate_chooses_a_span_count() {
+        let mut v = saddle();
+        v["spans_u"] = json!(0);
+        v["spans_v"] = json!(0);
+        let (bytes, r) = patch(v.to_string().as_bytes()).unwrap();
+        assert_eq!(faces(&bytes), 1);
+        assert!(r[3] >= 4.0 && r[4] >= 4.0, "auto spans chosen: {r:?}");
     }
 
     #[test]

@@ -183,8 +183,8 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_patch(
     const std::uint32_t spans_u, const std::uint32_t spans_v, const std::uint32_t flags,
     const double tolerance, const double stiffness, const double sample_spacing,
     double* const report) noexcept {
-  if (report == nullptr || (point_count != 0 && points == nullptr) || spans_u < 1 ||
-      spans_v < 1 || spans_u > 100 || spans_v > 100 || !(tolerance > 0.0) ||
+  if (report == nullptr || (point_count != 0 && points == nullptr) ||
+      spans_u > 100 || spans_v > 100 || !(tolerance > 0.0) ||
       !(stiffness >= 1.0) || !std::isfinite(stiffness) || !std::isfinite(sample_spacing) ||
       ((flags & 4U) != 0 && !has_start)) {
     return kInvalidArgument;
@@ -285,19 +285,31 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_patch(
     plate.Perform();
     if (!plate.IsDone()) return kKernelFailure;
     const Handle(GeomPlate_Surface) ps = plate.Surface();
-    GeomPlate_MakeApprox approx(ps, tolerance, 1 + static_cast<int>(spans_u * spans_v), 8,
+    const int approx_budget = (spans_u == 0 || spans_v == 0)
+        ? 1 + 24 * 24
+        : 1 + static_cast<int>(spans_u * spans_v);
+    GeomPlate_MakeApprox approx(ps, tolerance, approx_budget, 8,
                                 tolerance * 10.0, 0, GeomAbs_C1, 1.1);
     const Handle(Geom_BSplineSurface) fitted = approx.Surface();
     if (fitted.IsNull()) return kKernelFailure;
-    // OURS: exactly spans_u x spans_v uniform cubic spans -- a least-squares fit of the
-    // plate itself, sampled on a tensor grid over the approximation's domain (separable
-    // normal equations: rows, then columns).
     double u0, u1, v0, v1;
     fitted->Bounds(u0, u1, v0, v1);
-    const std::vector<double> ku = patch_uniform_knots(spans_u);
-    const std::vector<double> kv = patch_uniform_knots(spans_v);
-    const int nu = static_cast<int>(spans_u) + 3;
-    const int nv = static_cast<int>(spans_v) + 3;
+    // OURS: exactly spans_u x spans_v uniform cubic spans -- a least-squares fit of the
+    // plate itself, sampled on a tensor grid over the approximation's domain (separable
+    // normal equations: rows, then columns). spans 0 = auto: try a ladder of span counts
+    // and keep the first refit whose measured deviation stays within tolerance (the
+    // MakeFilling approximation-budget pattern), else the closest one.
+    struct RefitOut {
+      Handle(Geom_BSplineSurface) surface;
+      double curve_dev;
+      double point_dev;
+      double edge_angle;
+    };
+    auto refit = [&](std::uint32_t su, std::uint32_t sv) -> RefitOut {
+    const std::vector<double> ku = patch_uniform_knots(su);
+    const std::vector<double> kv = patch_uniform_knots(sv);
+    const int nu = static_cast<int>(su) + 3;
+    const int nv = static_cast<int>(sv) + 3;
     const int mu = 4 * nu, mv = 4 * nv;
     std::vector<std::vector<double>> bu(mu), bv(mv);
     for (int i = 0; i < mu; ++i) bu[i] = patch_basis(ku, nu, static_cast<double>(i) / (mu - 1));
@@ -325,10 +337,10 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_patch(
         m(static_cast<int>(i) + 1) = (i == 0 || i == spans) ? 4 : 1;
       }
     };
-    NCollection_Array1<double> uk(1, static_cast<int>(spans_u) + 1), vk(1, static_cast<int>(spans_v) + 1);
-    NCollection_Array1<int> um(1, static_cast<int>(spans_u) + 1), vm(1, static_cast<int>(spans_v) + 1);
-    knots(spans_u, uk, um);
-    knots(spans_v, vk, vm);
+    NCollection_Array1<double> uk(1, static_cast<int>(su) + 1), vk(1, static_cast<int>(sv) + 1);
+    NCollection_Array1<int> um(1, static_cast<int>(su) + 1), vm(1, static_cast<int>(sv) + 1);
+    knots(su, uk, um);
+    knots(sv, vk, vm);
     const Handle(Geom_BSplineSurface) surface = new Geom_BSplineSurface(poles, uk, vk, um, vm, 3, 3);
     double curve_dev = 0.0, edge_angle = 0.0, point_dev = 0.0;
     for (const PatchInput& in : inputs) {
@@ -344,6 +356,33 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_patch(
       point_dev = std::max(point_dev, proj.NbPoints() ? proj.LowerDistance()
                                                       : std::numeric_limits<double>::infinity());
     }
+      return {surface, curve_dev, point_dev, edge_angle};
+    };
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> candidates;
+    if (spans_u == 0 && spans_v == 0) {
+      for (std::uint32_t n : {4u, 6u, 10u, 16u, 24u}) candidates.emplace_back(n, n);
+    } else if (spans_u == 0) {
+      for (std::uint32_t n : {4u, 6u, 10u, 16u, 24u}) candidates.emplace_back(n, spans_v);
+    } else if (spans_v == 0) {
+      for (std::uint32_t n : {4u, 6u, 10u, 16u, 24u}) candidates.emplace_back(spans_u, n);
+    } else {
+      candidates.emplace_back(spans_u, spans_v);
+    }
+    RefitOut best{};
+    double best_score = std::numeric_limits<double>::infinity();
+    for (const auto& cand : candidates) {
+      RefitOut cur = refit(cand.first, cand.second);
+      const double score = std::max(cur.curve_dev, cur.point_dev);
+      if (score < best_score) {
+        best = cur;
+        best_score = score;
+      }
+      if (score <= tolerance) break;
+    }
+    const Handle(Geom_BSplineSurface) surface = best.surface;
+    const double curve_dev = best.curve_dev;
+    const double edge_angle = best.edge_angle;
+    const double point_dev = best.point_dev;
     TopoDS_Face face = BRepBuilderAPI_MakeFace(surface, Precision::Confusion()).Face();
     bool trimmed = false;
     if (trim && !inputs.empty()) {
