@@ -306,6 +306,7 @@ dependencies = [
  "narwhal-cdr-core",
  "narwhal-document-core",
  "narwhal-pure-core",
+ "narwhal-subd-core",
  "serde_json",
 ]
 
@@ -346,6 +347,14 @@ dependencies = [
 [[package]]
 name = "narwhal-startup"
 version = "0.1.0"
+
+[[package]]
+name = "narwhal-subd-core"
+version = "0.1.0"
+dependencies = [
+ "narwhal-detmath",
+ "sha2",
+]
 
 [[package]]
 name = "narwhal_command_core"
