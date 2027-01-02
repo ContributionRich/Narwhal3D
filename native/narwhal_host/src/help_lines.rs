@@ -623,6 +623,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("Taper", "Make objects evenly thinner or thicker along an axis."),
     ("TextObject", "Make a line of text into exact curves, planar surfaces or solids."),
     ("TiltView", "Turn the active view about its viewing direction."),
+    ("AddGuide", "Draw an endless straight guide line through two points, in every view; the Near and Int object snaps find it. Enter when done."),
+    ("RemoveGuide", "Remove guide lines: click them, then press Enter, or All for every one."),
     ("ZoomTarget", "Zoom to a window around a picked view centre; the centre becomes the target (Zoom Target)."),
     ("Torus", "Draw a torus: centre, radius, second radius."),
     ("TracePicture", "Trace closed cut curves around the artwork in a placed picture."),

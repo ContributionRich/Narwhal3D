@@ -161,6 +161,9 @@ mod reduce_point_cloud;
 // ZoomTarget (#1822): a child module, so it shares this module's running-tool state.
 #[path = "zoom_target.rs"]
 mod zoom_target;
+// AddGuide, RemoveGuide (#91): the same.
+#[path = "guides.rs"]
+pub(super) mod guides;
 // MeshTorus (#1454): a child module, so it shares this module's running-tool state.
 #[path = "mesh_torus.rs"]
 mod mesh_torus;
@@ -351,6 +354,8 @@ pub(super) enum Kind {
     OneView,
     LayerBook,
     ZoomTarget,
+    AddGuide,
+    RemoveGuide,
     ShowEnds,
     MeshPolyline,
     MeshFromPoints,
@@ -535,6 +540,9 @@ const NAMES: &[(&str, Kind)] = &[
     ("OneView", Kind::OneView),
     ("LayerBook", Kind::LayerBook),
     ("ZoomTarget", Kind::ZoomTarget),
+    // AddGuide, RemoveGuide (#91): `guides`.
+    ("AddGuide", Kind::AddGuide),
+    ("RemoveGuide", Kind::RemoveGuide),
     ("ShowEnds", Kind::ShowEnds),
     ("MeshPolyline", Kind::MeshPolyline),
     ("MeshFromPoints", Kind::MeshFromPoints),
@@ -823,6 +831,8 @@ pub(super) struct Running {
     offset_mesh: offset_mesh::Options,
     /// TiltView's view and how far it is tilted.
     tilt: Option<tilt_view::Session>,
+    /// The guides picked for RemoveGuide.
+    guides: Vec<usize>,
     /// OneView's options being set (applied on Enter).
     pub(super) one_view: Option<super::one_view::OneView>,
     /// ShowEnds' curves and what is shown of them.
@@ -1403,6 +1413,7 @@ impl Kind {
             Kind::ExtendSrf => r.extend_srf.shown(),
             Kind::CenterMark => r.cmark.shown(),
             Kind::TiltView => tilt_view::options(r),
+            Kind::RemoveGuide => vec!["All".into()],
             Kind::OneView => r.one_view.as_ref().map(|s| s.options()).unwrap_or_default(),
             Kind::LayerBook => layer_book::options(),
             Kind::ExtractMeshEdges => r.mesh_edges.options(),
@@ -1619,6 +1630,7 @@ impl Kind {
             Kind::SelBox | Kind::SelVolumeSphere => r.select_volume.prompt(),
             Kind::PointGrid => r.point_grid.prompt(),
             Kind::ZoomTarget => zoom_target::prompt(r),
+            Kind::AddGuide | Kind::RemoveGuide => guides::prompt(r),
             Kind::SelRectangular
             | Kind::SelCircular
             | Kind::SelFence
@@ -1974,6 +1986,7 @@ impl Kind {
                 | Kind::PointGrid
                 | Kind::SelVolumeSphere
                 | Kind::ZoomTarget
+                | Kind::AddGuide
                 | Kind::DrapePt
                 | Kind::Drape
         ) || self.is_region()
@@ -2082,6 +2095,12 @@ impl App {
         let word = word.trim_start_matches(['_', '-']);
         let &(name, kind) = NAMES.iter().find(|(n, _)| n.eq_ignore_ascii_case(word))?;
         self.hud.cmd.set_last(name);
+        if kind == Kind::RemoveGuide && self.guides.lines.is_empty() {
+            self.hud
+                .cmd
+                .message(format!("{name}: there are no guides to remove"));
+            return Some(quiet());
+        }
         if let Err(e) = self.ensure_authority() {
             self.hud.cmd.message(format!("{name}: {e}"));
             return Some(quiet());
@@ -2185,6 +2204,7 @@ impl App {
             cmark: self.center_mark_options,
             ltseg: Default::default(),
             tilt: (kind == Kind::TiltView).then(|| self.tilt_view_start()),
+            guides: Vec::new(),
             one_view: (kind == Kind::OneView).then(|| self.one_view_start()),
             mesh_edges: Default::default(),
             sel_mesh_edges: Default::default(),
@@ -2753,6 +2773,14 @@ impl App {
         {
             return self.points_finish();
         }
+        // AddGuide keeps the guides placed, as Points does.
+        if self
+            .crv_tool
+            .as_ref()
+            .is_some_and(|r| r.kind == Kind::AddGuide && r.reported > 0)
+        {
+            return self.add_guide_end();
+        }
         self.offsets_restore();
         let name = self.crv_tool.as_ref().map_or("", |r| r.kind.name());
         let changed = self
@@ -2768,6 +2796,9 @@ impl App {
         let r = self.crv_tool.as_ref().expect("running");
         if r.mesh.is_some() {
             return self.mesh_pick_click(x, y);
+        }
+        if r.kind == Kind::RemoveGuide {
+            return self.remove_guide_click(x, y);
         }
         if r.kind.is_face_filter() && r.mx.picking.is_some() {
             return self.mesh_filter_face_click(x, y);
@@ -3020,6 +3051,7 @@ impl App {
             Kind::SelBox | Kind::SelVolumeSphere => self.select_volume_point(q),
             Kind::PointGrid => self.point_grid_point(q),
             Kind::ZoomTarget => self.zoom_target_point(q),
+            Kind::AddGuide => self.add_guide_point(q),
             k if k.is_region() => self.select_region_point(q),
             Kind::DrapePt => self.drape_pt_point(q),
             Kind::Drape => self.drape_point(q),
@@ -3440,6 +3472,9 @@ impl App {
         if kind == Kind::OneView {
             return self.one_view_input(&text);
         }
+        if kind == Kind::RemoveGuide {
+            return self.remove_guide_input(&text);
+        }
         if kind == Kind::LayerBook {
             return self.layer_book_input(&text);
         }
@@ -3557,6 +3592,9 @@ impl App {
         }
         if kind == Kind::ZoomTarget {
             return self.zoom_target_input(&text);
+        }
+        if kind == Kind::AddGuide {
+            return self.add_guide_input(&text);
         }
         if matches!(kind, Kind::SelBox | Kind::SelVolumeSphere) {
             return self.select_volume_input(&text);

@@ -122,6 +122,15 @@ pub fn set_theme(t: ThemeId) {
 /// [`SEGMENTS_PER_RECORD`] segments each, in order: one record per segment ran into the
 /// draw list's record bound on a 200-object Gumball drag (4 panes of moved wires) and
 /// cost tens of ms per frame.
+/// OURS: a construction guide in the accent colour, one picked for removal as a selection.
+pub fn guide_color(picked: bool) -> [f64; 4] {
+    if picked {
+        crate::render::SELECTED.map(f64::from)
+    } else {
+        token("ACCENT")
+    }
+}
+
 fn segment_lines(
     l: &mut DrawList,
     segs: &[[(f64, f64); 2]],
@@ -565,6 +574,8 @@ pub struct Marks {
     pub polygon: Vec<([f64; 4], PolygonRun)>,
     /// Rubber-band segments of the running command.
     pub preview: Vec<[(f64, f64); 2]>,
+    /// Construction guides (AddGuide), and whether RemoveGuide has one picked.
+    pub guides: Vec<([(f64, f64); 2], bool)>,
     /// A Gumball move drag's moved wires, in the selection colour. MEASURED today's
     /// `_gumball_defer` (parity gum/drag 07-mid-drag): the moved object keeps its own
     /// selected (yellow) edges while it moves.
@@ -2801,6 +2812,10 @@ impl HostUi {
         // band and ghost are 1 PHYSICAL px at every interface scale (parity
         // transform/scale_mouse/02 at scale 1.3: native drew them 1.3 px).
         l.line_width(1.0)?;
+        // Over the model (OURS).
+        for (line, picked) in &self.marks.guides {
+            segment_lines(&mut l, std::slice::from_ref(line), h, guide_color(*picked))?;
+        }
         // MEASURED today `draw_command_preview`: the ghost first, the band on top.
         segment_lines(
             &mut l,
