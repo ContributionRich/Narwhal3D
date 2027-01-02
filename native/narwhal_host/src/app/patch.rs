@@ -799,6 +799,12 @@ impl App {
             cont_b: auto_g(s.cont_b),
             bulge_a: bulge(s.bulge_a),
             bulge_b: bulge(s.bulge_b),
+            spans_u: spans_disp(s.u),
+            spans_v: spans_disp(s.v),
+            degree: s
+                .degree
+                .map(|d| d.to_string())
+                .unwrap_or_else(|| "Auto".into()),
             status,
         });
     }
@@ -969,6 +975,18 @@ impl App {
                     Some(c) => format!("ContinuityB=G{c}"),
                 }
             }
+            A::SpansUMinus | A::SpansUPlus | A::SpansUValue => {
+                let d = if act == A::SpansUMinus { -1 } else { 1 };
+                spans_word("USpans", s.u, d)
+            }
+            A::SpansVMinus | A::SpansVPlus | A::SpansVValue => {
+                let d = if act == A::SpansVMinus { -1 } else { 1 };
+                spans_word("VSpans", s.v, d)
+            }
+            A::DegreeMinus | A::DegreePlus | A::DegreeValue => {
+                let d = if act == A::DegreeMinus { -1 } else { 1 };
+                degree_word(s.degree, d)
+            }
             A::BulgeAMinus | A::BulgeAPlus | A::BulgeAValue => {
                 let d = if act == A::BulgeAMinus { -0.25 } else { 0.25 };
                 bulge_word("BulgeA", s.bulge_a, d)
@@ -994,6 +1012,34 @@ impl App {
             redraw: true,
             ..Default::default()
         }
+    }
+}
+
+/// A spans stepper word: cycles the ladder [Auto, 4, 6, 8, 10, 12, 16, 20,
+/// 28, 35] so Auto stays one step away in both directions.
+fn spans_word(key: &str, cur: u32, dir: i32) -> String {
+    const LADDER: [u32; 10] = [0, 4, 6, 8, 10, 12, 16, 20, 28, 35];
+    let idx = LADDER.iter().position(|&n| n == cur).unwrap_or(4) as i32;
+    let next = LADDER[(idx + dir).rem_euclid(LADDER.len() as i32) as usize];
+    if next == 0 {
+        format!("{key}=Auto")
+    } else {
+        format!("{key}={next}")
+    }
+}
+
+/// A degree stepper word: cycles [Auto, 3, 4, 5, 6, 7] (Square only).
+fn degree_word(cur: Option<u8>, dir: i32) -> String {
+    const LADDER: [u8; 6] = [0, 3, 4, 5, 6, 7];
+    let idx = LADDER
+        .iter()
+        .position(|&n| n == cur.unwrap_or(0))
+        .unwrap_or(0) as i32;
+    let next = LADDER[(idx + dir).rem_euclid(LADDER.len() as i32) as usize];
+    if next == 0 {
+        "Degree=Auto".into()
+    } else {
+        format!("Degree={next}")
     }
 }
 
@@ -1889,7 +1935,11 @@ mod tests {
             .clone()
             .expect("tool window popped out");
         assert_eq!(view.title, "BlendSrf");
-        assert!(view.status.starts_with("Edges picked: 2"), "{}", view.status);
+        assert!(
+            view.status.starts_with("Edges picked: 2"),
+            "{}",
+            view.status
+        );
         let click_act = |a: &mut App, act: A| {
             let rect = a.hud.patch_tool_rect.expect("tool rect");
             let scale = a.hud.chrome_state.scale.max(0.5);
@@ -2041,6 +2091,40 @@ mod tests {
             "{t:?}"
         );
         assert_eq!(a.scene.doc.objects.len(), 2);
+    }
+
+    /// The tool window's Spans/Degree steppers drive the same sticky
+    /// options as the typed words (Auto included).
+    #[test]
+    fn patch_tool_spans_and_degree_steppers_drive_options() {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        typed(&mut a, "Patch\n");
+        let click_act = |a: &mut App, act: crate::ui::PatchToolAct| {
+            let rect = a.hud.patch_tool_rect.expect("tool rect");
+            let scale = a.hud.chrome_state.scale.max(0.5);
+            let (r, _) = crate::ui::patch_tool_rows(rect, scale)
+                .into_iter()
+                .find(|(_, x)| *x == act)
+                .expect("row present");
+            a.click(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        };
+        // Default spans 10 -> step up the ladder to 12, view follows.
+        click_act(&mut a, crate::ui::PatchToolAct::SpansUPlus);
+        assert_eq!(a.shapec_sticky.patch.u, 12);
+        let v = a.hud.patch_tool_view.clone().expect("tool view");
+        assert_eq!(v.spans_u, "12");
+        // Degree: Auto -> 3 -> 4.
+        click_act(&mut a, crate::ui::PatchToolAct::DegreePlus);
+        assert_eq!(a.shapec_sticky.patch.degree, Some(3));
+        click_act(&mut a, crate::ui::PatchToolAct::DegreePlus);
+        assert_eq!(a.shapec_sticky.patch.degree, Some(4));
+        // Down past 3 reaches Auto, one more wraps to the top of the ladder.
+        click_act(&mut a, crate::ui::PatchToolAct::DegreeMinus);
+        click_act(&mut a, crate::ui::PatchToolAct::DegreeMinus);
+        assert_eq!(a.shapec_sticky.patch.degree, None);
+        click_act(&mut a, crate::ui::PatchToolAct::DegreeMinus);
+        assert_eq!(a.shapec_sticky.patch.degree, Some(7));
     }
 
     /// Method=LoopFill refuses picked points by name and changes nothing.

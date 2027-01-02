@@ -1213,6 +1213,18 @@ pub enum PatchToolAct {
     /// The BulgeB value box (click = step up, like the + button).
     BulgeBValue,
     BulgeBPlus,
+    SpansUMinus,
+    /// The USpans value box (click = step up, like the + button).
+    SpansUValue,
+    SpansUPlus,
+    SpansVMinus,
+    /// The VSpans value box (click = step up, like the + button).
+    SpansVValue,
+    SpansVPlus,
+    DegreeMinus,
+    /// The Degree value box (click = step up, like the + button).
+    DegreeValue,
+    DegreePlus,
     /// The status line (how many edges/objects are picked); not a button.
     Status,
     Build,
@@ -1230,6 +1242,9 @@ pub struct PatchToolView {
     pub cont_b: String,
     pub bulge_a: String,
     pub bulge_b: String,
+    pub spans_u: String,
+    pub spans_v: String,
+    pub degree: String,
     /// e.g. "Edges picked: 2".
     pub status: String,
 }
@@ -1256,13 +1271,13 @@ fn patch_tool_metrics(s: f64) -> (f64, f64, f64, f64, f64, f64) {
     (8.0 * s, 26.0 * s, 24.0 * s, 20.0 * s, 28.0 * s, 4.0 * s)
 }
 
-/// The tool window height at scale `s`: title + 6 option/stepper rows +
+/// The tool window height at scale `s`: title + 9 option/stepper rows +
 /// status + buttons, with gaps and inner padding (mirrors the layout).
 pub fn patch_tool_height(s: f64) -> f64 {
     let (pad, title, row, status, btn, gap) = patch_tool_metrics(s);
-    // Title + 6 rows + status + buttons, a gap after each block (8 total,
+    // Title + 9 rows + status + buttons, a gap after each block (11 total,
     // mirroring patch_tool_rows), plus bottom padding.
-    title + 6.0 * row + status + btn + 8.0 * gap + pad
+    title + 9.0 * row + status + btn + 11.0 * gap + pad
 }
 
 /// The hit rows of the tool window at `rect` `[x, y, w, h]` (WINDOW
@@ -1297,6 +1312,37 @@ pub fn patch_tool_rows(rect: [f64; 4], s: f64) -> Vec<([f64; 4], PatchToolAct)> 
             PatchToolAct::BulgeBMinus,
             PatchToolAct::BulgeBValue,
             PatchToolAct::BulgeBPlus,
+        ),
+    ] {
+        rows.push(([x + pad, cy, btn_w, row_h], minus));
+        rows.push((
+            [
+                x + pad + btn_w + gap,
+                cy,
+                (inner_w - 2.0 * btn_w - 2.0 * gap).max(0.0),
+                row_h,
+            ],
+            value,
+        ));
+        rows.push(([x + w - pad - btn_w, cy, btn_w, row_h], plus));
+        cy += row_h + gap;
+    }
+    // Spans/Degree stepper rows: [-] [value] [+] (value click = step up).
+    for (minus, value, plus) in [
+        (
+            PatchToolAct::SpansUMinus,
+            PatchToolAct::SpansUValue,
+            PatchToolAct::SpansUPlus,
+        ),
+        (
+            PatchToolAct::SpansVMinus,
+            PatchToolAct::SpansVValue,
+            PatchToolAct::SpansVPlus,
+        ),
+        (
+            PatchToolAct::DegreeMinus,
+            PatchToolAct::DegreeValue,
+            PatchToolAct::DegreePlus,
         ),
     ] {
         rows.push(([x + pad, cy, btn_w, row_h], minus));
@@ -2722,6 +2768,27 @@ impl HostUi {
                 PatchToolAct::BulgeBPlus,
                 "BulgeB",
                 &v.bulge_b,
+            ),
+            (
+                PatchToolAct::SpansUMinus,
+                PatchToolAct::SpansUValue,
+                PatchToolAct::SpansUPlus,
+                "USpans",
+                &v.spans_u,
+            ),
+            (
+                PatchToolAct::SpansVMinus,
+                PatchToolAct::SpansVValue,
+                PatchToolAct::SpansVPlus,
+                "VSpans",
+                &v.spans_v,
+            ),
+            (
+                PatchToolAct::DegreeMinus,
+                PatchToolAct::DegreeValue,
+                PatchToolAct::DegreePlus,
+                "Degree",
+                &v.degree,
             ),
         ] {
             if let Some(r) = row_of(minus) {
