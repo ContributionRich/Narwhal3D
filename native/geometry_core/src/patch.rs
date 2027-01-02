@@ -186,8 +186,6 @@ extern "C" {
     ) -> i32;
 }
 
-
-
 /// Parse an optional positive bulge factor ("bulge_a"/"bulge_b").
 fn parse_bulge(input: &serde_json::Map<String, Value>, key: &str) -> Result<Option<f64>, Refusal> {
     match input.get(key) {
@@ -202,9 +200,7 @@ fn parse_bulge(input: &serde_json::Map<String, Value>, key: &str) -> Result<Opti
 
 /// Parse the `edges` list: picked surface edges as {"surface": <recipe>,
 /// "edge": <index>} (the host's exact edge ids, TopExp::MapShapes order).
-fn parse_edge_specs(
-    input: &serde_json::Map<String, Value>,
-) -> Result<Vec<(Value, i32)>, Refusal> {
+fn parse_edge_specs(input: &serde_json::Map<String, Value>) -> Result<Vec<(Value, i32)>, Refusal> {
     let mut out = Vec::new();
     match input.get("edges") {
         None | Some(Value::Null) => {}
@@ -231,31 +227,31 @@ fn parse_edge_specs(
     Ok(out)
 }
 
-
 /// Push one straight line curve (a connector side) onto the replay wires.
-fn push_line_curve(
-    replay: &Replay,
-    a: [f64; 3],
-    b: [f64; 3],
-) -> Result<(), Refusal> {
-    crate::recipe_profiles::push_curve(replay, &serde_json::json!({"ctype": "line", "a": a, "b": b}))
+fn push_line_curve(replay: &Replay, a: [f64; 3], b: [f64; 3]) -> Result<(), Refusal> {
+    crate::recipe_profiles::push_curve(
+        replay,
+        &serde_json::json!({"ctype": "line", "a": a, "b": b}),
+    )
 }
 
 /// Chaining order of the sides, the internal gaps between consecutive
 /// oriented sides, and the closing gap (last end back to the first start).
-fn chain_gaps(
-    sides: &[patch_core::loopfill::Side],
-) -> (Vec<(usize, bool)>, Vec<f64>, f64) {
+fn chain_gaps(sides: &[patch_core::loopfill::Side]) -> (Vec<(usize, bool)>, Vec<f64>, f64) {
     let (order, closing) = patch_core::loopfill::chain(sides);
     let oriented: Vec<patch_core::loopfill::Side> = order
         .iter()
-        .map(|&(i, rev)| if rev { sides[i].reversed() } else { sides[i].clone() })
+        .map(|&(i, rev)| {
+            if rev {
+                sides[i].reversed()
+            } else {
+                sides[i].clone()
+            }
+        })
         .collect();
     let internal: Vec<f64> = oriented
         .windows(2)
-        .map(|w| {
-            w[0].points.last().unwrap().distance(w[1].points[0])
-        })
+        .map(|w| w[0].points.last().unwrap().distance(w[1].points[0]))
         .collect();
     (order, internal, closing)
 }
@@ -336,7 +332,6 @@ fn finish_untrimmed(
     Ok((crate::recipe::serialize_top(replay)?, report))
 }
 
-
 fn sides_only_point(sd: &patch_core::loopfill::Side, at_end: bool) -> patch_core::math::Vec3 {
     if at_end {
         sd.points[0]
@@ -398,9 +393,13 @@ fn sample_loop_sides(
     for _ in 0..input_count {
         let count = take(&sampled, &mut pos)? as usize;
         let has_surface = take(&sampled, &mut pos)? != 0.0;
-        let (mut points, mut normals, mut cross, mut curv, mut param) =
-            (Vec::with_capacity(count), Vec::with_capacity(count), Vec::with_capacity(count),
-             Vec::with_capacity(count), Vec::with_capacity(count));
+        let (mut points, mut normals, mut cross, mut curv, mut param) = (
+            Vec::with_capacity(count),
+            Vec::with_capacity(count),
+            Vec::with_capacity(count),
+            Vec::with_capacity(count),
+            Vec::with_capacity(count),
+        );
         for _ in 0..count {
             let mut rec = [0.0f64; 11];
             for r in &mut rec {
@@ -433,6 +432,37 @@ fn sample_loop_sides(
 /// surface passes through. Report: loop deviation (world), guide deviation,
 /// max tangency angle (deg), spans u, spans v, trimmed (1), degree, side
 /// count, total loop samples.
+/// Continuity tolerances the solvers themselves score against (tangent
+/// angle 0.1 degrees, relative curvature mismatch 0.10 -- see the Square
+/// side score in patch_core::square). A requested G1/G2 that the solved
+/// patch does not hold within these is refused by name and nothing is
+/// created, instead of being reported as held. The two-edge blend is
+/// exempt: its G2 is the defined 0.25-factor construction, whose
+/// mismatch is reported as-is.
+const G1_TOL_DEG: f64 = 0.1;
+const G2_TOL_REL: f64 = 0.10;
+
+fn refuse_unmet_continuity(
+    method: &str,
+    side: usize,
+    requested_g1: bool,
+    requested_g2: bool,
+    angle_deg: f64,
+    curv_rel: f64,
+) -> Result<(), Refusal> {
+    if requested_g1 && angle_deg > G1_TOL_DEG {
+        return Err(refuse(format!(
+            "the {method} patch cannot hold the requested G1 tangency on side {side} ({angle_deg:.4} degrees exceeds {G1_TOL_DEG}); nothing was created - retry with Continuity=G0"
+        )));
+    }
+    if requested_g2 && curv_rel > G2_TOL_REL {
+        return Err(refuse(format!(
+            "the {method} patch cannot hold the requested G2 curvature continuity on side {side} (relative mismatch {curv_rel:.4} exceeds {G2_TOL_REL}); nothing was created - retry with Continuity=G1"
+        )));
+    }
+    Ok(())
+}
+
 pub fn patch_loopfill(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
     use patch_core::math::Vec3 as Xyz;
     use patch_core::spec::Continuity;
@@ -470,10 +500,7 @@ pub fn patch_loopfill(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
     if nu <= degree || nv <= degree {
         return Err(refuse("the patch CV counts must exceed the degree"));
     }
-    let fair = input
-        .get("fair")
-        .and_then(Value::as_f64)
-        .unwrap_or(1.0);
+    let fair = input.get("fair").and_then(Value::as_f64).unwrap_or(1.0);
     if !(fair.is_finite() && fair >= 0.0) {
         return Err(refuse("the patch fairness must be a finite number >= 0"));
     }
@@ -502,9 +529,7 @@ pub fn patch_loopfill(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
                 "g0" => Ok(Some(Continuity::G0)),
                 "g1" => Ok(Some(Continuity::G1)),
                 "g2" => Ok(Some(Continuity::G2)),
-                _ => Err(refuse(format!(
-                    "the patch '{key}' must be G0, G1 or G2"
-                ))),
+                _ => Err(refuse(format!("the patch '{key}' must be G0, G1 or G2"))),
             },
             Some(_) => Err(refuse(format!("the patch '{key}' must be G0, G1 or G2"))),
         }
@@ -595,9 +620,7 @@ pub fn patch_loopfill(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
                 [sol2.gap, sol2.angle_deg, sol2.curv_rel],
                 only.len(),
             );
-        } else if closing > tol_loop
-            && internal.iter().all(|g| *g <= tol_loop)
-        {
+        } else if closing > tol_loop && internal.iter().all(|g| *g <= tol_loop) {
             let (first_i, first_rev) = order[0];
             let (last_i, last_rev) = *order.last().unwrap();
             let first_start = if first_rev {
@@ -616,12 +639,8 @@ pub fn patch_loopfill(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
                 [first_start.x, first_start.y, first_start.z],
             )?;
             curve_count_eff += 1;
-            sampled_sides = sample_loop_sides(
-                &replay,
-                curve_count_eff,
-                surfaces.len(),
-                &edge_indices,
-            )?;
+            sampled_sides =
+                sample_loop_sides(&replay, curve_count_eff, surfaces.len(), &edge_indices)?;
         } else if closing > tol_loop {
             let sol3 = patch_core::square::loft_sections(&only)
                 .map_err(|e| refuse(format!("the loop-fill patch failed: {e}")))?;
@@ -657,6 +676,16 @@ pub fn patch_loopfill(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
     };
     let sol = patch_core::loopfill::solve_quad(&sides_in, &conts, &opts)
         .map_err(|e| refuse(format!("the loop-fill patch failed: {e}")))?;
+    for (i, c) in conts.iter().enumerate() {
+        refuse_unmet_continuity(
+            "loop-fill",
+            i,
+            matches!(c, Continuity::G1 | Continuity::G2),
+            matches!(c, Continuity::G2),
+            sol.side_fits[i].angle_deg,
+            sol.side_fits[i].curv_rel,
+        )?;
+    }
 
     // Loop-ordered (u, v) samples for the trim edges.
     let mut uv_flat: Vec<f64> = Vec::new();
@@ -829,7 +858,9 @@ pub fn patch_square(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
                     "the Square '{key}' must be Free, G0, G1 or G2"
                 ))),
             },
-            Some(_) => Err(refuse(format!("the Square '{key}' must be Free, G0, G1 or G2"))),
+            Some(_) => Err(refuse(format!(
+                "the Square '{key}' must be Free, G0, G1 or G2"
+            ))),
         }
     };
     let continuity_a = cont_override_sq("continuity_a")?;
@@ -936,6 +967,18 @@ pub fn patch_square(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
     };
     let sol = patch_core::square::square_surface(&sides_in, &conts, &opts)
         .map_err(|e| refuse(format!("the Square patch failed: {e}")))?;
+    for (i, c) in conts.iter().enumerate() {
+        if let Some(pos) = sol.order.iter().position(|&o| o == i) {
+            refuse_unmet_continuity(
+                "Square",
+                i,
+                matches!(c, SquareCont::G1 | SquareCont::G2),
+                matches!(c, SquareCont::G2),
+                sol.fits[pos].angle_deg,
+                sol.fits[pos].curv_rel,
+            )?;
+        }
+    }
     let poles: Vec<f64> = sol
         .cvs
         .iter()
@@ -962,16 +1005,8 @@ pub fn patch_square(json: &[u8]) -> Result<(Vec<u8>, [f64; 9]), Refusal> {
     };
     replay.check(status, "square patch")?;
     let max_gap = sol.fits.iter().map(|f| f.gap).fold(0.0f64, f64::max);
-    let max_ang = sol
-        .fits
-        .iter()
-        .map(|f| f.angle_deg)
-        .fold(0.0f64, f64::max);
-    let max_curv = sol
-        .fits
-        .iter()
-        .map(|f| f.curv_rel)
-        .fold(0.0f64, f64::max);
+    let max_ang = sol.fits.iter().map(|f| f.angle_deg).fold(0.0f64, f64::max);
+    let max_curv = sol.fits.iter().map(|f| f.curv_rel).fold(0.0f64, f64::max);
     let report = [
         max_gap,
         max_ang,
@@ -1172,13 +1207,32 @@ mod tests {
         let guide: Vec<Value> = (0..=20)
             .map(|i| {
                 let t = i as f64 / 20.0;
-                json!([10.0 * t, 10.0 * t, t * 10.0 * t / 10.0 + 1.5 * (std::f64::consts::PI * t).sin()])
+                json!([
+                    10.0 * t,
+                    10.0 * t,
+                    t * 10.0 * t / 10.0 + 1.5 * (std::f64::consts::PI * t).sin()
+                ])
             })
             .collect();
         v["guides"] = json!([guide]);
         let (bytes, r) = patch_loopfill(v.to_string().as_bytes()).unwrap();
         assert_eq!(faces(&bytes), 1);
         assert!(r[1] < 0.35, "guide deviation {}", r[1]);
+    }
+
+    #[test]
+    fn unmet_requested_continuity_is_refused_by_name() {
+        // G2 requested but curvature mismatch beyond tolerance.
+        let e = refuse_unmet_continuity("loop-fill", 2, true, true, 0.01, 0.5).unwrap_err();
+        assert!(e.detail.contains("G2"), "{}", e.detail);
+        assert!(e.detail.contains("nothing was created"), "{}", e.detail);
+        // G1 requested but tangency beyond tolerance.
+        let e = refuse_unmet_continuity("Square", 0, true, false, 2.0, 0.0).unwrap_err();
+        assert!(e.detail.contains("G1"), "{}", e.detail);
+        // Held requests pass, and sides without a continuity request
+        // are never refused for their measured numbers.
+        assert!(refuse_unmet_continuity("loop-fill", 1, true, true, 0.05, 0.05).is_ok());
+        assert!(refuse_unmet_continuity("loop-fill", 1, false, false, 90.0, 9.0).is_ok());
     }
 
     #[test]
