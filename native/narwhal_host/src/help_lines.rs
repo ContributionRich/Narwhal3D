@@ -165,7 +165,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("RemoveEdge", "Remove a picked edge between two faces on one exact surface, merging the faces."),
     ("MergeAllEdges", "Merge every pair of edges of the selected polysurfaces that continue each other exactly."),
     ("ExtractPipedCurve", "Copy the rail curve of a pipe exactly from how it was built."),
-    ("ConnectSrf", "Extend two surfaces past their picked edges and trim them where they meet (planar surfaces)."),
+    ("ConnectSrf", "Extend two surfaces past their picked edges and trim them where they meet: planes, cylinders, cones, spheres, tori and extruded walls."),
     ("RemoveAllNakedMicroEdges", "Remove naked edges shorter than the absolute tolerance from surfaces and polysurfaces; all other edges stay exactly as they are."),
     ("RebuildEdges", "Give edges that drifted from their faces new exact curves from the faces; surfaces stay as they are."),
     ("MergeAllCoplanarFaces", "Merge the adjacent faces of a polysurface that lie on one plane."),

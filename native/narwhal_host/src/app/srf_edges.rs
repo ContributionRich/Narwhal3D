@@ -13,11 +13,13 @@
 //!   the recipe's `xform` applied exactly). Objects without a pipe recipe are refused by
 //!   name -- nothing is reconstructed from the surfaces.
 //! * ConnectSrf: two picked edges of two single surfaces; each is extended past its edge
-//!   to the exact line where they meet and trimmed there (geometry_core `connect_srf_v1`).
+//!   to the exact curve where they meet and trimmed there (geometry_core `connect_srf_v2`).
 //!
-//! OURS (reported): ConnectSrf extends PLANAR surfaces with STRAIGHT picked edges only --
-//! a plane's own extension, which Extension=Smooth and Extension=Line give alike; curved
-//! surfaces and curved edges say "not implemented yet". Extension is sticky for the
+//! OURS (reported): ConnectSrf extends planar surfaces at STRAIGHT edges, and untrimmed
+//! cylinders, cones, spheres, tori and extruded walls at any of their four sides, by at most
+//! ten times the size of both surfaces. They must meet in a curve known exactly (a line, a
+//! conic, or a wall's own profile on a plane); any other crossing, and every other surface,
+//! says "not implemented yet". Extension is sticky for the
 //! session. The prompts' wording. A circle rail's seam starts on an axis square to its
 //! normal (the recipe keeps no seam).
 use super::exactcmds::{quiet, Kind, Running, Step};
@@ -167,12 +169,13 @@ impl App {
         };
         let (ida, idb) = (a.0, b.0);
         let (ea, eb) = (a.1, b.1);
+        let line = EXTENSION_LINE.load(Ordering::Relaxed);
         self.face_edit_spawn(Kind::ConnectSrf, move || {
             let err = |e: hd::Error| e.message().to_string();
             let mut replace = Vec::new();
             for (which, id) in [(0, ida), (1, idb)] {
-                let bytes =
-                    hd::Document::connect_srf(&ba, ea, &bb, eb, which, format).map_err(err)?;
+                let bytes = hd::Document::connect_srf(&ba, ea, &bb, eb, line, which, format)
+                    .map_err(err)?;
                 replace.push((id, prepared(bytes)?.0));
             }
             Ok(FaceEditMade::made(
@@ -538,6 +541,7 @@ mod tests {
     /// curved surfaces are refused by name with no Undo record.
     #[test]
     fn connect_srf_meets_perpendicular_planes_and_refuses_the_rest() {
+        let _turn = extension_turn();
         let mut met = 0;
         for ea in 0..4 {
             for eb in 0..4 {
@@ -566,7 +570,7 @@ mod tests {
         }
         assert_eq!(met, 1, "exactly the facing edge pair meets on the line");
         let f = narwhal_geometry_core_connect_srf_fixture_v1;
-        for (other, why) in [(2, "cannot meet"), (3, "only planar surfaces")] {
+        for (other, why) in [(2, "cannot meet"), (3, "is closed")] {
             let mut a = fresh();
             let (ia, ib) = (add(&mut a, bytes(f, 0)), add(&mut a, bytes(f, other)));
             let undos = doc(&a).undo_count();
@@ -591,6 +595,233 @@ mod tests {
         );
         typed(&mut a, "Extension=Smooth\n");
         typed(&mut a, "\n");
+    }
+
+    /// Extension is one setting of the whole program: tests that set it take turns.
+    fn extension_turn() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        TURN.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn names(a: &App) -> Vec<(String, Option<hd::Id>)> {
+        (a.scene.doc.objects.iter())
+            .map(|o| (o.id_string(), a.layer_id_of(hd::Id(o.id))))
+            .collect()
+    }
+
+    fn click_at(a: &mut App, p: P3) {
+        let (x, y) = crate::snap::project(a.scene.camera(), p).unwrap();
+        a.click(x, y);
+    }
+
+    /// A wall over an arc, one unit above a floor, both drawn and then picked with the mouse:
+    /// the wall comes down as the same cylinder, the floor goes on to the wall's circle, as ONE
+    /// Undo record, and both stay the objects they were.
+    #[test]
+    fn connect_srf_brings_a_curved_wall_down_to_a_floor() {
+        let mut a = fresh();
+        typed(
+            &mut a,
+            "Arc\n20,20,1\n24,20,1\n90\nSelLast\nExtrudeCrv\nSolid=No\n3\n",
+        );
+        typed(
+            &mut a,
+            "Rectangle\n18,20.5,0\n22,22.5,0\nSelNone\nSelLast\nPlanarSrf\nSelNone\n",
+        );
+        let n = a.scene.doc.objects.len();
+        let wall = (a.scene.doc.objects.iter())
+            .map(|o| hd::Id(o.id))
+            .find(|id| doc(&a).object(*id).unwrap().master.is_some())
+            .unwrap();
+        let floor = hd::Id(a.scene.doc.objects[n - 1].id);
+        let before = names(&a);
+        let old = [summary(&a, wall), summary(&a, floor)];
+        assert_eq!(old[0]["face_types"], json!({"CYLINDER": 1}));
+        let undos = doc(&a).undo_count();
+        typed(&mut a, "ConnectSrf\n");
+        let half = 20.0 + 4.0 * 0.5f64.sqrt();
+        click_at(&mut a, [half, half, 1.0]);
+        assert!(a.prompt().starts_with("Select second"), "{}", a.prompt());
+        click_at(&mut a, [22.0, 21.0, 0.0]);
+        assert_eq!(
+            last(&a),
+            "ConnectSrf: extended and trimmed 2 surfaces to meet"
+        );
+        assert_eq!(doc(&a).undo_count(), undos + 1);
+        let (w, f) = (summary(&a, wall), summary(&a, floor));
+        assert_eq!(w["face_types"], json!({"CYLINDER": 1}));
+        assert_eq!(f["face_types"], json!({"PLANE": 1}));
+        assert!(
+            near(&w["bounds"], [20.0, 20.0, 0.0, 24.0, 24.0, 4.0]),
+            "{w:?}"
+        );
+        let far = 20.0 + (16.0f64 - 0.25).sqrt();
+        assert!(
+            near(&f["bounds"], [18.0, 20.5, 0.0, far, 22.5, 0.0]),
+            "{f:?}"
+        );
+        assert_eq!(names(&a), before);
+        typed(&mut a, "Undo\n");
+        assert_eq!([summary(&a, wall), summary(&a, floor)], old);
+        typed(&mut a, "Redo\n");
+        assert_eq!(summary(&a, wall), w);
+    }
+
+    /// A floor that reaches past the wall's circle is cut back on the side that is picked; and
+    /// a wall over a curve through many points keeps every one of them on the floor.
+    #[test]
+    fn connect_srf_cuts_a_floor_back_and_takes_a_freeform_wall() {
+        let mut a = fresh();
+        typed(
+            &mut a,
+            "Arc\n20,20,1\n24,20,1\n90\nSelLast\nExtrudeCrv\nSolid=No\n3\n",
+        );
+        typed(
+            &mut a,
+            "Rectangle\n18,20.5,0\n27,22.5,0\nSelNone\nSelLast\nPlanarSrf\nSelNone\n",
+        );
+        let floor = hd::Id(a.scene.doc.objects.last().unwrap().id);
+        typed(&mut a, "ConnectSrf\n");
+        let half = 20.0 + 4.0 * 0.5f64.sqrt();
+        click_at(&mut a, [half, half, 1.0]);
+        click_at(&mut a, [27.0, 21.0, 0.0]);
+        let f = summary(&a, floor);
+        let far = 20.0 + (16.0f64 - 0.25).sqrt();
+        assert!(
+            near(&f["bounds"], [18.0, 20.5, 0.0, far, 22.5, 0.0]),
+            "{f:?} {}",
+            last(&a)
+        );
+
+        let mut a = fresh();
+        typed(
+            &mut a,
+            "InterpCrv\n20,20,1\n21,21,1\n22,19.5,1\n23,20.5,1\n24,20,1\n25,21,1\n26,20,1\n\n",
+        );
+        typed(&mut a, "SelLast\nExtrudeCrv\nSolid=No\n3\n");
+        typed(
+            &mut a,
+            "Rectangle\n21,15,0\n25,17,0\nSelNone\nSelLast\nPlanarSrf\nSelNone\n",
+        );
+        let n = a.scene.doc.objects.len();
+        let (wall, floor) = (
+            hd::Id(a.scene.doc.objects[n - 3].id),
+            hd::Id(a.scene.doc.objects[n - 1].id),
+        );
+        let old = summary(&a, wall);
+        typed(&mut a, "ConnectSrf\n");
+        click_at(&mut a, [22.0, 19.5, 1.0]);
+        click_at(&mut a, [23.5, 17.0, 0.0]);
+        assert_eq!(
+            last(&a),
+            "ConnectSrf: extended and trimmed 2 surfaces to meet"
+        );
+        let (w, f) = (summary(&a, wall), summary(&a, floor));
+        assert_eq!(w["face_types"], old["face_types"]);
+        for k in [0, 1, 3, 4, 5] {
+            let (x, y) = (
+                w["bounds"][k].as_f64().unwrap(),
+                old["bounds"][k].as_f64().unwrap(),
+            );
+            assert!((x - y).abs() < 1e-6, "{k}: {x} {y}");
+        }
+        assert!(w["bounds"][2].as_f64().unwrap().abs() < 1e-6);
+        assert_eq!(f["face_types"], json!({"PLANE": 1}));
+        assert!(f["bounds"][4].as_f64().unwrap() > 20.5);
+    }
+
+    /// Extension reaches the kernel: past the end of its arc the wall goes on round, or along
+    /// the tangent.
+    #[test]
+    fn connect_srf_extension_is_smooth_or_line() {
+        let _turn = extension_turn();
+        let f = narwhal_geometry_core_connect_srf_fixture_v1;
+        // Smooth reaches the plane from either end of the arc, Line from one only.
+        let root = 3f64.sqrt();
+        for (option, want) in [("Smooth", vec![-root, root]), ("Line", vec![2.0])] {
+            let mut lows = Vec::new();
+            for (ea, eb) in (0..16).map(|k| (k / 4, k % 4)) {
+                let mut a = fresh();
+                let (ia, ib) = (add(&mut a, bytes(f, 5)), add(&mut a, bytes(f, 9)));
+                let undos = doc(&a).undo_count();
+                let start = format!("ConnectSrf\nExtension={option}");
+                start_and_pick(&mut a, &start, &[(ia, ea), (ib, eb)]);
+                if doc(&a).undo_count() > undos {
+                    lows.push(summary(&a, ib)["bounds"][1].as_f64().unwrap());
+                }
+            }
+            lows.sort_by(f64::total_cmp);
+            let same = lows.iter().zip(&want).all(|(x, y)| (x - y).abs() < 1e-7);
+            assert!(lows.len() == want.len() && same, "{option} {lows:?}");
+        }
+        EXTENSION_LINE.store(false, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn connect_srf_refuses_curved_pairs_by_name() {
+        let _turn = extension_turn();
+        let f = narwhal_geometry_core_connect_srf_fixture_v1;
+        for (x, y, option, why) in [
+            (5, 16, "Smooth", "another curve that is known exactly"),
+            (17, 6, "Smooth", "is closed"),
+            (5, 18, "Smooth", "within reach"),
+            (10, 11, "Line", "Extension=Line for this surface"),
+        ] {
+            let mut a = fresh();
+            let (ia, ib) = (add(&mut a, bytes(f, x)), add(&mut a, bytes(f, y)));
+            let undos = doc(&a).undo_count();
+            let start = format!("ConnectSrf\nExtension={option}");
+            start_and_pick(&mut a, &start, &[(ia, 0), (ib, 0)]);
+            assert!(last(&a).contains(why), "{}", last(&a));
+            assert_eq!(doc(&a).undo_count(), undos);
+        }
+        // Surfaces that meet at the picked edges: nothing changes, and no Undo record.
+        let mut met = 0;
+        for (ea, eb) in (0..16).map(|k| (k / 4, k % 4)) {
+            let mut a = fresh();
+            let (ia, ib) = (add(&mut a, bytes(f, 5)), add(&mut a, bytes(f, 22)));
+            let undos = doc(&a).undo_count();
+            start_and_pick(
+                &mut a,
+                "ConnectSrf\nExtension=Smooth",
+                &[(ia, ea), (ib, eb)],
+            );
+            if last(&a).contains("already; nothing changed") {
+                met += 1;
+                assert_eq!(doc(&a).undo_count(), undos);
+            }
+        }
+        assert_eq!(met, 1);
+    }
+
+    /// It is on the menu, enabled, and the menu runs it.
+    #[test]
+    fn connect_srf_is_on_the_surface_menu() {
+        use narwhal_host_chrome::content::MenuRow;
+        fn state(rows: &[MenuRow], want: &str) -> Option<bool> {
+            rows.iter().find_map(|r| match r {
+                MenuRow::Item {
+                    command: Some(c),
+                    enabled,
+                    ..
+                } if c == want => Some(*enabled),
+                MenuRow::Submenu { rows, .. } => state(rows, want),
+                _ => None,
+            })
+        }
+        let mut a = fresh();
+        a.width = 1280;
+        a.enable_chrome().unwrap();
+        a.resize(1280, 800);
+        let menus = a.hud.chrome.as_ref().unwrap().menus().to_vec();
+        let surface = &menus.iter().find(|(n, _)| n == "Surface").unwrap().1;
+        assert_eq!(state(surface, "connectsrf"), Some(true));
+        a.run_chrome_command("connectsrf");
+        assert!(
+            a.prompt().starts_with("Select first edge"),
+            "{}",
+            a.prompt()
+        );
     }
 
     /// ExtractPipedCurve on a pipe along an arc: the extracted curve has exactly the arc's
