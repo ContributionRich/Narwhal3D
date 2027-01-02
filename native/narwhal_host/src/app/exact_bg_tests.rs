@@ -78,6 +78,7 @@ fn surface(command: CommandId, names: Vec<String>, distance: f64, flags: u32) ->
         picks: vec![],
         boundary: None,
         cplane_z: [0.0, 0.0, 1.0],
+        patch: None,
     }))
 }
 
@@ -673,6 +674,7 @@ fn measure_heavy_exact_effects() {
             picks,
             boundary: None,
             cplane_z: [0.0, 0.0, 1.0],
+            patch: None,
         }))
     };
     type Case<'a> = (&'a str, &'a str, Box<dyn Fn(String) -> Effect>);
