@@ -313,7 +313,14 @@ pub enum PropField {
 pub struct ChromeState {
     pub theme: ThemeId,
     /// UI scale (theme::chosen_scale x window scale factor).
+    /// Everything with text in it is laid out at this scale: the interface scale
+    /// times [`Self::text_size`]. Icons take [`Self::icon_scale`], the model view
+    /// takes [`Self::interface_scale`].
     pub scale: f64,
+    /// View > Text Size as a factor (1 = 100 %), already part of `scale`. OURS (#179).
+    pub text_size: f64,
+    /// View > Icon Size as a factor of the interface scale (1 = 100 %). OURS (#179).
+    pub icon_size: f64,
     /// Active toolbar category (`None` = the first one).
     pub active_tab: Option<String>,
     /// The user's keymap: the shortcut the menus show per command line, lowercase
@@ -514,6 +521,71 @@ impl ChromeState {
     pub fn category_labels_shown(&self) -> bool {
         self.toolbar_labels && !self.compact
     }
+
+    /// The interface scale alone, without the text size: what the model view's own
+    /// marks (gumball, points, line widths) follow.
+    pub fn interface_scale(&self) -> f64 {
+        self.scale / self.text_size
+    }
+
+    /// The scale of the tool, category, flyout and dock tab icons and their cells.
+    pub fn icon_scale(&self) -> f64 {
+        self.interface_scale() * self.icon_size
+    }
+
+    /// The scale of the menu bar, its menus and the status bar: [`bar_scale`] of the
+    /// interface scale, then the text size (a larger text also shows in a small window).
+    pub fn bar_scale(&self) -> f64 {
+        bar_scale(self.interface_scale()) * self.text_size
+    }
+
+    /// The category strip's scale apart from its icons: the text's when the names show
+    /// under the icons, else the interface's (no text in it).
+    fn strip_scale(&self) -> f64 {
+        if self.category_labels_shown() {
+            self.scale
+        } else {
+            self.interface_scale()
+        }
+    }
+
+    /// The category strip's height: room for the icon at its own size.
+    fn strip_h(&self) -> f64 {
+        let (s, h) = (
+            self.strip_scale(),
+            if self.compact {
+                m::COMPACT_CATEGORY_H
+            } else {
+                m::CATEGORY_H
+            },
+        );
+        h * s + m::CATEGORY_ICON * (self.icon_scale() - s)
+    }
+
+    /// A category button's width: its name's or its icon's, whichever needs more.
+    fn strip_button_w(&self) -> f64 {
+        let (s, icon) = (self.strip_scale(), self.icon_scale());
+        if self.compact {
+            m::COMPACT_CATEGORY_BUTTON_W * s + m::CATEGORY_ICON * (icon - s)
+        } else {
+            (m::CATEGORY_BUTTON_W * s).max(2.0 * m::CATEGORY_ICON_TOP * s + m::CATEGORY_ICON * icon)
+        }
+    }
+
+    /// The left panel's width: three tool cells, or the Osnap names under them.
+    fn left_w(&self) -> f64 {
+        m::LEFT_PANEL_W * self.scale.max(self.icon_scale())
+    }
+
+    /// The right tab rail's width: the names', which is wider than the largest icon.
+    pub fn rail_w(&self) -> f64 {
+        m::RIGHT_RAIL_W * self.scale
+    }
+
+    /// The pitch of the right tabs: an icon over a name.
+    fn tab_pitch(&self) -> f64 {
+        m::TAB_PITCH * self.scale + m::TAB_ICON * (self.icon_scale() - self.scale)
+    }
 }
 
 impl Default for ChromeState {
@@ -521,6 +593,8 @@ impl Default for ChromeState {
         Self {
             theme: ThemeId::Light,
             scale: 1.0,
+            text_size: 1.0,
+            icon_size: 1.0,
             active_tab: None,
             accels: None,
             dock_tab: DockTab::Layers,
@@ -1063,6 +1137,10 @@ pub const VIEWPORT_CORNER_ICONS: [&str; 2] =
 pub const VIEW_THEME: &str = "__view_theme:";
 /// Host command prefix of View > Interface Scale rows (percent, 0 = Automatic).
 pub const VIEW_SCALE: &str = "__view_scale:";
+/// Host command prefix of View > Text Size rows (percent). OURS (#179).
+pub const VIEW_TEXT_SIZE: &str = "__view_text_size:";
+/// Host command prefix of View > Icon Size rows (percent). OURS (#179).
+pub const VIEW_ICON_SIZE: &str = "__view_icon_size:";
 /// File > Recent Files: MEASURED today's row reads "Recent Files" (the resource label).
 pub const RECENT_FILES_LABEL: &str = "Recent Files";
 /// Host command of the View > Show Unavailable row (toggles).
@@ -1157,6 +1235,14 @@ impl Chrome {
             for p in SCALE_CHOICES {
                 scale.push(item(&format!("{p}%"), format!("{VIEW_SCALE}{p}")));
             }
+            let sizes = |label: &str, prefix: &str| MenuRow::Submenu {
+                label: label.into(),
+                rows: SCALE_CHOICES
+                    .iter()
+                    .map(|p| item(&format!("{p}%"), format!("{prefix}{p}")))
+                    .collect(),
+                enabled: true,
+            };
             let block = [
                 MenuRow::Separator,
                 MenuRow::Submenu {
@@ -1172,6 +1258,9 @@ impl Chrome {
                     rows: scale,
                     enabled: true,
                 },
+                // OURS (#179): text and icons sized apart, each times Interface Scale.
+                sizes("Text Size", VIEW_TEXT_SIZE),
+                sizes("Icon Size", VIEW_ICON_SIZE),
                 item("Show Unavailable", VIEW_SHOW_UNAVAILABLE.into()),
             ];
             let at = rows
@@ -1256,12 +1345,14 @@ impl Chrome {
     /// scale percent (0 = Automatic, whose row reads `Automatic (auto_percent%)` as in
     /// ui.py `NARWHAL_MT_interface_scale`) are checked, and with `show_unavailable`
     /// off every unavailable menu row, tool and flyout tool is hidden (ui.py
-    /// `set_show_unavailable`, whose check mark shows the hiding state).
+    /// `set_show_unavailable`, whose check mark shows the hiding state). `sizes` are
+    /// the Text Size and Icon Size percents.
     pub fn set_view_prefs(
         &mut self,
         theme: ThemeId,
         scale_percent: i64,
         auto_percent: i64,
+        sizes: [i64; 2],
         show_unavailable: bool,
     ) {
         let auto_label = format!("Automatic ({auto_percent}%)");
@@ -1291,6 +1382,8 @@ impl Chrome {
         self.checked = [
             format!("{VIEW_THEME}{theme_name}"),
             format!("{VIEW_SCALE}{scale_percent}"),
+            format!("{VIEW_TEXT_SIZE}{}", sizes[0]),
+            format!("{VIEW_ICON_SIZE}{}", sizes[1]),
         ]
         .into_iter()
         .collect();
@@ -1564,7 +1657,34 @@ impl Chrome {
         } else {
             0.0
         };
-        Self::regions_layout(width, height, state.scale, panel_w, state.compact)
+        let (w, h, s) = (width as f64, height as f64, state.scale);
+        let bar = state.bar_scale();
+        let menubar = [0.0, (h - m::MENUBAR_H * bar).max(0.0), w, h];
+        let category = [0.0, (menubar[1] - state.strip_h()).max(0.0), w, menubar[1]];
+        let console_h = (m::COMMAND_BOX_H + 2.0 * m::COMMAND_MARGIN) * s;
+        let console = [0.0, (category[1] - console_h).max(0.0), w, category[1]];
+        let status_top = (m::STATUS_H * bar - m::STATUS_TRIM)
+            .max(0.0)
+            .min(console[1]);
+        let status = [0.0, 0.0, w, status_top];
+        // MEASURED: the body (side panels, panes) starts BODY_GAP_TOP px under the
+        // console BOX, not under its margin: 180 px down at scale 1, 232 at 1.3.
+        // Blender lays its areas out in whole pixels: MEASURED 232 (not 232.2) at 1.3.
+        let body_top = (console[1] + m::COMMAND_MARGIN * s - m::BODY_GAP_TOP)
+            .round()
+            .clamp(status_top, console[3]);
+        // MEASURED: the left panel's card ends at 162 px at 1.3 (124 x 1.3 = 161.2).
+        let left_x1 = state.left_w().ceil().min(w);
+        let right_x0 = (w - (state.rail_w() + panel_w * s)).max(left_x1);
+        Regions {
+            menubar,
+            category,
+            console,
+            left: [0.0, status_top, left_x1, body_top],
+            right: [right_x0, status_top, w, body_top],
+            status,
+            viewport: [left_x1, status_top, right_x0, body_top],
+        }
     }
 
     /// The regions with a docked panel `panel_w` wide (scale 1; 0 = closed).
@@ -1581,38 +1701,17 @@ impl Chrome {
         panel_w: f64,
         compact: bool,
     ) -> Regions {
-        let (w, h, s) = (width as f64, height as f64, scale);
-        let menubar = [0.0, (h - m::MENUBAR_H * bar_scale(s)).max(0.0), w, h];
-        let strip_h = if compact {
-            m::COMPACT_CATEGORY_H
-        } else {
-            m::CATEGORY_H
-        };
-        let category = [0.0, (menubar[1] - strip_h * s).max(0.0), w, menubar[1]];
-        let console_h = (m::COMMAND_BOX_H + 2.0 * m::COMMAND_MARGIN) * s;
-        let console = [0.0, (category[1] - console_h).max(0.0), w, category[1]];
-        let status_top = (m::STATUS_H * bar_scale(s) - m::STATUS_TRIM)
-            .max(0.0)
-            .min(console[1]);
-        let status = [0.0, 0.0, w, status_top];
-        // MEASURED: the body (side panels, panes) starts BODY_GAP_TOP px under the
-        // console BOX, not under its margin: 180 px down at scale 1, 232 at 1.3.
-        // Blender lays its areas out in whole pixels: MEASURED 232 (not 232.2) at 1.3.
-        let body_top = (console[1] + m::COMMAND_MARGIN * s - m::BODY_GAP_TOP)
-            .round()
-            .clamp(status_top, console[3]);
-        // MEASURED: the left panel's card ends at 162 px at 1.3 (124 x 1.3 = 161.2).
-        let left_x1 = (m::LEFT_PANEL_W * s).ceil().min(w);
-        let right_x0 = (w - (m::RIGHT_RAIL_W + panel_w) * s).max(left_x1);
-        Regions {
-            menubar,
-            category,
-            console,
-            left: [0.0, status_top, left_x1, body_top],
-            right: [right_x0, status_top, w, body_top],
-            status,
-            viewport: [left_x1, status_top, right_x0, body_top],
-        }
+        Self::regions_state(
+            width,
+            height,
+            &ChromeState {
+                scale,
+                dock_open: panel_w > 0.0,
+                dock_width: panel_w,
+                compact,
+                ..ChromeState::default()
+            },
+        )
     }
 
     /// Lays the chrome out for a `width` x `height` window, draws it into `l` (call it
@@ -1648,7 +1747,7 @@ impl Chrome {
             let g = Self::DOCK_EDGE_GRAB * s;
             hits.push(([x - g, r[1], x + g, r[3]], Target::DockEdge));
         }
-        self.draw_flyout(l, width, height, &regions, t, s, &mut hits)?;
+        self.draw_flyout(l, width, height, &regions, t, state.icon_scale(), &mut hits)?;
         self.draw_tooltip(l, width, height, t, s, measure, &hits)?;
         self.draw_category_tip(l, width, state, measure, &hits)?;
         if self.open.is_some() {
@@ -1657,7 +1756,7 @@ impl Chrome {
                 width,
                 &regions,
                 t,
-                bar_scale(s),
+                state.bar_scale(),
                 state.accels.as_ref(),
                 measure,
                 &mut hits,
@@ -1696,7 +1795,7 @@ impl Chrome {
         measure: &mut Measure,
         hits: &mut Vec<(Rect, Target)>,
     ) -> Result<(), DrawListError> {
-        let (t, s) = (state.theme, bar_scale(state.scale));
+        let (t, s) = (state.theme, state.bar_scale());
         let bar = r.menubar;
         l.rect(bar, rgba(t, "BAR_BG"))?;
         l.rect(
@@ -1764,7 +1863,7 @@ impl Chrome {
         measure: &mut Measure,
         hits: &mut Vec<(Rect, Target)>,
     ) -> Result<(), DrawListError> {
-        let (t, s) = (state.theme, state.scale);
+        let (t, s) = (state.theme, state.strip_scale());
         let strip = r.category;
         l.rect(strip, rgba(t, "RIBBON_BG"))?;
         l.rect(
@@ -1779,11 +1878,7 @@ impl Chrome {
             self.tabs.len(),
             strip,
             self.category_scroll,
-            if state.compact {
-                m::COMPACT_CATEGORY_BUTTON_W * s
-            } else {
-                m::CATEGORY_BUTTON_W * s
-            },
+            state.strip_button_w(),
             m::CATEGORY_GAP * s,
             m::CATEGORY_PAD_X * s,
         ) else {
@@ -1794,7 +1889,7 @@ impl Chrome {
         self.category_scroll = snap.offset;
         let active = self.active_tab(state);
         let label_px = m::CATEGORY_LABEL_FONT * s;
-        let icon_px = m::CATEGORY_ICON * s;
+        let icon_px = m::CATEGORY_ICON * state.icon_scale();
         for cell in &snap.cells {
             let name = &self.tabs[cell.index as usize].0;
             let [x0, _, x1, _] = cell.rect;
@@ -1961,6 +2056,16 @@ impl Chrome {
             .unwrap_or_default();
         let osnap_top = self.draw_osnap_panel(l, panel, header[1], state, hits)?;
         let viewport = [panel[0], osnap_top, panel[2], header[1]];
+        // The grid is laid out at the icons' scale. Icons smaller than the text leave
+        // room beside three columns: as many more as fit are used.
+        let text = s;
+        let s = state.icon_scale();
+        let columns = if s < text {
+            let room = viewport[2] - viewport[0] - 2.0 * m::TOOL_PAD * s + m::TOOL_GAP * s;
+            ((room / ((m::TOOL_CELL + m::TOOL_GAP) * s)) as usize).max(toolbar::CONTEXT_COLUMNS)
+        } else {
+            toolbar::CONTEXT_COLUMNS
+        };
         let cell = m::TOOL_CELL * s;
         self.tool_view = viewport;
         self.tool_step = m::TOOL_WHEEL_STEP * s;
@@ -1971,7 +2076,7 @@ impl Chrome {
             viewport,
             offset,
             cell,
-            toolbar::CONTEXT_COLUMNS,
+            columns,
             m::TOOL_GAP * s,
             m::TOOL_PAD * s,
             0.0,
@@ -2215,8 +2320,8 @@ impl Chrome {
             band[2] - band[0],
             band[3] - band[1],
             0.0,
-            m::RIGHT_RAIL_W * s,
-            m::TAB_PITCH * s,
+            state.rail_w(),
+            state.tab_pitch(),
             DockTab::ALL.len(),
         );
         let at = |b: Rect| {
@@ -2247,7 +2352,7 @@ impl Chrome {
             rgba(t, "BORDER"),
         )?;
         let label_px = m::TAB_LABEL_FONT * s;
-        let icon_px = m::TAB_ICON * s;
+        let icon_px = m::TAB_ICON * state.icon_scale();
         for (tab, b) in DockTab::ALL.iter().zip(&dock.tabs) {
             let b = at(*b);
             let active = state.dock_open && *tab == state.dock_tab;

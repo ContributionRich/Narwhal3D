@@ -50,8 +50,12 @@ impl App {
             })
             .filter_map(|(i, k)| {
                 let cam = &self.scene.views[k].camera;
-                let mut g =
-                    Gizmo::new(cam, [self.width, self.height], self.hud.chrome_state.scale)?;
+                let mut g = Gizmo::under_title(
+                    cam,
+                    [self.width, self.height],
+                    self.hud.chrome_state.interface_scale(),
+                    self.hud.chrome_state.scale,
+                )?;
                 // As far below the button row as it is from the pane's right edge.
                 if let Some(pc) = self.hud.view_chrome(i) {
                     g.below_row(cam, pc.corner[3]);

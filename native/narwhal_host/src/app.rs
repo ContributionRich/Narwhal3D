@@ -82,6 +82,8 @@ mod edit_points_tests;
 mod soft_transform;
 mod sweep_chain;
 mod sweep_ends;
+#[cfg(test)]
+mod text_icon_size_tests;
 mod text_mask;
 pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
 mod apply_mesh_uvn;
@@ -3403,13 +3405,27 @@ impl App {
         Ok(())
     }
 
+    /// Applies a changed interface, text or icon size: the chrome, then the viewports in
+    /// the room it leaves them.
+    fn relay_chrome(&mut self) {
+        self.hud.reapply_interface_scale();
+        let [x, y, w, h] = self.hud.bands(self.width, self.height).viewport;
+        self.scene.set_area(x, y, w, h);
+    }
+
     /// Menu and toolbar commands use the same history path as keyboard/typed commands.
     /// View > Theme / Interface Scale / Show Unavailable (ui.py `set_shell_theme`,
     /// `set_interface_scale`, `set_show_unavailable`): applied live and saved under the
     /// shared keys. OURS: today's app applies a scale choice after a restart; the
     /// native host can re-lay its chrome at once, so it does.
     fn view_preference(&mut self, key: &str) -> Changed {
-        use narwhal_host_chrome::{VIEW_SCALE, VIEW_SHOW_UNAVAILABLE, VIEW_THEME};
+        use narwhal_host_chrome::{
+            VIEW_ICON_SIZE, VIEW_SCALE, VIEW_SHOW_UNAVAILABLE, VIEW_TEXT_SIZE, VIEW_THEME,
+        };
+        let size = [VIEW_TEXT_SIZE, VIEW_ICON_SIZE]
+            .iter()
+            .enumerate()
+            .find_map(|(k, pre)| Some((k, key.strip_prefix(pre)?.parse::<i64>().ok()?)));
         use narwhal_ui_core::theme::ThemeId;
         let saved = if let Some(name) = key.strip_prefix(VIEW_THEME) {
             let t = match name {
@@ -3426,10 +3442,12 @@ impl App {
             .and_then(|p| p.parse::<i64>().ok())
         {
             self.hud.scale_percent = Some(p);
-            self.hud.reapply_interface_scale();
-            let [x, y, w, h] = self.hud.bands(self.width, self.height).viewport;
-            self.scene.set_area(x, y, w, h);
+            self.relay_chrome();
             ("interface_scale", p.into())
+        } else if let Some((k, p)) = size {
+            self.hud.size_percents[k] = p;
+            self.relay_chrome();
+            (crate::prefs::SIZE_KEYS[k], p.into())
         } else if key == VIEW_SHOW_UNAVAILABLE {
             self.hud.show_unavailable = !self.hud.show_unavailable;
             ("show_unavailable", self.hud.show_unavailable.into())
@@ -5088,6 +5106,7 @@ impl App {
         }
         let p = crate::prefs::load(&path);
         self.hud.scale_percent = crate::prefs::interface_scale_percent(&path);
+        self.hud.size_percents = crate::prefs::size_percents(&path);
         self.hud.show_unavailable = crate::prefs::show_unavailable(&path);
         self.hud.view_gizmo_enabled = crate::prefs::view_gizmo(&path);
         self.hud.view_gizmo_all_panes = crate::prefs::view_gizmo_all_panes(&path);
@@ -5156,14 +5175,13 @@ impl App {
     /// at the viewports' top right, the docked panel's size, 80% of its height).
     pub(crate) fn undock_panel(&mut self) {
         let s = self.hud.chrome_state.scale;
-        let r = narwhal_host_chrome::Chrome::regions_layout(
-            self.width,
-            self.height,
-            s,
-            self.hud.chrome_state.dock_width,
-            self.hud.chrome_state.compact,
-        );
-        let w = r.right[2] - r.right[0] - narwhal_host_chrome::metrics::RIGHT_RAIL_W * s;
+        let docked = narwhal_host_chrome::ChromeState {
+            dock_open: true,
+            dock_float: None,
+            ..self.hud.chrome_state.clone()
+        };
+        let r = narwhal_host_chrome::Chrome::regions_state(self.width, self.height, &docked);
+        let w = r.right[2] - r.right[0] - docked.rail_w();
         let h = ((r.right[3] - r.right[1]) * 0.8).max(120.0 * s);
         let top = self.height as f64 - r.viewport[3] + 24.0 * s;
         let x = (r.viewport[2] - w - 24.0 * s).max(r.viewport[0]);
@@ -5174,11 +5192,11 @@ impl App {
     /// back the viewports' width, neither narrower than `Chrome::DOCK_MIN_W`. Kept for
     /// the session, as today's app's dock area width is.
     pub(crate) fn drag_dock_edge(&mut self, edge: f64) {
-        use narwhal_host_chrome::{metrics::RIGHT_RAIL_W, Chrome};
+        use narwhal_host_chrome::Chrome;
         let st = &self.hud.chrome_state;
         let s = st.scale;
         let r = Chrome::regions_state(self.width, self.height, st);
-        let rail_x = r.right[2] - RIGHT_RAIL_W * s;
+        let rail_x = r.right[2] - st.rail_w();
         let min = Chrome::DOCK_MIN_W * s;
         let max = (rail_x - r.viewport[0] - min).max(min);
         let w = (rail_x - edge).clamp(min, max) / s;
@@ -11417,7 +11435,12 @@ impl App {
         (origin, axes): (crate::camera::P3, [crate::camera::P3; 3]),
     ) -> Option<crate::gumball::Widget> {
         let cam = &self.scene.views[view].camera;
-        let mut w = crate::gumball::widget_scaled(cam, origin, axes, self.hud.chrome_state.scale)?;
+        let mut w = crate::gumball::widget_scaled(
+            cam,
+            origin,
+            axes,
+            self.hud.chrome_state.interface_scale(),
+        )?;
         if self.gumball_extrude_available() {
             w.handles = narwhal_host_gumball::handles(
                 w.frame.origin,
@@ -12196,7 +12219,7 @@ impl App {
                         cam,
                         o,
                         w.frame.axes,
-                        self.hud.chrome_state.scale,
+                        self.hud.chrome_state.interface_scale(),
                     ) {
                         if dots {
                             n.handles = narwhal_host_gumball::handles(
@@ -23072,7 +23095,7 @@ mod view_preferences {
         );
 
         let all = a.hud.chrome.as_ref().unwrap().toolbar_tabs()[0].1.len();
-        choose(&mut a, sep + 3, None);
+        choose(&mut a, sep + 5, None);
         assert!(!a.hud.show_unavailable);
         assert_eq!(saved()["show_unavailable"], false);
         let c = a.hud.chrome.as_ref().unwrap();

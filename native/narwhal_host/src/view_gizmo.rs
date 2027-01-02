@@ -34,9 +34,15 @@ pub struct Grab {
 
 impl Gizmo {
     pub fn new(cam: &Camera, region: [u32; 2], scale: f64) -> Option<Self> {
+        Self::under_title(cam, region, scale, scale)
+    }
+
+    /// [`Self::new`] under a pane title drawn at scale `title` (View > Text Size makes
+    /// it larger than the gizmo).
+    pub fn under_title(cam: &Camera, region: [u32; 2], scale: f64, title: f64) -> Option<Self> {
         // The pane title is at the upper left; reserve a title-height strip at the
         // top right as ui_core's corner-button boundary (OURS host placement).
-        let b = core::box_for_region(cam.width, [0.0, cam.height - 20.0 * scale, 0.0, 0.0], scale)?;
+        let b = core::box_for_region(cam.width, [0.0, cam.height - 20.0 * title, 0.0, 0.0], scale)?;
         Some(Self {
             rotation: cam.rotation,
             box_: [

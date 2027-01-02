@@ -157,6 +157,21 @@ pub fn interface_scale_percent(path: &Path) -> Option<i64> {
     read(path).get("interface_scale").and_then(Value::as_i64)
 }
 
+/// The saved View > Text Size and Icon Size keys (#179).
+pub const SIZE_KEYS: [&str; 2] = ["text_size", "icon_size"];
+
+/// The saved [`SIZE_KEYS`] percents; 100 where absent or not one of the menu's choices.
+pub fn size_percents(path: &Path) -> [i64; 2] {
+    let saved = read(path);
+    SIZE_KEYS.map(|key| {
+        saved
+            .get(key)
+            .and_then(Value::as_i64)
+            .filter(|p| narwhal_host_chrome::SCALE_CHOICES.contains(p))
+            .unwrap_or(100)
+    })
+}
+
 /// MEASURED preferences.py DEFAULTS `show_unavailable` (True): the saved View > Show
 /// Unavailable choice.
 pub fn show_unavailable(path: &Path) -> bool {
