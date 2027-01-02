@@ -46,19 +46,6 @@ pub const COMMAND_ALLOWLIST: [CommandId; 6] = [
 ];
 const MAX_INPUTS: usize = 64;
 
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum ArrayKind {
-    Linear {
-        offset: [f64; 3],
-    },
-    /// Each copy is rotated `angle_degrees` further about the axis through `center`.
-    Polar {
-        center: [f64; 3],
-        axis: [f64; 3],
-        angle_degrees: f64,
-    },
-}
-
 fn vec3(v: &Value, nonzero: bool) -> Result<[f64; 3], &'static str> {
     let a = v
         .as_array()
@@ -114,11 +101,11 @@ pub(crate) enum Ext {
         origin: [f64; 3],
         normal: [f64; 3],
     },
-    /// #1041: `count` total instances (the source + count-1 new copies).
+    /// #1041: one new copy per matrix (automation_core::mirror_array::array_transforms).
     Array {
         source: Id,
-        count: usize,
-        kind: ArrayKind,
+        kind: &'static str,
+        ms: Vec<[f64; 16]>,
     },
     /// #1051 ops this host cannot perform exactly yet: refused by name before review.
     Unavailable(&'static str),
@@ -358,35 +345,44 @@ pub(crate) fn parse(args: &Map<String, Value>) -> Result<Option<ExtBatch>, &'sta
                     "kind",
                     "count",
                     "offset",
-                    "center",
-                    "axis",
+                    "axis_origin",
+                    "axis_direction",
                     "angle_degrees",
                 ]) =>
         {
+            // The advertised batch_executor contract (automation_core::mirror_array):
+            // `count` NEW copies at k = 1..=count; polar about axis_origin/axis_direction
+            // through angle_degrees in total (a full turn spaces count + 1 items).
+            use narwhal_automation::mirror_array::{ArrayKind, array_transforms};
+            let bad = |_| "invalid_arguments";
+            let field = |k: &str| action.get(k).cloned().unwrap_or(Value::Null);
+            let v3 = |k: &str| serde_json::from_value::<Option<[f64; 3]>>(field(k)).map_err(bad);
+            let kind: ArrayKind = serde_json::from_value(field("kind")).map_err(bad)?;
             let count = action
                 .get("count")
                 .and_then(Value::as_u64)
-                .filter(|c| (2..=64).contains(c))
-                .ok_or("invalid_arguments")? as usize;
-            let kind = match action.get("kind").and_then(Value::as_str) {
-                Some("linear") if action.len() == 5 => ArrayKind::Linear {
-                    offset: vec3(action.get("offset").ok_or("invalid_arguments")?, true)?,
-                },
-                Some("polar") if action.len() == 7 => ArrayKind::Polar {
-                    center: vec3(action.get("center").ok_or("invalid_arguments")?, false)?,
-                    axis: vec3(action.get("axis").ok_or("invalid_arguments")?, true)?,
-                    angle_degrees: action
-                        .get("angle_degrees")
-                        .and_then(Value::as_f64)
-                        .filter(|a| a.is_finite() && *a != 0.0 && a.abs() <= 360.0)
-                        .ok_or("invalid_arguments")?,
-                },
-                _ => return Err("invalid_arguments"),
-            };
+                .and_then(|c| u32::try_from(c).ok())
+                .ok_or("invalid_arguments")?;
+            let angle =
+                serde_json::from_value::<Option<f64>>(field("angle_degrees")).map_err(bad)?;
+            let plan = array_transforms(
+                kind,
+                count,
+                v3("offset")?,
+                v3("axis_origin")?,
+                v3("axis_direction")?,
+                angle,
+                1e-9,
+            )
+            .map_err(|_| "invalid_arguments")?;
             Ext::Array {
                 source: one_uuid(&action["source"])?,
-                count,
-                kind,
+                kind: if kind == ArrayKind::Linear {
+                    "linear"
+                } else {
+                    "polar"
+                },
+                ms: plan.copies.iter().map(|c| c.matrix).collect(),
             }
         }
         // MEASURED: command_core at this base has no Offset/Split/Trim session (ids 33-36
@@ -589,12 +585,8 @@ impl HostAutomation {
                 normal,
             } => json!({"op":"mirror","source":source.to_uuid_string(),
                 "origin":origin,"normal":normal}),
-            Ext::Array {
-                source,
-                count,
-                kind,
-            } => json!({"op":"array","source":source.to_uuid_string(),
-                "count":count,"kind":format!("{kind:?}")}),
+            Ext::Array { source, kind, ms } => json!({"op":"array",
+                "source":source.to_uuid_string(),"count":ms.len(),"kind":kind}),
             Ext::Unavailable(_) => return Err("read_failed"),
         };
         let fingerprint = crate::fingerprint(&self.session_id(), doc);
@@ -843,8 +835,7 @@ pub(crate) fn decide(
             copies(doc, source, &[mirror_matrix(origin, normal)], &label, &component, &token)
                 .inspect(|_| auto.note_published(doc, state))
         }
-        Ext::Array { source, count, kind } => {
-            let ms: Vec<[f64; 16]> = (1..count).map(|i| array_matrix(&kind, i as f64)).collect();
+        Ext::Array { source, ms, .. } => {
             copies(doc, source, &ms, &label, &component, &token).inspect(|_| auto.note_published(doc, state))
         }
         Ext::Unavailable(code) => Err(code),
@@ -1357,25 +1348,9 @@ pub(crate) fn mirror_matrix(o: [f64; 3], n: [f64; 3]) -> [f64; 16] {
     m
 }
 
-pub(crate) fn array_matrix(kind: &ArrayKind, i: f64) -> [f64; 16] {
-    match kind {
-        ArrayKind::Linear { offset } => crate::exec::transform_matrix(
-            [offset[0] * i, offset[1] * i, offset[2] * i],
-            [1.0; 3],
-            [0.0; 3],
-            0.0,
-            [0.0, 0.0, 1.0],
-        ),
-        ArrayKind::Polar {
-            center,
-            axis,
-            angle_degrees,
-        } => crate::exec::transform_matrix([0.0; 3], [1.0; 3], *center, angle_degrees * i, *axis),
-    }
-}
-
 /// New exact copies of `source`, one per matrix, in ONE Undo record. Exact: openNURBS
-/// transforms the geometry itself; an OCCT master is refused (only the kernel may move it).
+/// transforms the geometry itself and an OCCT master moves by OCCT with its recipe's xform
+/// composed (`transformed_object`).
 fn copies(
     doc: &mut Document,
     source: Id,
@@ -1393,6 +1368,9 @@ fn copies(
             .duplicate_object(source)
             .map_err(|_| "object_not_found")?;
         copy.geometry = moved.geometry;
+        // The OCCT master moves with its proxy (gate 5): a copy keeping the source's master
+        // would measure, export and `inspect` at the source's place.
+        copy.master = moved.master;
         // A reflection reverses orientation: a closed brep is flipped back to outward faces.
         let mut copy = doc
             .object_oriented_outward(&copy)

@@ -44,7 +44,7 @@ use narwhal_host_document::{Document, Id};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-pub use exec::{Bevel, NoSolids, Produced, Producer, Solid};
+pub use exec::{Bevel, BooleanKind, NoSolids, Op, Produced, Producer, Solid};
 pub use extension::COMMAND_ALLOWLIST;
 pub use feed::{MAX_EVENTS, MAX_EVENTS_PER_REPLY};
 
