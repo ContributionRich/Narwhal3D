@@ -49,6 +49,9 @@ pub enum Geometry {
         triangles: Vec<[u32; 3]>,
     },
     Point([f64; 3]),
+    /// A SubD as drawn: samples of its limit surface and edge curves, made from the
+    /// control cage (`crate::authority`). The document keeps the SubD; this is display only.
+    SubD(std::sync::Arc<narwhal_subd_core::DisplayMesh>),
     /// A point cloud (ON_PointCloud) as drawn: its points, exactly (its colours and
     /// normals stay in the document archive).
     Points(Vec<[f64; 3]>),
@@ -461,3 +464,7 @@ pub fn decode(bytes: &[u8]) -> Result<Document, String> {
         ..Default::default()
     })
 }
+
+#[cfg(test)]
+#[path = "subd_display_tests.rs"]
+mod subd_display_tests;

@@ -583,6 +583,7 @@ fn captive_points(g: &Geometry) -> Result<Vec<P3>, String> {
                 .collect())
         }
         Geometry::Instance(_) => Err("a block instance cannot be a cage captive yet".into()),
+        Geometry::SubD(_) => Err("a SubD cannot be a cage captive yet".into()),
         Geometry::Annotation { .. } => Err("an annotation cannot be a cage captive yet".into()),
     }
 }

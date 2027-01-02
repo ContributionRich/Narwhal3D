@@ -240,6 +240,8 @@ fn look_at(
                 look_at_mesh(look, &f.vertices, &f.triangles);
             }
         }
+        // Not decided from its picture; the caller names it as left out.
+        Geometry::SubD(_) => return false,
         // `flatten` gives the members of an instance.
         Geometry::Instance(_) => {}
     }

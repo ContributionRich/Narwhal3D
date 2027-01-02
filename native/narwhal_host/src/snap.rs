@@ -278,7 +278,8 @@ fn object_targets(
                 }
             }
             Geometry::Instance(parts) => stack.extend(parts.iter().rev().map(|(g, _)| g)),
-            Geometry::Annotation { .. } => {}
+            // Not implemented yet: SubD object snaps.
+            Geometry::SubD(_) | Geometry::Annotation { .. } => {}
         }
     }
     out

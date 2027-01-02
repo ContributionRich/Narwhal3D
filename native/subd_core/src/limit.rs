@@ -22,6 +22,7 @@
 //! reported with the cage faces they hold, so a caller can pick the sector of
 //! any face at the vertex.
 
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use crate::cage::{Cage, CageError, EdgeTag, FaceId, HalfEdge, VertexId, VertexTag};
@@ -356,12 +357,19 @@ fn combine(w: &[f64], ring: &[P3]) -> P3 {
         .fold([0.0; 3], |s, (&k, &p)| add(s, scale(p, k)))
 }
 
+/// The eigenvectors of each ring matrix met (its bits): a mesh has few
+/// distinct ones and the iteration is most of the cost.
+type Weights = HashMap<Vec<u64>, (Vec<f64>, [Vec<f64>; 2])>;
+
 /// Limit point and unit normal of one sector of an all-quad cage (level >= 1).
-fn sector_limit(cage: &Cage, s: &Sector) -> Result<(P3, P3), LimitError> {
+fn sector_limit(cage: &Cage, s: &Sector, known: &mut Weights) -> Result<(P3, P3), LimitError> {
     let (ring, m) = ring_matrix(cage, s)?;
-    let point = combine(&limit_weights(&m), &ring);
-    let [ta, tb] = tangent_weights(&m);
-    let n = cross(combine(&ta, &ring), combine(&tb, &ring));
+    let key = m.iter().flatten().map(|x| x.to_bits()).collect();
+    let (point, [ta, tb]) = known
+        .entry(key)
+        .or_insert_with(|| (limit_weights(&m), tangent_weights(&m)));
+    let point = combine(point, &ring);
+    let n = cross(combine(ta, &ring), combine(tb, &ring));
     let len = dot(n, n).sqrt();
     if !(len > 0.0 && len.is_finite()) {
         return Err(LimitError::NoTangentPlane { vertex: s.v.index });
@@ -385,30 +393,32 @@ pub fn limit_points(cage: &Cage) -> Result<Vec<VertexLimit>, LimitError> {
     let fine_faces: Vec<FaceId> = fine.face_ids().collect();
     // Child `k` of a face is built at its corner `k`, faces in cage order.
     let mut parent = Vec::with_capacity(fine_faces.len());
-    let mut child_at = Vec::new();
+    let mut child_at: BTreeMap<VertexId, Vec<(FaceId, FaceId)>> = BTreeMap::new();
     for f in cage.face_ids() {
         let vs = cage.face_vertices(f)?;
         for &v in &vs {
-            child_at.push((f, v, fine_faces[parent.len()]));
+            let child = fine_faces[parent.len()];
+            child_at.entry(v).or_default().push((f, child));
             parent.push(f);
         }
     }
     let mut out = Vec::with_capacity(cage.vertex_count());
+    let mut known = Weights::new();
     for (i, v) in cage.vertex_ids().enumerate() {
         let fv = fine_vertices[i];
         let mut sectors: Vec<SectorLimit> = Vec::new();
         let mut point = None;
-        for &(f, pv, child) in &child_at {
-            if pv != v || sectors.iter().any(|s| s.faces.contains(&f)) {
+        for &(f, child) in child_at.get(&v).map_or(&[][..], Vec::as_slice) {
+            if sectors.iter().any(|s| s.faces.contains(&f)) {
                 continue;
             }
             let s = sector(&fine, halfedge_from(&fine, child, fv)?)?;
-            let (p, normal) = sector_limit(&fine, &s)?;
+            let (p, normal) = sector_limit(&fine, &s, &mut known)?;
             point.get_or_insert(p);
             let faces = s
                 .faces
                 .iter()
-                .map(|c| parent[fine_faces.iter().position(|x| x == c).expect("child")])
+                .map(|c| parent[fine_faces.binary_search(c).expect("child")])
                 .collect();
             sectors.push(SectorLimit { faces, normal });
         }

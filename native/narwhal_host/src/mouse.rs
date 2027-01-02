@@ -27,6 +27,7 @@ pub fn label(g: &Geometry, k: usize) -> String {
         Geometry::Brep { faces, .. } if faces.len() == 1 => "Surface",
         Geometry::Brep { .. } => "Polysurface",
         Geometry::Mesh { .. } => "Mesh",
+        Geometry::SubD(_) => "SubD",
         Geometry::Point(_) => "Point",
         Geometry::Points(_) => "Point cloud",
         Geometry::Solid(_) => "Solid",

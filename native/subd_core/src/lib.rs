@@ -12,11 +12,15 @@
 
 mod cage;
 mod codec;
+mod display;
 mod limit;
 mod slots;
 mod subdivide;
 
 pub use cage::{Cage, CageError, EdgeId, EdgeTag, FaceId, HalfEdge, VertexId, VertexTag};
 pub use codec::{CodecError, ContentHash, CODEC_VERSION};
+pub use display::{
+    display_mesh, display_mesh_at, DisplayEdge, DisplayMesh, MAX_LEVEL, MAX_QUADS, MAX_TURN_DEG,
+};
 pub use limit::{eval_bicubic, limit_points, regular_patch, LimitError, SectorLimit, VertexLimit};
 pub use subdivide::{subdivide, subdivide_faces, subdivide_levels, SubdivideError};
