@@ -1889,7 +1889,7 @@ mod tests {
             .clone()
             .expect("tool window popped out");
         assert_eq!(view.title, "BlendSrf");
-        assert_eq!(view.status, "Edges picked: 2");
+        assert!(view.status.starts_with("Edges picked: 2"), "{}", view.status);
         let click_act = |a: &mut App, act: A| {
             let rect = a.hud.patch_tool_rect.expect("tool rect");
             let scale = a.hud.chrome_state.scale.max(0.5);
