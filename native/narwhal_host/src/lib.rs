@@ -204,6 +204,25 @@ pub struct View {
 }
 
 impl View {
+    /// OURS (#1617 follow-up): this pane is the Perspective view by role -- its
+    /// name, not its projection. Its `PERSP`/`ORTHO` chip only flips the camera
+    /// between a perspective and a parallel look, so a parallel Perspective pane
+    /// keeps its title, its orbiting right drag and its view gizmo.
+    pub fn is_perspective_pane(&self) -> bool {
+        self.name == "Perspective"
+    }
+
+    /// The pane's title and tab label: the camera's label (see
+    /// `Camera::label`), except that the Perspective pane stays "Perspective" in
+    /// its parallel look.
+    pub fn label(&self) -> &'static str {
+        if self.is_perspective_pane() {
+            "Perspective"
+        } else {
+            self.camera.label()
+        }
+    }
+
     /// What the pane's pixels depend on besides the document and the frame size.
     fn picture_key(&self) -> String {
         format!(

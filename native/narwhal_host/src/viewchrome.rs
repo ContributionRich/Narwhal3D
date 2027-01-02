@@ -105,15 +105,16 @@ pub fn pane_chrome(
 
 /// OURS (#1617): the pane's top-right view controls in the title strip, left of the
 /// corner button -- a magnifier (Zoom Extents for this pane), the projection chip
-/// (`PERSP`/`ORTHO`, click toggles) and the chevron zone at the chip's right end
-/// (click opens this pane's little menu). Rects are window pixels `[x0, y0, x1, y1]`
+/// (`PERSP`/`ORTHO`, a plain toggle button: a click anywhere on it toggles the
+/// Perspective pane's look). Rects are window pixels `[x0, y0, x1, y1]`
 /// (y down), the same height as the corner button.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PaneControls {
     pub zoom: [f64; 4],
     pub chip: [f64; 4],
-    /// The chevron zone inside the chip's right end (opens the little menu).
-    pub menu: [f64; 4],
+    /// The projection chip is drawn and hit: only on the
+    /// Perspective pane; every pane keeps its magnifier.
+    pub chip_shown: bool,
 }
 
 /// What a press on [`PaneControls`] hits.
@@ -121,15 +122,13 @@ pub struct PaneControls {
 pub enum ControlHit {
     Zoom,
     Projection,
-    Menu,
 }
 
 /// The controls' fixed logical sizes at interface scale `s`: the zoom square matches
-/// the corner button, the chip fits `PERSP`/`ORTHO` plus its chevron with room to
-/// breathe (a little padding each side of the label and the chevron zone).
+/// the corner button, the chip fits just the `PERSP`/`ORTHO` label with a little
+/// padding each side.
 pub const CONTROL_GAP: f64 = 4.0;
-pub const CONTROL_CHIP_W: f64 = 66.0;
-pub const CONTROL_MENU_W: f64 = 18.0;
+pub const CONTROL_CHIP_W: f64 = 50.0;
 
 /// The controls for a pane whose corner button is `corner`, when the pane is wide
 /// enough that they clear `title_end` (the title chip + arrow's right edge) by
@@ -151,17 +150,18 @@ pub fn pane_controls(corner: [f64; 4], title_end: f64, s: f64) -> Option<PaneCon
     if chip[0] < title_end + 8.0 * s {
         return None;
     }
-    let menu = [chip[2] - CONTROL_MENU_W * s, chip[1], chip[2], chip[3]];
-    Some(PaneControls { zoom, chip, menu })
+    Some(PaneControls {
+        zoom,
+        chip,
+        chip_shown: true,
+    })
 }
 
 impl PaneControls {
-    /// The pressed control: the chevron zone first (it sits inside the chip).
+    /// The pressed control.
     pub fn hit(&self, x: f64, y: f64) -> Option<ControlHit> {
         let inside = |r: [f64; 4]| r[0] <= x && x <= r[2] && r[1] <= y && y <= r[3];
-        if inside(self.menu) {
-            Some(ControlHit::Menu)
-        } else if inside(self.chip) {
+        if self.chip_shown && inside(self.chip) {
             Some(ControlHit::Projection)
         } else if inside(self.zoom) {
             Some(ControlHit::Zoom)
@@ -224,18 +224,6 @@ impl PaneControls {
             ]);
         }
         out
-    }
-
-    /// The chip's down chevron (window px, y down) as a triangle, centred in its
-    /// menu zone with a little air around it.
-    pub fn chevron(&self) -> [[f64; 2]; 3] {
-        let (cx, cy) = (
-            (self.menu[0] + self.menu[2]) / 2.0,
-            (self.menu[1] + self.menu[3]) / 2.0,
-        );
-        let w = (self.menu[2] - self.menu[0]) * 0.22;
-        let h = (self.menu[3] - self.menu[1]) * 0.145;
-        [[cx - w, cy - h], [cx + w, cy - h], [cx, cy + h]]
     }
 }
 
@@ -558,18 +546,19 @@ mod tests {
     }
 
     /// OURS (#1617): the controls sit left of the corner button in its row, the
-    /// chevron zone is the chip's right end, everything doubles at scale 2, and a
+    /// whole chip toggles (no chevron zone), everything doubles at scale 2, and a
     /// pane too narrow for them beside its title has none.
     #[test]
     fn pane_controls_anchor_left_of_the_corner_button() {
         let corner = [474.0, 56.0, 494.0, 76.0];
         let c = pane_controls(corner, 216.0, 1.0).unwrap();
         assert_eq!(c.zoom, [450.0, 56.0, 470.0, 76.0]);
-        assert_eq!(c.chip, [380.0, 56.0, 446.0, 76.0]);
-        assert_eq!(c.menu, [428.0, 56.0, 446.0, 76.0]);
+        assert_eq!(c.chip, [396.0, 56.0, 446.0, 76.0]);
         assert_eq!(c.hit(460.0, 66.0), Some(ControlHit::Zoom));
+        // A plain toggle: the whole chip, right end included, is the projection.
         assert_eq!(c.hit(400.0, 66.0), Some(ControlHit::Projection));
-        assert_eq!(c.hit(440.0, 66.0), Some(ControlHit::Menu));
+        assert_eq!(c.hit(440.0, 66.0), Some(ControlHit::Projection));
+        assert_eq!(c.hit(445.0, 66.0), Some(ControlHit::Projection));
         assert_eq!(c.hit(472.0, 66.0), None, "the gap is not a control");
         assert_eq!(c.hit(460.0, 80.0), None, "below the strip is not a control");
         // The glyphs stay inside their buttons; the magnifier is filled triangles.
@@ -603,11 +592,6 @@ mod tests {
                 .any(|p| p[0] > centre[0] + 5.0 && p[1] > centre[1] + 5.0),
             "a handle leaves the lens to the bottom-right"
         );
-        for p in c.chevron() {
-            assert!(
-                (c.menu[0]..=c.menu[2]).contains(&p[0]) && (c.menu[1]..=c.menu[3]).contains(&p[1])
-            );
-        }
         // HiDPI: every length doubles.
         let two = pane_controls([948.0, 112.0, 988.0, 152.0], 432.0, 2.0).unwrap();
         let size = |r: [f64; 4]| [r[2] - r[0], r[3] - r[1]];

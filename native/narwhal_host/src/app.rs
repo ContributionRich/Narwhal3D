@@ -718,10 +718,6 @@ pub struct App {
     view_menu: Option<usize>,
     /// The title menu shows a submenu ("Pan, Zoom, and Rotate" or "Set View").
     view_menu_sub: Option<viewmenu::Sub>,
-    /// The pane whose little top-right menu is open (OURS #1617; it uses the
-    /// choose popup), and its rows in order.
-    pane_menu: Option<usize>,
-    pane_menu_rows: Vec<pane_controls::Row>,
     /// The open choose popup is the "+" tab's Add Viewport menu.
     tab_add_menu: bool,
     /// The last left press on a viewport title: when, and which pane (double-click).
@@ -3142,8 +3138,6 @@ impl App {
             choosing: None,
             view_menu: None,
             view_menu_sub: None,
-            pane_menu: None,
-            pane_menu_rows: Vec::new(),
             tab_add_menu: false,
             last_title: None,
             nav_refused: None,
@@ -5227,6 +5221,12 @@ impl App {
             .into_iter()
             .map(|k| &self.scene.views[k].camera)
             .collect();
+        marks.perspective_pane = self
+            .scene
+            .visible_views()
+            .into_iter()
+            .map(|k| self.scene.views[k].is_perspective_pane())
+            .collect();
         // A projected mark belongs to a view only inside that view's rect.
         let inside = |cam: &crate::camera::Camera, s: (f64, f64)| cam.contains(s.0, s.1);
         for cam in &cams {
@@ -5387,7 +5387,7 @@ impl App {
         for (slot, k) in marks.views.iter_mut().zip(self.scene.visible_views()) {
             // The title follows the camera (see `Camera::label`).
             let v = &self.scene.views[k];
-            slot.1 = v.camera.label().to_string();
+            slot.1 = v.label().to_string();
             // WalkAbout (#1889): MEASURED (help) the title changes to "WalkAbout".
             if self.walking(k) {
                 slot.1 = walkabout::NAME.to_string();
@@ -5619,6 +5619,8 @@ impl App {
         // The open property / Osnap / layer popup's keyboard row (drawn highlighted).
         marks.popup_row = self.popup_key_row();
         self.hud.marks = marks;
+        // The gizmos sit under each pane's button row, placed from these marks.
+        self.sync_view_gizmos();
         // MEASURED `ui._draw_transform_ghost` (parity transform/*_mouse): a command
         // transform ghosts only the selection's WIRES; no shaded copy is drawn.
     }
@@ -9920,15 +9922,6 @@ impl App {
             if let Some(view) = self.view_menu.take() {
                 return match hit {
                     Click::Choose(row) => self.view_menu_pick(view, row, at),
-                    _ => Changed {
-                        redraw: true,
-                        ..Default::default()
-                    },
-                };
-            }
-            if let Some(pane) = self.pane_menu.take() {
-                return match hit {
-                    Click::Choose(row) => self.pane_menu_pick(pane, row),
                     _ => Changed {
                         redraw: true,
                         ..Default::default()

@@ -51,6 +51,27 @@ impl Gizmo {
         })
     }
 
+    /// OURS (owner review): drops the gizmo below the pane's button row (window
+    /// y-down `row_bottom`) so its gap to that row equals its gap to the pane's
+    /// right edge, which stays as placed. Refused (unchanged) when it would no
+    /// longer fit in the pane.
+    pub fn below_row(&mut self, cam: &Camera, row_bottom: f64) {
+        let size = self.box_[2];
+        let right_gap = cam.x0 + cam.width - (self.box_[0] + size);
+        let top = row_bottom + right_gap;
+        if !(right_gap.is_finite() && top.is_finite()) || top + size > cam.y0 + cam.height {
+            return;
+        }
+        self.box_[1] = self.region[1] as f64 - top - size;
+    }
+
+    /// The gizmo's square box as window y-down `[x0, y0, x1, y1]`.
+    pub fn window_box(&self) -> [f64; 4] {
+        let [x, y, s] = self.box_;
+        let h = self.region[1] as f64;
+        [x, h - y - s, x + s, h - y]
+    }
+
     fn rect(&self) -> Rect {
         Rect::square(self.box_[0], self.box_[1], self.box_[2])
     }

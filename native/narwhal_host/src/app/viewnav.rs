@@ -16,7 +16,9 @@ use crate::camera::{rmb_action, scroll_action, Nav};
 impl App {
     /// The action a drag of `button` performs in the active view with `mods`.
     pub fn nav_action(&self, button: Button, mods: u32) -> Nav {
-        let perspective = !self.scene.camera().parallel;
+        // A Perspective pane orbits on an unmodified drag in either look.
+        let perspective = !self.scene.camera().parallel
+            || self.scene.views[self.scene.active].is_perspective_pane();
         match button {
             Button::Right => rmb_action(perspective, mods),
             Button::Middle => crate::buttons::middle_action(mods),
