@@ -1628,6 +1628,20 @@ uint8_t* nhd_mesh_colors_v1(const uint8_t* bytes, size_t n, size_t* size, char**
     return r;
 }
 
+// The mesh's texture coordinates (m_T), 2 f64 each, in vertex order; empty when it does not
+// have one for every vertex.
+uint8_t* nhd_mesh_texture_coordinates_v1(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto m = typed_from<ON_Mesh>(Bytes(bytes, bytes + n), "mesh");
+        Out o;
+        if (m->HasTextureCoordinates())
+            for (int i = 0; i < m->m_T.Count(); ++i) { o.f64(m->m_T[i].x); o.f64(m->m_T[i].y); }
+        r = give(o.b, size);
+    });
+    return r;
+}
+
 // RebuildMesh (#1591): the texture coordinates (m_T, m_TC and the deprecated tag; kept when
 // bit 0 of `keep`), vertex colours (m_C; kept when bit 1), surface parameters (m_S) and
 // principal curvatures (m_K) removed, then face and vertex normals computed again from the

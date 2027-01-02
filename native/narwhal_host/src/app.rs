@@ -80,6 +80,7 @@ mod sweep_chain;
 mod sweep_ends;
 mod text_mask;
 pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
+mod apply_mesh;
 mod apply_mesh_uvn;
 mod boolean_bg;
 #[cfg(all(test, feature = "exact"))]
@@ -1463,6 +1464,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "RoundHole",
     "Boss",
     "Fin",
+    // ApplyMesh (#1947): `apply_mesh`.
+    "ApplyMesh",
     "ApplyMeshUVN",
     "IntersectSelf",
     "MatchProperties",
@@ -2091,6 +2094,8 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "splitmeshedge",
     "insertpoint",
     "patchsingleface",
+    // ApplyMesh (#1947): `apply_mesh`.
+    "applymesh",
     // ApplyMeshUVN (#1623): `apply_mesh_uvn`.
     "applymeshuvn",
     // HidePt / ShowPt / InvertPt (`grips`), SelControls (`selcmds`).

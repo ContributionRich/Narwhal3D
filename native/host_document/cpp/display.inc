@@ -957,6 +957,19 @@ extern "C" uint8_t* nhd_testing_mesh_set_normals(const uint8_t* bytes, size_t n,
     });
     return r;
 }
+// Test support: the mesh with these texture coordinates (2 f64 each) stored, however many.
+extern "C" uint8_t* nhd_testing_mesh_set_texture(const uint8_t* bytes, size_t n, const double* uv, size_t count,
+                                                 size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto m = typed_from<ON_Mesh>(Bytes(bytes, bytes + n), "mesh");
+        m->m_T.SetCount(0);
+        for (size_t i = 0; i < count; ++i)
+            m->m_T.Append(ON_2fPoint(static_cast<float>(uv[2 * i]), static_cast<float>(uv[2 * i + 1])));
+        r = give(archive_of(*m), size);
+    });
+    return r;
+}
 // Test support: the mesh with single-precision vertices only, as older files store it.
 extern "C" uint8_t* nhd_testing_mesh_single(const uint8_t* bytes, size_t n, size_t* size, char** error) {
     uint8_t* r = nullptr;

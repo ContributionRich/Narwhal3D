@@ -3246,6 +3246,13 @@ impl Document {
         codec::parse_mesh_faces(&ffi::mesh_faces(&self.geometry_archive(id)?)?)
     }
 
+    /// The texture coordinates of a mesh object, one (u, v) per vertex in vertex order, as
+    /// stored (32-bit numbers); empty when it does not have one for every vertex. Additive
+    /// (narwhal_host ApplyMesh, #1947).
+    pub fn mesh_texture_coordinates(&self, id: Id) -> Result<Vec<[f64; 2]>> {
+        codec::parse_pairs(&ffi::mesh_texture_coordinates(&self.geometry_archive(id)?)?)
+    }
+
     /// The exact archive of a mesh object with the faces flagged in `turn` (one flag per
     /// face) running the other way round. Vertices, colours, texture data and the face
     /// count stay; stored vertex normals follow the faces. Additive (UnifyMeshNormals).
@@ -3998,6 +4005,10 @@ pub mod testing {
     /// A mesh archive with these vertex normals stored, one per vertex.
     pub fn mesh_set_normals(mesh: &[u8], normals: &[[f64; 3]]) -> Result<std::sync::Arc<[u8]>> {
         Ok(ffi::testing_mesh_set_normals(mesh, normals)?.into())
+    }
+    /// A mesh archive with these texture coordinates stored, in vertex order, however many.
+    pub fn mesh_set_texture(mesh: &[u8], uv: &[[f64; 2]]) -> Result<std::sync::Arc<[u8]>> {
+        Ok(ffi::testing_mesh_set_texture(mesh, uv)?.into())
     }
     /// A mesh archive with single-precision vertices only, as older files store it.
     pub fn mesh_single(mesh: &[u8]) -> Result<std::sync::Arc<[u8]>> {

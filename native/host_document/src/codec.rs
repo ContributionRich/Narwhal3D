@@ -493,6 +493,14 @@ pub(crate) fn parse_mesh_faces(bytes: &[u8]) -> Result<MeshFaces> {
     Ok((vertices, faces))
 }
 
+/// Pairs of f64 to the end (`nhd_mesh_texture_coordinates_v1`).
+pub(crate) fn parse_pairs(bytes: &[u8]) -> Result<Vec<[f64; 2]>> {
+    let mut r = Reader { b: bytes, at: 0 };
+    (0..bytes.len() / 16)
+        .map(|_| Ok([r.f64()?, r.f64()?]))
+        .collect()
+}
+
 /// The archives `nhd_mesh_pieces_v1` writes.
 pub(crate) fn parse_mesh_pieces(bytes: &[u8]) -> Result<Vec<Arc<[u8]>>> {
     let mut r = Reader { b: bytes, at: 0 };

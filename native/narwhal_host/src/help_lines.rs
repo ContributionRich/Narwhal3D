@@ -210,6 +210,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("FilletEdge", "Round the picked edges of a solid with an exact rolling-ball fillet. FromTwoPoints sets the radius to the distance between two picked points."),
     ("FilletSrfCrv", "Fillet between a surface and a curve with a ball of constant radius that touches the surface and rests on the curve; the surface is trimmed (Trim)."),
     ("FilletSrfToRail", "Fillet between two surfaces that touches the first one along a given curve on it; both surfaces are trimmed (Trim)."),
+    ("ApplyMesh", "Lay meshes onto a surface by their texture coordinates: 0 to 1 covers the whole surface."),
     ("ApplyMeshUVN", "Wrap meshes and points drawn on world XY onto a surface: x = u, y = v, z along the normal."),
     ("FilletSrf", "Round the corner between two surfaces of any kind with an exact constant-radius rolling-ball fillet (planes give a cylinder, a plane and an upright cylinder a torus); the surfaces are trimmed (Trim) and can be joined into one polysurface (Join); Extend runs the fillet along the longer edge."),
     ("VariableFilletSrf", "Round the corner between two surfaces with an exact rolling-ball fillet whose radius varies along the edge: Radii=r1,r2,... are evenly spaced handles, the first at the end nearer the first pick; TrimAndJoin trims the surfaces (Trim) or also joins them with the fillet into one polysurface (Yes). After the picks, pick, drag or type each handle (AddHandle, CopyHandle, RemoveHandle, SetAll, LinkHandles); Enter builds."),

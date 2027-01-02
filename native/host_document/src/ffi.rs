@@ -321,6 +321,12 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_mesh_texture_coordinates_v1(
+            bytes: *const u8,
+            n: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_mesh_set_colors_v1(
             bytes: *const u8,
             n: usize,
@@ -379,6 +385,14 @@ mod sys {
             bytes: *const u8,
             n: usize,
             normals: *const f64,
+            count: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_testing_mesh_set_texture(
+            bytes: *const u8,
+            n: usize,
+            uv: *const f64,
             count: usize,
             size: *mut usize,
             error: *mut *mut c_char,
@@ -1150,6 +1164,9 @@ mod imp {
     pub fn mesh_colors(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_mesh_colors_v1(bytes.as_ptr(), bytes.len()))
     }
+    pub fn mesh_texture_coordinates(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_mesh_texture_coordinates_v1(bytes.as_ptr(), bytes.len()))
+    }
     pub fn mesh_set_colors(bytes: &[u8], rgb: &[[u8; 3]]) -> Result<Vec<u8>, Error> {
         call!(nhd_mesh_set_colors_v1(
             bytes.as_ptr(),
@@ -1211,6 +1228,14 @@ mod imp {
             bytes.len(),
             normals.as_ptr().cast(),
             normals.len()
+        ))
+    }
+    pub fn testing_mesh_set_texture(bytes: &[u8], uv: &[[f64; 2]]) -> Result<Vec<u8>, Error> {
+        call!(nhd_testing_mesh_set_texture(
+            bytes.as_ptr(),
+            bytes.len(),
+            uv.as_ptr().cast(),
+            uv.len()
         ))
     }
     pub fn testing_mesh_single(bytes: &[u8]) -> Result<Vec<u8>, Error> {
@@ -1758,6 +1783,9 @@ mod imp {
     pub fn mesh_colors(_: &[u8]) -> Result<Vec<u8>, Error> {
         no()
     }
+    pub fn mesh_texture_coordinates(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
     pub fn mesh_set_colors(_: &[u8], _: &[[u8; 3]]) -> Result<Vec<u8>, Error> {
         no()
     }
@@ -1774,6 +1802,9 @@ mod imp {
         no()
     }
     pub fn testing_mesh_set_normals(_: &[u8], _: &[[f64; 3]]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn testing_mesh_set_texture(_: &[u8], _: &[[f64; 2]]) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn testing_mesh_single(_: &[u8]) -> Result<Vec<u8>, Error> {

@@ -104,6 +104,8 @@ pub(super) const NAMES: &[&str] = &[
     // MatchAnnotation (#1862): `match_props`.
     "MatchAnnotation",
     "LineThroughPt",
+    // ApplyMesh (#1947): `apply_mesh`.
+    "ApplyMesh",
     "ApplyMeshUVN",
     // Clipping planes and lights (`cliplight`).
     "ClippingPlane",
@@ -1006,6 +1008,10 @@ impl App {
                 "Select objects to change {}. Press Enter when done",
                 super::match_props::options(&self.shapec_sticky.matchp)
             ),
+            ("ApplyMesh", Stage::Objects) => {
+                "Select meshes to apply. Press Enter when done".to_string()
+            }
+            ("ApplyMesh", Stage::Solid) => "Select the target surface".to_string(),
             ("ApplyMeshUVN", Stage::Objects) => format!(
                 "Select meshes and points to wrap {}. Press Enter when done",
                 super::apply_mesh_uvn::options(&self.shapec_sticky.uvn)
@@ -1743,9 +1749,9 @@ impl App {
                 self.fin_act(flow, act)
             }
             Stage::Solid if name == "Patch" => self.patch_start_typed(word),
-            // OURS: the annotation to match may be typed by its id.
+            // OURS: the annotation to match, or ApplyMesh's surface, may be typed by its id.
             Stage::Solid
-                if name == "MatchAnnotation"
+                if matches!(name, "MatchAnnotation" | "ApplyMesh")
                     && self.scene.doc.objects.iter().any(|o| o.id_string() == word) =>
             {
                 self.shapec_solid_picked(word.to_string())
@@ -1754,6 +1760,11 @@ impl App {
                 self.hud
                     .cmd
                     .message("MatchAnnotation: pick the annotation to match");
+                self.shapec_ask();
+                quiet()
+            }
+            Stage::Solid if name == "ApplyMesh" => {
+                self.hud.cmd.message("ApplyMesh: pick the target surface");
                 self.shapec_ask();
                 quiet()
             }
@@ -1880,6 +1891,7 @@ impl App {
                             | "OffsetCrvOnSrf"
                             | "MatchProperties"
                             | "MatchAnnotation"
+                            | "ApplyMesh"
                             | "ApplyMeshUVN"
                     ) {
                         return self.shapec_solid_picked(id);
@@ -2317,6 +2329,13 @@ impl App {
         r.solid = Some(id.clone());
         match r.name {
             "Boss" => self.boss_run(),
+            "ApplyMesh" => {
+                let picked = r.picked.clone();
+                match self.apply_mesh(&picked, &id) {
+                    Ok(msg) => self.shapec_end(msg, true),
+                    Err(e) => self.shapec_end(e, false),
+                }
+            }
             "ApplyMeshUVN" => {
                 let (picked, scale) = (r.picked.clone(), self.shapec_sticky.uvn.scale);
                 match self.apply_mesh_uvn(&picked, &id, scale) {
