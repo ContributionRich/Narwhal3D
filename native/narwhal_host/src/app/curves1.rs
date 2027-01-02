@@ -708,6 +708,8 @@ pub(super) struct Running {
     evaluate: EvaluateOptions,
     /// FillMeshHoles `KeepOriginal`.
     keep_original: bool,
+    /// JoinCopy `JoinDisjointMeshes` (reference help; default No).
+    join_disjoint: bool,
     /// MergeCrv `DeleteInput`.
     delete_input: bool,
     /// MergeCrv `Roundness` (0~1; its `Tolerance` is `tolerance`).
@@ -1349,6 +1351,7 @@ impl Kind {
             ],
             Kind::EvaluatePt => vec!["Label=Off".into()],
             Kind::FillMeshHoles => vec![format!("KeepOriginal={}", yn(r.keep_original))],
+            Kind::JoinCopy => vec![format!("JoinDisjointMeshes={}", yn(r.join_disjoint))],
             Kind::Distribute if r.asking_spacing || r.dir_pick => Vec::new(),
             Kind::ExtractLineTypeSegments => r.ltseg.shown(),
             // MEASURED commands/mergecrv.htm: Tolerance, Roundness (0~1), DeleteInput.
@@ -2112,6 +2115,7 @@ impl App {
             dir_pick: false,
             evaluate: self.evaluate_options,
             keep_original: false,
+            join_disjoint: false,
             delete_input: true,
             hatch_scaling: false,
             split_kink: Default::default(),
@@ -2213,7 +2217,7 @@ impl App {
         match kind {
             // preselect_names = 1: a preselection answers the object step at once.
             Kind::CloseCrv if !ids.is_empty() => return Some(self.close_curves(&r, &ids)),
-            Kind::JoinCopy if !ids.is_empty() => return Some(self.join_copy(&ids)),
+            Kind::JoinCopy if !ids.is_empty() => return Some(self.join_copy(&ids, false)),
             Kind::Weight => return Some(self.weight_begin(r)),
             Kind::MoveUVN => return Some(self.move_uvn_begin(r)),
             Kind::LayerBook => {
@@ -3205,8 +3209,9 @@ impl App {
                 self.close_curves(&r, &ids)
             }
             Kind::JoinCopy => {
+                let disjoint = r.join_disjoint;
                 self.crv_tool = None;
-                self.join_copy(&ids)
+                self.join_copy(&ids, disjoint)
             }
             Kind::FillMeshHoles => {
                 let keep = r.keep_original;
@@ -3838,6 +3843,17 @@ impl App {
             (Kind::ChamferCorners, _) => {
                 if let Err(e) = r.chamfer.set(opt, value) {
                     return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::JoinCopy, "JoinDisjointMeshes") => {
+                match yes(value, r.join_disjoint) {
+                    Some(b) => r.join_disjoint = b,
+                    None => {
+                        return self
+                            .curve_tool_say("JoinDisjointMeshes must be Yes or No".into(), false)
+                    }
                 }
                 self.ask_curve_tool();
                 quiet()
@@ -5898,7 +5914,12 @@ impl App {
     }
 
     /// JoinCopy (Python JoinCopyCmd): Join, keeping the inputs.
-    fn join_copy(&mut self, ids: &[hd::Id]) -> Changed {
+    fn join_copy(&mut self, ids: &[hd::Id], disjoint: bool) -> Changed {
+        if ids.len() >= 2 {
+            if let Some((msg, changed)) = self.join_copy_meshes(ids, disjoint) {
+                return self.curve_tool_end(msg, changed);
+            }
+        }
         let names: Vec<String> = ids.iter().filter_map(|id| self.display_name(*id)).collect();
         let msg = if names.len() < 2 {
             "JoinCopy: select at least two objects to join".to_string()
