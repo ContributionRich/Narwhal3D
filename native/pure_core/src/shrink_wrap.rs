@@ -297,7 +297,8 @@ pub fn wrap(input: Input, o: Options) -> Result<Wrapped, Refused> {
         let extent = (0..3).map(|k| hi[k] - lo[k] + pad).fold(0.0, f64::max);
         let by_side = extent / (MAX_SIDE - 3) as f64;
         let volume: f64 = (0..3).map(|k| hi[k] - lo[k] + pad).product();
-        let by_nodes = (volume / (MAX_NODES as f64 * 0.9)).cbrt();
+        use narwhal_detmath::DetMath;
+        let by_nodes = (volume / (MAX_NODES as f64 * 0.9)).dpowf(1.0 / 3.0);
         return Err(Refused::TooFine(by_side.max(by_nodes)));
     }
     let g = Grid { lo, h, n };
