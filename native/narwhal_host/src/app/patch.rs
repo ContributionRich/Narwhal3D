@@ -58,6 +58,9 @@ pub(super) struct Sticky {
     pub bulge_b: Option<f64>,
     /// Running as the BlendSrf command (Rhino's prompts/behaviour).
     pub blend_srf: bool,
+    /// The pop-out tool window (XNurbs-palette style) shows while Patch or
+    /// BlendSrf runs. `ToolWindow=On/Off` (or the window's close button).
+    pub tool_window: bool,
 }
 
 impl Default for Sticky {
@@ -79,6 +82,7 @@ impl Default for Sticky {
             bulge_a: None,
             bulge_b: None,
             blend_srf: false,
+            tool_window: true,
         }
     }
 }
@@ -95,7 +99,7 @@ fn options(s: &Sticky) -> String {
     format!(
         "( SamplePointSpacing={} USpans={} VSpans={} Stiffness={} AdjustTangency={} \
          AutomaticTrim={} StartingSurface={} PreserveEdges={} DeleteInput={} Method={} \
-         Continuity={} ContinuityA={} ContinuityB={} BulgeA={} BulgeB={} )",
+         Continuity={} ContinuityA={} ContinuityB={} BulgeA={} BulgeB={} ToolWindow={} )",
         s.spacing
             .map(narwhal_pure_core::coords_message::py_format_g)
             .unwrap_or_else(|| "Auto".into()),
@@ -116,7 +120,8 @@ fn options(s: &Sticky) -> String {
             .unwrap_or_else(|| "Auto".into()),
         s.bulge_b
             .map(narwhal_pure_core::coords_message::py_format_g)
-            .unwrap_or_else(|| "Auto".into())
+            .unwrap_or_else(|| "Auto".into()),
+        yes(s.tool_window)
     )
 }
 
@@ -289,6 +294,7 @@ pub(super) fn option(word: &str, s: &mut Sticky) -> Result<(), String> {
                 }
             }
         },
+        "toolwindow" | "tool" => s.tool_window = flag(s.tool_window)?,
         "startingsurfacepull" => {
             return Err(format!(
                 "Patch: {word}: StartingSurfacePull is not implemented yet (the OCCT plate \
@@ -556,6 +562,170 @@ pub(super) fn message_square(r: &[f64; 9]) -> String {
 
 /// The StartingSurface=Yes step's prompt.
 pub(super) const START_PROMPT: &str = "Select the starting surface";
+
+impl App {
+    /// Sync the pop-out tool window's labels with the running Patch/BlendSrf
+    /// command: visible while it runs (and `ToolWindow` is on), hidden with
+    /// it. The rect is remembered in the HostUi between runs.
+    pub(super) fn sync_patch_tool(&mut self) {
+        let running = matches!(&self.shapec, Some(r) if r.name == "Patch");
+        if !running || !self.shapec_sticky.patch.tool_window {
+            self.hud.patch_tool_view = None;
+            self.hud.patch_tool_drag = None;
+            return;
+        }
+        let s = &self.shapec_sticky.patch;
+        let (edges, picked) = self
+            .shapec
+            .as_ref()
+            .map_or((0, 0), |r| (r.edges.len(), r.picked.len()));
+        let g = |c: u8| ["G0", "G1", "G2"][c as usize].to_string();
+        let auto_g = |o: Option<u8>| o.map_or_else(|| "Auto".to_string(), g);
+        let bulge = |o: Option<f64>| {
+            o.map(narwhal_pure_core::coords_message::py_format_g)
+                .unwrap_or_else(|| "Auto".into())
+        };
+        let status = if s.blend_srf {
+            format!("Edges picked: {edges}")
+        } else {
+            format!("Edges: {edges}  Objects: {picked}")
+        };
+        if self.hud.patch_tool_rect.is_none() {
+            let scale = self.hud.chrome_state.scale.max(0.5);
+            self.hud.patch_tool_rect = Some(crate::ui::patch_tool_default_rect(
+                self.width as f64,
+                self.height as f64,
+                scale,
+            ));
+        }
+        self.hud.patch_tool_view = Some(crate::ui::PatchToolView {
+            title: if s.blend_srf { "BlendSrf" } else { "Patch" }.into(),
+            method: ["Plate", "XNurbs", "Square"][s.method as usize].into(),
+            continuity: g(s.continuity),
+            cont_a: auto_g(s.cont_a),
+            cont_b: auto_g(s.cont_b),
+            bulge_a: bulge(s.bulge_a),
+            bulge_b: bulge(s.bulge_b),
+            status,
+        });
+    }
+
+    /// A press on the tool window (window pixels, y down): handled here and
+    /// never reaching the viewport pick. `None` = the press misses the window.
+    pub(super) fn patch_tool_press(&mut self, x: f64, y: f64) -> Option<Changed> {
+        self.hud.patch_tool_view.as_ref()?;
+        let rect = self.hud.patch_tool_rect?;
+        if x < rect[0] || y < rect[1] || x >= rect[0] + rect[2] || y >= rect[1] + rect[3] {
+            return None;
+        }
+        let scale = self.hud.chrome_state.scale.max(0.5);
+        let act = crate::ui::patch_tool_rows(rect, scale)
+            .into_iter()
+            // Reverse: the Close button sits inside the Title row's rect and
+            // is pushed after it, so the last match wins there.
+            .rev()
+            .find(|(r, _)| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3])
+            .map(|(_, a)| a);
+        let redraw = Changed {
+            redraw: true,
+            ..Default::default()
+        };
+        Some(match act {
+            Some(crate::ui::PatchToolAct::Title) => {
+                self.hud.patch_tool_drag = Some((x - rect[0], y - rect[1]));
+                redraw
+            }
+            Some(crate::ui::PatchToolAct::Close) => {
+                let _ = option("ToolWindow=Off", &mut self.shapec_sticky.patch);
+                self.sync_patch_tool();
+                redraw
+            }
+            Some(crate::ui::PatchToolAct::Build) => {
+                let c = self.type_text("\n");
+                self.sync_patch_tool();
+                c
+            }
+            Some(crate::ui::PatchToolAct::Cancel) => {
+                let c = self.type_text("\u{1b}");
+                self.sync_patch_tool();
+                c
+            }
+            Some(a) => self.patch_tool_apply(a),
+            // On the window but no control: swallow (never pick behind it).
+            None => redraw,
+        })
+    }
+
+    /// One tool-window control: the SAME option word the command line would
+    /// take, through [`option`], so refusals and effects match exactly.
+    fn patch_tool_apply(&mut self, act: crate::ui::PatchToolAct) -> Changed {
+        use crate::ui::PatchToolAct as A;
+        let s = &self.shapec_sticky.patch;
+        let word: String = match act {
+            A::Method => {
+                format!("Method={}", ["XNurbs", "Square", "Plate"][s.method as usize])
+            }
+            A::Continuity => format!("Continuity=G{}", (s.continuity + 1) % 3),
+            A::ContinuityA => {
+                let next = match s.cont_a {
+                    None => Some(0),
+                    Some(2) => None,
+                    Some(c) => Some(c + 1),
+                };
+                match next {
+                    None => "ContinuityA=Auto".into(),
+                    Some(c) => format!("ContinuityA=G{c}"),
+                }
+            }
+            A::ContinuityB => {
+                let next = match s.cont_b {
+                    None => Some(0),
+                    Some(2) => None,
+                    Some(c) => Some(c + 1),
+                };
+                match next {
+                    None => "ContinuityB=Auto".into(),
+                    Some(c) => format!("ContinuityB=G{c}"),
+                }
+            }
+            A::BulgeAMinus | A::BulgeAPlus | A::BulgeAValue => {
+                let d = if act == A::BulgeAMinus { -0.25 } else { 0.25 };
+                bulge_word("BulgeA", s.bulge_a, d)
+            }
+            A::BulgeBMinus | A::BulgeBPlus | A::BulgeBValue => {
+                let d = if act == A::BulgeBMinus { -0.25 } else { 0.25 };
+                bulge_word("BulgeB", s.bulge_b, d)
+            }
+            // Handled in patch_tool_press; unreachable here.
+            A::Title | A::Close | A::Status | A::Build | A::Cancel => {
+                return Changed {
+                    redraw: true,
+                    ..Default::default()
+                }
+            }
+        };
+        if let Err(e) = option(&word, &mut self.shapec_sticky.patch) {
+            self.hud.cmd.message(e);
+        }
+        self.shapec_ask();
+        self.sync_patch_tool();
+        Changed {
+            redraw: true,
+            ..Default::default()
+        }
+    }
+}
+
+/// A bulge stepper word: current (Auto = 1) plus `d`, clamped to >= 0.05 and
+/// rounded to cents so the prompt and the window always agree.
+fn bulge_word(key: &str, cur: Option<f64>, d: f64) -> String {
+    let v = ((cur.unwrap_or(1.0) + d) * 100.0).round() / 100.0;
+    let v = v.max(0.05);
+    format!(
+        "{key}={}",
+        narwhal_pure_core::coords_message::py_format_g(v)
+    )
+}
 
 impl App {
     /// The starting-surface step typed: an object's name picks it; Enter cancels.
@@ -1077,6 +1247,11 @@ mod tests {
         assert_eq!(s.continuity, 1);
         assert!(option("Continuity=G9", &mut s).is_err());
         assert_eq!(s.continuity, 1, "a refusal changes nothing");
+        option("ToolWindow=Off", &mut s).unwrap();
+        assert!(!s.tool_window);
+        assert!(prompt(&s, true, 0).contains("ToolWindow=No "));
+        option("ToolWindow", &mut s).unwrap();
+        assert!(s.tool_window, "bare ToolWindow toggles back on");
         option("Method=Plate", &mut s).unwrap();
         assert_eq!(s.method, 0);
     }
@@ -1246,6 +1421,97 @@ mod tests {
             "{t:?}"
         );
         assert_eq!(a.scene.doc.objects.len(), 2);
+    }
+
+    /// The pop-out tool window's pure layout: every row inside the rect,
+    /// the expected acts present, height accounted for.
+    #[test]
+    fn patch_tool_layout_rows_fit_the_window() {
+        use crate::ui::{patch_tool_default_rect, patch_tool_height, patch_tool_rows, PatchToolAct as A};
+        let rect = [10.0, 20.0, 300.0, patch_tool_height(1.0)];
+        let rows = patch_tool_rows(rect, 1.0);
+        for (r, _) in &rows {
+            assert!(r[0] >= rect[0] && r[1] >= rect[1], "{r:?} escapes top-left");
+            assert!(r[0] + r[2] <= rect[0] + rect[2] + 1e-9, "{r:?} escapes right");
+            assert!(r[1] + r[3] <= rect[1] + rect[3] + 1e-9, "{r:?} escapes bottom");
+        }
+        for act in [
+            A::Title, A::Close, A::Method, A::Continuity, A::ContinuityA, A::ContinuityB,
+            A::BulgeAMinus, A::BulgeAValue, A::BulgeAPlus,
+            A::BulgeBMinus, A::BulgeBValue, A::BulgeBPlus,
+            A::Status, A::Build, A::Cancel,
+        ] {
+            assert!(rows.iter().any(|(_, a)| *a == act), "{act:?} missing");
+        }
+        let d = patch_tool_default_rect(640.0, 400.0, 1.0);
+        assert!(d[0] + d[2] <= 640.0 && d[1] + d[3] <= 400.0, "{d:?} off-window");
+    }
+
+    /// BlendSrf pops the tool window out; its buttons drive the same sticky
+    /// state as the command-line options, Close hides it without cancelling,
+    /// ToolWindow=On brings it back, Build finishes the command.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn blend_srf_tool_window_pops_out_and_drives_options() {
+        use crate::ui::{patch_tool_rows, PatchToolAct as A};
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        typed(&mut a, "Box\n0,0,0\n10,10,0\n10\n");
+        let oid = a.scene.doc.objects[0].id;
+        let d = a.scene.exact.get(&oid).expect("displayed exact box");
+        let mut seeded = 0usize;
+        for (line, edge) in d.edges.iter().zip(&d.edge_ids) {
+            let top = line.iter().all(|p| (p[2] - 10.0).abs() < 1e-9);
+            let long_x = line.iter().any(|p| p[0].abs() < 1e-9)
+                && line.iter().any(|p| (p[0] - 10.0).abs() < 1e-9);
+            if top && long_x && seeded < 2 {
+                a.sel_parts.push((
+                    u128::from_le_bytes(oid),
+                    narwhal_host_select::PartKind::Edge,
+                    *edge,
+                ));
+                seeded += 1;
+            }
+        }
+        assert_eq!(seeded, 2);
+        typed(&mut a, "BlendSrf\n");
+        let view = a.hud.patch_tool_view.clone().expect("tool window popped out");
+        assert_eq!(view.title, "BlendSrf");
+        assert_eq!(view.status, "Edges picked: 2");
+        let click_act = |a: &mut App, act: A| {
+            let rect = a.hud.patch_tool_rect.expect("tool rect");
+            let scale = a.hud.chrome_state.scale.max(0.5);
+            let (r, _) = patch_tool_rows(rect, scale)
+                .into_iter()
+                .find(|(_, x)| *x == act)
+                .expect("row present");
+            a.click(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        };
+        // Continuity cycles G1 -> G2 in the sticky state and the window.
+        click_act(&mut a, A::Continuity);
+        assert_eq!(a.shapec_sticky.patch.continuity, 2);
+        assert_eq!(a.hud.patch_tool_view.as_ref().unwrap().continuity, "G2");
+        // Bulge steppers: Auto(1) +0.25 (button and value box alike), -0.25.
+        click_act(&mut a, A::BulgeAPlus);
+        assert_eq!(a.shapec_sticky.patch.bulge_a, Some(1.25));
+        click_act(&mut a, A::BulgeAValue);
+        assert_eq!(a.shapec_sticky.patch.bulge_a, Some(1.5));
+        click_act(&mut a, A::BulgeAMinus);
+        assert_eq!(a.shapec_sticky.patch.bulge_a, Some(1.25));
+        // A press on the title bar starts a drag, never a viewport pick.
+        click_act(&mut a, A::Title);
+        assert_eq!(a.shapec.as_ref().unwrap().edges.len(), 2);
+        // Close hides the window; the command keeps running.
+        click_act(&mut a, A::Close);
+        assert!(a.hud.patch_tool_view.is_none());
+        assert!(a.shapec.is_some(), "command still running after Close");
+        // Typed option brings it back, synced.
+        typed(&mut a, "ToolWindow=On\n");
+        assert!(a.hud.patch_tool_view.is_some());
+        // Build finishes the command like Enter and the window goes away.
+        click_act(&mut a, A::Build);
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        assert!(a.hud.patch_tool_view.is_none());
     }
 
     /// Method=XNurbs refuses picked points by name and changes nothing.

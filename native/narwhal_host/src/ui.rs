@@ -969,6 +969,14 @@ pub struct HostUi {
     pub prop_popup: Option<PropPopup>,
     /// The open modal dialog, over everything (see `app::dialogs`).
     pub dialog: Option<narwhal_host_chrome::Dialog>,
+    /// The Patch/BlendSrf pop-out tool window's current labels (None: hidden).
+    /// The App syncs it from the running command's sticky state.
+    pub patch_tool_view: Option<PatchToolView>,
+    /// The tool window's rect in WINDOW coordinates `[x, y, w, h]` (y down),
+    /// remembered between runs so the window reopens where it was left.
+    pub patch_tool_rect: Option<[f64; 4]>,
+    /// Title-bar drag in flight: grab offset from the rect's top-left.
+    pub patch_tool_drag: Option<(f64, f64)>,
     /// The selection rectangle being dragged (`x0, y0, x1, y1`, window pixels).
     pub sel_rect: Option<[f64; 4]>,
     /// The chrome scale follows today's interface-scale policy ([`interface_scale`]) on
@@ -1179,6 +1187,133 @@ impl Default for HostUi {
     }
 }
 
+/// One clickable part of the Patch/BlendSrf pop-out tool window (OURS, in
+/// the style of XNurbs' tool palette: a modeless floating window that pops
+/// out while Patch or BlendSrf runs, stays open while picking edges in the
+/// viewport, and drives the same sticky options as the command line).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PatchToolAct {
+    /// The title bar (drag to move; clicks elsewhere on it do nothing).
+    Title,
+    /// The title bar's close button: hides the window, command keeps running.
+    Close,
+    Method,
+    Continuity,
+    ContinuityA,
+    ContinuityB,
+    BulgeAMinus,
+    /// The BulgeA value box (click = step up, like the + button).
+    BulgeAValue,
+    BulgeAPlus,
+    BulgeBMinus,
+    /// The BulgeB value box (click = step up, like the + button).
+    BulgeBValue,
+    BulgeBPlus,
+    /// The status line (how many edges/objects are picked); not a button.
+    Status,
+    Build,
+    Cancel,
+}
+
+/// The tool window's labels, synced by the App from the Patch sticky state.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PatchToolView {
+    /// "BlendSrf" or "Patch".
+    pub title: String,
+    pub method: String,
+    pub continuity: String,
+    pub cont_a: String,
+    pub cont_b: String,
+    pub bulge_a: String,
+    pub bulge_b: String,
+    /// e.g. "Edges picked: 2".
+    pub status: String,
+}
+
+/// The tool window width at scale 1 (ALL rows share it).
+pub const PATCH_TOOL_W: f64 = 300.0;
+
+fn patch_tool_metrics(s: f64) -> (f64, f64, f64, f64, f64, f64) {
+    // (pad, title_h, row_h, status_h, btn_h, gap), all at scale `s`.
+    (8.0 * s, 26.0 * s, 24.0 * s, 20.0 * s, 28.0 * s, 4.0 * s)
+}
+
+/// The tool window height at scale `s`: title + 6 option/stepper rows +
+/// status + buttons, with gaps and inner padding (mirrors the layout).
+pub fn patch_tool_height(s: f64) -> f64 {
+    let (pad, title, row, status, btn, gap) = patch_tool_metrics(s);
+    // Title + 6 rows + status + buttons, a gap after each block (8 total,
+    // mirroring patch_tool_rows), plus bottom padding.
+    title + 6.0 * row + status + btn + 8.0 * gap + pad
+}
+
+/// The hit rows of the tool window at `rect` `[x, y, w, h]` (WINDOW
+/// coordinates, y down) and interface scale `s`, top to bottom. Pure.
+pub fn patch_tool_rows(
+    rect: [f64; 4],
+    s: f64,
+) -> Vec<([f64; 4], PatchToolAct)> {
+    let (pad, title_h, row_h, status_h, btn_h, gap) = patch_tool_metrics(s);
+    let (x, y, w) = (rect[0], rect[1], rect[2]);
+    let inner_w = (w - 2.0 * pad).max(0.0);
+    let mut rows: Vec<([f64; 4], PatchToolAct)> = Vec::new();
+    let mut cy = y;
+    rows.push(([x, cy, w, title_h], PatchToolAct::Title));
+    rows.push((
+        [x + w - title_h, cy, title_h, title_h],
+        PatchToolAct::Close,
+    ));
+    cy += title_h + gap;
+    for act in [
+        PatchToolAct::Method,
+        PatchToolAct::Continuity,
+        PatchToolAct::ContinuityA,
+        PatchToolAct::ContinuityB,
+    ] {
+        rows.push(([x + pad, cy, inner_w, row_h], act));
+        cy += row_h + gap;
+    }
+    // Bulge rows: [-] [value] [+] steppers.
+    let btn_w = 28.0 * s;
+    for (minus, value, plus) in [
+        (PatchToolAct::BulgeAMinus, PatchToolAct::BulgeAValue, PatchToolAct::BulgeAPlus),
+        (PatchToolAct::BulgeBMinus, PatchToolAct::BulgeBValue, PatchToolAct::BulgeBPlus),
+    ] {
+        rows.push(([x + pad, cy, btn_w, row_h], minus));
+        rows.push((
+            [x + pad + btn_w + gap, cy, (inner_w - 2.0 * btn_w - 2.0 * gap).max(0.0), row_h],
+            value,
+        ));
+        rows.push(([x + w - pad - btn_w, cy, btn_w, row_h], plus));
+        cy += row_h + gap;
+    }
+    rows.push(([x + pad, cy, inner_w, status_h], PatchToolAct::Status));
+    cy += status_h + gap;
+    let half = (inner_w - gap).max(0.0) / 2.0;
+    rows.push(([x + pad, cy, half, btn_h], PatchToolAct::Build));
+    rows.push(([x + pad + half + gap, cy, half, btn_h], PatchToolAct::Cancel));
+    rows
+}
+
+/// Where the tool window first appears in a `win_w` x `win_h` window (right
+/// side, below the menu band), clamped inside the window when its size is
+/// known. Pure.
+pub fn patch_tool_default_rect(win_w: f64, win_h: f64, s: f64) -> [f64; 4] {
+    let w = PATCH_TOOL_W * s;
+    let h = patch_tool_height(s);
+    let mut x = win_w - w - 12.0 * s;
+    let mut y = 48.0 * s + 12.0;
+    if win_w > 0.0 {
+        x = x.clamp(0.0, (win_w - w).max(0.0));
+    }
+    if win_h > 0.0 {
+        y = y.clamp(0.0, (win_h - h).max(0.0));
+    }
+    [x.max(0.0), y.max(0.0), w, h]
+}
+
+
+
 impl HostUi {
     /// The prompt-bar text: the running command's prompt; else, while a host session
     /// waits, its newest prompt-shaped history line since it began; else "Command:".
@@ -1255,6 +1390,9 @@ impl HostUi {
             prop_popup: None,
             title_widths: Default::default(),
             dialog: None,
+            patch_tool_view: None,
+            patch_tool_rect: None,
+            patch_tool_drag: None,
             sel_rect: None,
             follow_interface_scale: false,
             scale_percent: None,
@@ -2475,6 +2613,106 @@ impl HostUi {
         Ok(())
     }
 
+    /// The Patch/BlendSrf pop-out tool window (OURS, XNurbs-palette style),
+    /// floating over the panes while the command runs. Rows come from
+    /// [`patch_tool_rows`]; the App owns the clicks and the drag.
+    fn draw_patch_tool(
+        &self,
+        l: &mut DrawList,
+        width: u32,
+        height: u32,
+    ) -> Result<(), DrawListError> {
+        let (Some(v), Some(rect)) = (&self.patch_tool_view, self.patch_tool_rect) else {
+            return Ok(());
+        };
+        let hgt = height as f64;
+        let s = self.chrome_state.scale.max(0.5);
+        let font = 12.0 * s;
+        let white: [f64; 4] = [1.0, 1.0, 1.0, 1.0];
+        // Window-coords row rect -> list rect (y up), and its text baseline.
+        let list_rect = |r: [f64; 4]| -> [f64; 4] {
+            [r[0], hgt - (r[1] + r[3]), r[0] + r[2], hgt - r[1]]
+        };
+        let text = |l: &mut DrawList,
+                    r: [f64; 4],
+                    dx: f64,
+                    ink: [f64; 4],
+                    label: &str|
+         -> Result<(), DrawListError> {
+            let lr = list_rect(r);
+            let ty = lr[1] + ((r[3] - font) / 2.0).max(0.0) + 2.0 * s;
+            l.text(lr[0] + dx, ty, font, 0, ink, label.as_bytes())
+        };
+        l.rect(list_rect(rect), token("MENU_BG"))?;
+        let (bw, bh) = (rect[2], rect[3]);
+        let edge = 1.5 * s;
+        for e in [
+            [rect[0], rect[1], bw, edge],
+            [rect[0], rect[1] + bh - edge, bw, edge],
+            [rect[0], rect[1], edge, bh],
+            [rect[0] + bw - edge, rect[1], edge, bh],
+        ] {
+            l.rect(list_rect(e), token("ACCENT"))?;
+        }
+        let row_of = |act: PatchToolAct| -> Option<[f64; 4]> {
+            patch_tool_rows(rect, s)
+                .into_iter()
+                .find(|(_, a)| *a == act)
+                .map(|(r, _)| r)
+        };
+        // Title bar + close button.
+        if let Some(r) = row_of(PatchToolAct::Title) {
+            l.rect(list_rect(r), token("ACCENT"))?;
+            text(l, r, 8.0 * s, white, &v.title)?;
+        }
+        if let Some(r) = row_of(PatchToolAct::Close) {
+            text(l, r, r[2] / 2.0 - 3.0 * s, white, "x")?;
+        }
+        // Cycling rows: label left, value right of centre.
+        for (act, label, value) in [
+            (PatchToolAct::Method, "Method", &v.method),
+            (PatchToolAct::Continuity, "Continuity", &v.continuity),
+            (PatchToolAct::ContinuityA, "ContinuityA", &v.cont_a),
+            (PatchToolAct::ContinuityB, "ContinuityB", &v.cont_b),
+        ] {
+            if let Some(r) = row_of(act) {
+                text(l, r, 8.0 * s, CMD_COMPLETION, label)?;
+                let _ = text(l, r, r[2] * 0.52, CMD_COMPLETION, value);
+            }
+        }
+        // Bulge stepper rows: [-] [BulgeA  value] [+].
+        for (minus, value_act, plus, label, value) in [
+            (PatchToolAct::BulgeAMinus, PatchToolAct::BulgeAValue, PatchToolAct::BulgeAPlus, "BulgeA", &v.bulge_a),
+            (PatchToolAct::BulgeBMinus, PatchToolAct::BulgeBValue, PatchToolAct::BulgeBPlus, "BulgeB", &v.bulge_b),
+        ] {
+            if let Some(r) = row_of(minus) {
+                l.rect(list_rect(r), token("ACCENT"))?;
+                text(l, r, r[2] / 2.0 - 3.0 * s, white, "-")?;
+            }
+            if let Some(r) = row_of(plus) {
+                l.rect(list_rect(r), token("ACCENT"))?;
+                text(l, r, r[2] / 2.0 - 3.0 * s, white, "+")?;
+            }
+            if let Some(r) = row_of(value_act) {
+                text(l, r, 8.0 * s, CMD_COMPLETION, label)?;
+                let _ = text(l, r, r[2] * 0.52, CMD_COMPLETION, value);
+            }
+        }
+        if let Some(r) = row_of(PatchToolAct::Status) {
+            text(l, r, 8.0 * s, CMD_COMPLETION, &v.status)?;
+        }
+        if let Some(r) = row_of(PatchToolAct::Build) {
+            l.rect(list_rect(r), token("ACCENT"))?;
+            text(l, r, r[2] / 2.0 - 14.0 * s, white, "Build")?;
+        }
+        if let Some(r) = row_of(PatchToolAct::Cancel) {
+            l.rect(list_rect(r), token("CONSOLE_BG"))?;
+            text(l, r, r[2] / 2.0 - 16.0 * s, CMD_COMPLETION, "Cancel")?;
+        }
+        let _ = width;
+        Ok(())
+    }
+
     pub fn encode(
         &mut self,
         width: u32,
@@ -3278,6 +3516,8 @@ impl HostUi {
         if chrome && !self.completions_hidden && !menu_open {
             self.draw_completion_list(&mut l)?;
         }
+        // The Patch/BlendSrf tool window floats over everything while running.
+        self.draw_patch_tool(&mut l, width, height)?;
         // The "Choose object" menu, over the chrome.
         if let (Some((_, rows)), Some((frame, boxes, off))) =
             (&self.choose_popup, self.choose_layout())

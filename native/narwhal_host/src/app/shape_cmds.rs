@@ -1108,6 +1108,8 @@ impl App {
             },
         };
         self.post_ask(text);
+        // The Patch/BlendSrf tool window (if any) follows the same prompt.
+        self.sync_patch_tool();
     }
 
     fn convert_options(&self, r: &Running) -> String {
@@ -1518,6 +1520,7 @@ impl App {
                         self.hud.cmd.message(e);
                     }
                     self.shapec_ask();
+                    self.sync_patch_tool();
                     return quiet();
                 }
                 if name == "NetworkSrf" && !word.is_empty() {

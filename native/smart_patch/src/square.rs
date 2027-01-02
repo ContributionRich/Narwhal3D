@@ -1751,6 +1751,16 @@ pub fn blend_loft(
     blend_loft_bulge(a_in, b_in, cont_a, cont_b, 1.0, 1.0)
 }
 
+/// Rhino BlendSrf's curvature factor, MEASURED against
+/// `Brep.CreateBlendSurface` (Curvature) on two cylinder-rail geometries at
+/// two surface resolutions: the blend cross-curve's curvature at each rail
+/// is exactly 0.2500x the neighbour's, at both ends, both geometries. This
+/// is Rhino's algorithm constant, not true Hermite G2 (Protonurbs/STEP uses
+/// factor 1.0 and reproduces true curvature continuity). Narwhal's two-edge
+/// blend follows Rhino (its main reference); the four-edge Square/XNurbs
+/// solvers keep the true factor.
+const RHINO_G2_CURVATURE_FACTOR: f64 = 0.25;
+
 /// `blend_loft` with per-side bulge (tangent-length) factors.
 pub fn blend_loft_bulge(
     a_in: &Side,
@@ -1869,14 +1879,15 @@ pub fn blend_loft_bulge(
             .collect();
         rows.push(p1.clone());
         if k >= 2 {
-            // S''(0) = lam^2 * (K * N) (normal part; arc-length cross curve).
+            // S''(0) = lam^2 * (K * N) (normal part; arc-length cross curve),
+            // scaled by RHINO_G2_CURVATURE_FACTOR (see below).
             let p2: Vec<Vec3> = pts
                 .iter()
                 .zip(&p1)
                 .zip(normals)
                 .zip(curv)
                 .map(|(((p, p1), nn), kv)| {
-                    let s2 = *nn * (kv * lam * lam);
+                    let s2 = *nn * (kv * lam * lam * RHINO_G2_CURVATURE_FACTOR);
                     *p1 * 2.0 - *p + (s2 / (n_deg as f64 * (n_deg - 1) as f64))
                 })
                 .collect();
@@ -2252,13 +2263,23 @@ mod tests {
         assert_eq!(g2.degree_u, 5);
         assert!(g2.gap < 1e-6, "G2 gap {}", g2.gap);
         assert!(g2.angle_deg < 0.05, "G2 angle {}", g2.angle_deg);
-        assert!(g2.curv_rel < 0.01, "G2 curv_rel {}", g2.curv_rel);
+        // Rhino factor: cross-curve curvature is 0.25x the neighbour's, i.e.
+        // a 0.75 relative mismatch measured against the neighbour itself.
+        assert!(
+            (g2.curv_rel - 0.75).abs() < 0.05,
+            "G2 curv_rel {} (Rhino 0.25 factor)",
+            g2.curv_rel
+        );
         // Per-edge settings: G2 on A, G0 on B (degree across = 1 + 2 + 0).
         let mixed = blend_loft(&a, &b, 2, 0).unwrap();
         assert_eq!(mixed.degree_u, 3);
         assert!(mixed.gap < 1e-6, "mixed gap {}", mixed.gap);
         assert!(mixed.angle_deg < 0.05, "mixed angle {}", mixed.angle_deg);
-        assert!(mixed.curv_rel < 0.01, "mixed curv_rel {}", mixed.curv_rel);
+        assert!(
+            (mixed.curv_rel - 0.75).abs() < 0.05,
+            "mixed curv_rel {} (Rhino 0.25 factor)",
+            mixed.curv_rel
+        );
     }
 
     /// Harness for tuning against reference blends (STEP files from
