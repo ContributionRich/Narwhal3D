@@ -358,6 +358,7 @@ view HidePt
 view ShowPt
 view InvertPt
 view AddNextU
+view SelConnected
 view AddNextV
 view AddPrevU
 view AddPrevV

@@ -86,7 +86,10 @@ impl Session {
 }
 
 /// The exact border of a one-face planar surface, joined into one closed curve.
-fn planar_border(src: &crate::exact::Source, tolerance: f64) -> Result<NurbsCurve, String> {
+pub(super) fn planar_border(
+    src: &crate::exact::Source,
+    tolerance: f64,
+) -> Result<NurbsCurve, String> {
     let i = crate::exact::inspect_brep(&crate::exact::brep_bytes(src)?)?;
     if i.face_count != 1 || i.kinds[0] != 1 {
         return Err("is not a planar surface (one plane face)".into());
@@ -139,7 +142,7 @@ impl App {
         }
     }
 
-    fn planar_bool_run(
+    pub(super) fn planar_bool_run(
         &mut self,
         op: Planar,
         first: &[hd::Id],

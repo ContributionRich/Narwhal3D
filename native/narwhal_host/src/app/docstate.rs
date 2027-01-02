@@ -6,8 +6,9 @@
 //! LayerStateManager) Save and Restore a named layer configuration, Import the layer states
 //! of a .3dm file (#485). The prompts follow the
 //! app's LayerStateManagerCmd ("Layer state name:"). OURS: Audit with no file audits the
-//! open document (the reference CAD application asks for a file; `Audit <path>` does that);
-//! Rename is not implemented yet and says so.
+//! open document (the reference CAD application asks for a file; `Audit <path>` does that).
+//! MEASURED (reference help: NamedSelections): Save on a taken name asks Replace or Add
+//! (Replace=Off adds the selection to the set); Rename renames a set.
 use super::{App, Changed};
 use narwhal_host_document as hd;
 use narwhal_host_document::autosave::{pending_recoveries, Autosave, AutosaveSettings, Recovery};
@@ -33,10 +34,21 @@ pub(super) enum DocPrompt {
     Units(super::units_typed::UnitsAsk),
     /// Discard changes and revert to the saved file? (Yes/No) (`revert`).
     Revert(std::path::PathBuf),
+    /// NamedSelections: a second question about the set of this name.
+    NamedSel(NamedAsk),
+}
+
+/// The NamedSelections questions after the set's name.
+#[derive(Clone, Debug)]
+pub(super) enum NamedAsk {
+    /// Save on a name that is taken: Replace or Add (reference help)?
+    Exists(String),
+    /// Rename: the new name of this set.
+    RenameTo(String),
 }
 
 const LAYER_OPTIONS: [&str; 5] = ["List", "Save", "Restore", "Delete", "Import"];
-const SELECTION_OPTIONS: [&str; 4] = ["List", "Save", "Select", "Delete"];
+const SELECTION_OPTIONS: [&str; 5] = ["List", "Save", "Select", "Delete", "Rename"];
 
 fn quiet() -> Changed {
     Changed {
@@ -153,6 +165,12 @@ impl App {
             Some(DocPrompt::Revert(p)) => super::revert::question_of(p),
             Some(DocPrompt::Workspace(c)) => App::workspace_question(*c),
             Some(DocPrompt::ImportStyles { overwrite }) => App::import_styles_question(*overwrite),
+            Some(DocPrompt::NamedSel(NamedAsk::Exists(n))) => {
+                format!("Selection set \"{n}\" exists. Replace or Add? (Replace/Add):")
+            }
+            Some(DocPrompt::NamedSel(NamedAsk::RenameTo(n))) => {
+                format!("New name for selection set \"{n}\":")
+            }
             None => return,
         };
         if matches!(self.doc_prompt, Some(DocPrompt::Recover(_))) {
@@ -193,6 +211,7 @@ impl App {
             DocPrompt::Revert(p) => self.revert_input(p, line),
             DocPrompt::Workspace(c) => self.workspace_input(c, line),
             DocPrompt::ImportStyles { overwrite } => self.import_styles_input(overwrite, line),
+            DocPrompt::NamedSel(ask) => self.named_sel_input(ask, line),
             DocPrompt::Recover(r) => {
                 let yes = ["yes", "y", "reopen"]
                     .iter()
@@ -258,7 +277,64 @@ impl App {
                 if line.is_empty() {
                     return self.doc_prompt_cancel();
                 }
+                if selections && (opt == "Save" || opt == "Rename") {
+                    let taken = (self.history.authority.as_ref())
+                        .is_some_and(|a| a.doc.named_selections().iter().any(|s| s.name == line));
+                    let ask = match opt.as_str() {
+                        "Save" if taken => Some(NamedAsk::Exists(line.to_string())),
+                        "Rename" if taken => Some(NamedAsk::RenameTo(line.to_string())),
+                        "Rename" => {
+                            let msg = format!("NamedSelections: no named selection \"{line}\"");
+                            self.hud.cmd.message(msg);
+                            self.sync();
+                            return quiet();
+                        }
+                        _ => None,
+                    };
+                    if let Some(ask) = ask {
+                        self.doc_prompt = Some(DocPrompt::NamedSel(ask));
+                        self.ask_states();
+                        return quiet();
+                    }
+                }
                 self.states_action(selections, &opt, line)
+            }
+        }
+    }
+
+    /// The answer to a NamedSelections second question.
+    fn named_sel_input(&mut self, ask: NamedAsk, line: &str) -> Changed {
+        if line.is_empty() {
+            return self.doc_prompt_cancel();
+        }
+        match ask {
+            NamedAsk::Exists(name) => {
+                let w = line.trim_start_matches('_').to_ascii_lowercase();
+                let pick = |o: &str| o.starts_with(&w);
+                if pick("replace") {
+                    self.states_action(true, "Save", &name)
+                } else if pick("add") {
+                    self.states_action(true, "Add", &name)
+                } else {
+                    self.hud.cmd.message(format!("Unknown option \"{line}\""));
+                    self.doc_prompt = Some(DocPrompt::NamedSel(NamedAsk::Exists(name)));
+                    self.ask_states();
+                    quiet()
+                }
+            }
+            NamedAsk::RenameTo(from) => {
+                let Some(a) = self.history.authority.as_mut() else {
+                    self.hud.cmd.message("no document".to_string());
+                    return quiet();
+                };
+                let msg = match a.step("NamedSelections", |t| t.rename_named_selection(&from, line))
+                {
+                    Ok(()) => format!("Renamed selection set \"{from}\" to \"{line}\""),
+                    Err(e) => format!("NamedSelections: {e}"),
+                };
+                self.hud.cmd.message(msg);
+                self.sync();
+                quiet()
             }
         }
     }
@@ -332,14 +408,19 @@ impl App {
             };
         }
         let done = match (selections, opt) {
-            (true, "Save") => {
+            (true, "Save" | "Add") => {
                 a.doc.clear_selection();
                 for id in &ids {
                     a.doc.select(*id, true);
                 }
-                let r = a.step("NamedSelections", |t| t.save_named_selection(name));
+                let replace = opt == "Save";
+                let r = a.step("NamedSelections", |t| {
+                    t.save_named_selection_as(name, replace)
+                });
                 a.doc.clear_selection();
-                r.map(|()| format!("Saved selection set \"{name}\" ({} objects)", ids.len()))
+                let n = (a.doc.named_selections().iter().find(|s| s.name == name))
+                    .map_or(0, |s| s.objects.len());
+                r.map(|()| format!("Saved selection set \"{name}\" ({n} objects)"))
             }
             (true, _) => a
                 .step("NamedSelections", |t| t.delete_named_selection(name))
@@ -820,6 +901,53 @@ mod tests {
         a.scene.selected.clear();
         typed(&mut a, "NamedSelections Save Empty\n");
         assert!(last(&a).contains("nothing is selected"), "{}", last(&a));
+    }
+
+    /// Reference help: Save on a taken name asks Replace or Add (never replaces silently);
+    /// Add gives the set both selections, Replace only the new one; Rename keeps the
+    /// objects and refuses a missing set.
+    #[test]
+    fn named_selections_save_on_a_taken_name_asks_and_rename_renames() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        typed(&mut a, "Line\n0,3,0\n4,3,0\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "NamedSelections Save s\n");
+        a.scene.selected = vec![1];
+        let n0 = doc(&a).undo_count();
+        typed(&mut a, "NamedSelections Save s\n");
+        assert!(last(&a).contains("Replace or Add"), "{}", last(&a));
+        assert_eq!(doc(&a).undo_count(), n0, "nothing saved before the answer");
+        assert_eq!(doc(&a).named_selections()[0].objects.len(), 1);
+        typed(&mut a, "Maybe\n");
+        assert!(
+            last(&a).contains("Replace or Add"),
+            "asks again: {}",
+            last(&a)
+        );
+        typed(&mut a, "Add\n");
+        assert_eq!(doc(&a).undo_count(), n0 + 1, "{}", last(&a));
+        a.scene.selected.clear();
+        typed(&mut a, "NamedSelections Select s\n");
+        assert_eq!(a.scene.selected, vec![0, 1], "{}", last(&a));
+        a.scene.selected = vec![1];
+        typed(&mut a, "NamedSelections Save s\nReplace\n");
+        a.scene.selected.clear();
+        typed(&mut a, "NamedSelections Select s\n");
+        assert_eq!(a.scene.selected, vec![1], "{}", last(&a));
+        typed(&mut a, "NamedSelections Rename s\nt\n");
+        assert_eq!(last(&a), "Renamed selection set \"s\" to \"t\"");
+        let sets = doc(&a).named_selections();
+        assert_eq!(
+            (sets.len(), sets[0].name.as_str(), sets[0].objects.len()),
+            (1, "t", 1)
+        );
+        typed(&mut a, "NamedSelections Rename nope\n");
+        assert!(
+            last(&a).contains("no named selection \"nope\""),
+            "{}",
+            last(&a)
+        );
     }
 
     /// Audit reports a clean document as clean and refuses an unreadable file by name.

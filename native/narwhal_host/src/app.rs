@@ -1582,6 +1582,7 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "AddNextV",
     "AddPrevU",
     "AddPrevV",
+    "SelConnected",
     // SelDim, SelDot, SelHatch (#1733-#1735): `selcmds`.
     "SelDim",
     "SelDot",
@@ -2052,6 +2053,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "addnextv",
     "addprevu",
     "addprevv",
+    "selconnected",
     "seldim",
     "seldot",
     "selhatch",
