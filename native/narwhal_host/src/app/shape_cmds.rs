@@ -878,13 +878,7 @@ impl App {
             for p in &self.sel_parts {
                 if p.1 == narwhal_host_select::PartKind::Edge {
                     let id = hd::Id(p.0.to_le_bytes());
-                    if let Some(o) = self
-                        .scene
-                        .doc
-                        .objects
-                        .iter()
-                        .find(|o| o.id == id.0)
-                    {
+                    if let Some(o) = self.scene.doc.objects.iter().find(|o| o.id == id.0) {
                         let s = o.id_string();
                         if !v.contains(&(s.clone(), p.2)) {
                             v.push((s, p.2));
@@ -1906,10 +1900,7 @@ impl App {
                 // method to LoopFill); a click elsewhere picks objects as
                 // before.
                 if stage == Stage::Objects
-                    && self
-                        .shapec
-                        .as_ref()
-                        .is_some_and(|r| r.name == "Patch")
+                    && self.shapec.as_ref().is_some_and(|r| r.name == "Patch")
                 {
                     if let Some(changed) = self.patch_edge_click(x, y) {
                         return changed;

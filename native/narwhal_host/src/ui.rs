@@ -1249,20 +1249,14 @@ pub fn patch_tool_height(s: f64) -> f64 {
 
 /// The hit rows of the tool window at `rect` `[x, y, w, h]` (WINDOW
 /// coordinates, y down) and interface scale `s`, top to bottom. Pure.
-pub fn patch_tool_rows(
-    rect: [f64; 4],
-    s: f64,
-) -> Vec<([f64; 4], PatchToolAct)> {
+pub fn patch_tool_rows(rect: [f64; 4], s: f64) -> Vec<([f64; 4], PatchToolAct)> {
     let (pad, title_h, row_h, status_h, btn_h, gap) = patch_tool_metrics(s);
     let (x, y, w) = (rect[0], rect[1], rect[2]);
     let inner_w = (w - 2.0 * pad).max(0.0);
     let mut rows: Vec<([f64; 4], PatchToolAct)> = Vec::new();
     let mut cy = y;
     rows.push(([x, cy, w, title_h], PatchToolAct::Title));
-    rows.push((
-        [x + w - title_h, cy, title_h, title_h],
-        PatchToolAct::Close,
-    ));
+    rows.push(([x + w - title_h, cy, title_h, title_h], PatchToolAct::Close));
     cy += title_h + gap;
     for act in [
         PatchToolAct::Method,
@@ -1276,12 +1270,25 @@ pub fn patch_tool_rows(
     // Bulge rows: [-] [value] [+] steppers.
     let btn_w = 28.0 * s;
     for (minus, value, plus) in [
-        (PatchToolAct::BulgeAMinus, PatchToolAct::BulgeAValue, PatchToolAct::BulgeAPlus),
-        (PatchToolAct::BulgeBMinus, PatchToolAct::BulgeBValue, PatchToolAct::BulgeBPlus),
+        (
+            PatchToolAct::BulgeAMinus,
+            PatchToolAct::BulgeAValue,
+            PatchToolAct::BulgeAPlus,
+        ),
+        (
+            PatchToolAct::BulgeBMinus,
+            PatchToolAct::BulgeBValue,
+            PatchToolAct::BulgeBPlus,
+        ),
     ] {
         rows.push(([x + pad, cy, btn_w, row_h], minus));
         rows.push((
-            [x + pad + btn_w + gap, cy, (inner_w - 2.0 * btn_w - 2.0 * gap).max(0.0), row_h],
+            [
+                x + pad + btn_w + gap,
+                cy,
+                (inner_w - 2.0 * btn_w - 2.0 * gap).max(0.0),
+                row_h,
+            ],
             value,
         ));
         rows.push(([x + w - pad - btn_w, cy, btn_w, row_h], plus));
@@ -1291,7 +1298,10 @@ pub fn patch_tool_rows(
     cy += status_h + gap;
     let half = (inner_w - gap).max(0.0) / 2.0;
     rows.push(([x + pad, cy, half, btn_h], PatchToolAct::Build));
-    rows.push(([x + pad + half + gap, cy, half, btn_h], PatchToolAct::Cancel));
+    rows.push((
+        [x + pad + half + gap, cy, half, btn_h],
+        PatchToolAct::Cancel,
+    ));
     rows
 }
 
@@ -1311,8 +1321,6 @@ pub fn patch_tool_default_rect(win_w: f64, win_h: f64, s: f64) -> [f64; 4] {
     }
     [x.max(0.0), y.max(0.0), w, h]
 }
-
-
 
 impl HostUi {
     /// The prompt-bar text: the running command's prompt; else, while a host session
@@ -2630,9 +2638,8 @@ impl HostUi {
         let font = 12.0 * s;
         let white: [f64; 4] = [1.0, 1.0, 1.0, 1.0];
         // Window-coords row rect -> list rect (y up), and its text baseline.
-        let list_rect = |r: [f64; 4]| -> [f64; 4] {
-            [r[0], hgt - (r[1] + r[3]), r[0] + r[2], hgt - r[1]]
-        };
+        let list_rect =
+            |r: [f64; 4]| -> [f64; 4] { [r[0], hgt - (r[1] + r[3]), r[0] + r[2], hgt - r[1]] };
         let text = |l: &mut DrawList,
                     r: [f64; 4],
                     dx: f64,
@@ -2682,8 +2689,20 @@ impl HostUi {
         }
         // Bulge stepper rows: [-] [BulgeA  value] [+].
         for (minus, value_act, plus, label, value) in [
-            (PatchToolAct::BulgeAMinus, PatchToolAct::BulgeAValue, PatchToolAct::BulgeAPlus, "BulgeA", &v.bulge_a),
-            (PatchToolAct::BulgeBMinus, PatchToolAct::BulgeBValue, PatchToolAct::BulgeBPlus, "BulgeB", &v.bulge_b),
+            (
+                PatchToolAct::BulgeAMinus,
+                PatchToolAct::BulgeAValue,
+                PatchToolAct::BulgeAPlus,
+                "BulgeA",
+                &v.bulge_a,
+            ),
+            (
+                PatchToolAct::BulgeBMinus,
+                PatchToolAct::BulgeBValue,
+                PatchToolAct::BulgeBPlus,
+                "BulgeB",
+                &v.bulge_b,
+            ),
         ] {
             if let Some(r) = row_of(minus) {
                 l.rect(list_rect(r), token("ACCENT"))?;

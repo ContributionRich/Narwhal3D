@@ -230,11 +230,7 @@ pub(super) fn option(word: &str, s: &mut Sticky) -> Result<(), String> {
             Some("g0" | "position") => s.continuity = 0,
             Some("g1" | "tangency") => s.continuity = 1,
             Some("g2" | "curvature") => s.continuity = 2,
-            _ => {
-                return Err(format!(
-                    "Patch: {word}: Continuity must be G0, G1 or G2"
-                ))
-            }
+            _ => return Err(format!("Patch: {word}: Continuity must be G0, G1 or G2")),
         },
         "continuitya" => match v.as_deref() {
             Some("g0" | "position") => s.cont_a = Some(0),
@@ -261,7 +257,8 @@ pub(super) fn option(word: &str, s: &mut Sticky) -> Result<(), String> {
         "bulge" | "bulgea" | "bulgeb" => {
             let parsed = match v.as_deref() {
                 Some("auto") => expr_none(),
-                _ => v.as_deref()
+                _ => v
+                    .as_deref()
                     .and_then(|t| t.parse::<f64>().ok())
                     .filter(|x| *x > 0.0 && x.is_finite())
                     .map(Some)
@@ -293,7 +290,7 @@ pub(super) fn option(word: &str, s: &mut Sticky) -> Result<(), String> {
                     }
                 }
             }
-        },
+        }
         "toolwindow" | "tool" => s.tool_window = flag(s.tool_window)?,
         "startingsurfacepull" => {
             return Err(format!(
@@ -663,7 +660,10 @@ impl App {
         let s = &self.shapec_sticky.patch;
         let word: String = match act {
             A::Method => {
-                format!("Method={}", ["LoopFill", "Square", "Plate"][s.method as usize])
+                format!(
+                    "Method={}",
+                    ["LoopFill", "Square", "Plate"][s.method as usize]
+                )
             }
             A::Continuity => format!("Continuity=G{}", (s.continuity + 1) % 3),
             A::ContinuityA => {
@@ -811,9 +811,9 @@ impl App {
                  click the edges around the opening, then Enter"
             ));
         } else {
-            self.hud.cmd.message(format!(
-                "Patch: edge of {shown} picked ({count} edges)"
-            ));
+            self.hud
+                .cmd
+                .message(format!("Patch: edge of {shown} picked ({count} edges)"));
         }
         Some(Changed {
             upload: true,
@@ -922,9 +922,8 @@ impl App {
                     .iter()
                     .find(|o| o.id_string() == *ename)
                 else {
-                    return self.shapec_hole_end(format!(
-                        "{what}: {ename}: no longer in the document"
-                    ));
+                    return self
+                        .shapec_hole_end(format!("{what}: {ename}: no longer in the document"));
                 };
                 if !matches!(o.geometry, Geometry::Solid(_) | Geometry::Brep { .. }) {
                     return self.shapec_hole_end(format!(
@@ -1003,7 +1002,8 @@ impl App {
                 let (bytes, report) = if square {
                     fit_square(&input).map_err(|e| format!("{what}: {e}. Nothing was changed."))?
                 } else {
-                    fit_loopfill(&input).map_err(|e| format!("{what}: {e}. Nothing was changed."))?
+                    fit_loopfill(&input)
+                        .map_err(|e| format!("{what}: {e}. Nothing was changed."))?
                 };
                 let face = super::intersect::native_master_recipe(&bytes);
                 Ok(super::boolean_bg::Built {
@@ -1030,6 +1030,11 @@ impl App {
             "start": start, "spans_u": s.u, "spans_v": s.v, "tangency": s.tangency,
             "trim": s.trim, "tol": tol, "stiffness": s.stiffness,
             "sample_spacing": s.spacing, "preserve": s.preserve && !start.is_null()});
+        if names.is_empty() {
+            return self.shapec_hole_end(format!(
+                "{what}: pick at least one curve or surface, or three points. Nothing was changed."
+            ));
+        }
         self.shapec_set_target(names[0].clone());
         let color = color.unwrap_or(crate::edit::DEFAULT_COLOR);
         let build: super::boolean_bg::Build = Box::new(move || {
@@ -1326,15 +1331,21 @@ mod tests {
         let mut a = app();
         a.ensure_authority().unwrap();
         typed(&mut a, "Box\n0,0,0\n10,10,0\n10\n");
-        assert_eq!(a.scene.doc.objects.len(), 1, "{}", a.hud.cmd.transcript().join(" | "));
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            1,
+            "{}",
+            a.hud.cmd.transcript().join(" | ")
+        );
         let oid = a.scene.doc.objects[0].id;
         let d = a.scene.exact.get(&oid).expect("displayed exact box");
         let mut seeded = 0usize;
         for (line, edge) in d.edges.iter().zip(&d.edge_ids) {
             let top = line.iter().all(|p| (p[2] - 10.0).abs() < 1e-9);
-            let perimeter = line
-                .iter()
-                .all(|p| (p[0].abs() < 1e-9 || (p[0] - 10.0).abs() < 1e-9) && (p[1].abs() < 1e-9 || (p[1] - 10.0).abs() < 1e-9));
+            let perimeter = line.iter().all(|p| {
+                (p[0].abs() < 1e-9 || (p[0] - 10.0).abs() < 1e-9)
+                    && (p[1].abs() < 1e-9 || (p[1] - 10.0).abs() < 1e-9)
+            });
             let spans = line.iter().any(|p| p[0].abs() < 1e-9)
                 && line.iter().any(|p| (p[0] - 10.0).abs() < 1e-9)
                 || line.iter().any(|p| p[1].abs() < 1e-9)
@@ -1352,7 +1363,8 @@ mod tests {
         typed(&mut a, "Patch\nMethod=LoopFill\nContinuity=G0\n\n");
         let t = a.hud.cmd.transcript();
         assert!(
-            t.iter().any(|l| l.starts_with("Patch (loop fill): 1 trimmed surface created")),
+            t.iter()
+                .any(|l| l.starts_with("Patch (loop fill): 1 trimmed surface created")),
             "{t:?}"
         );
         assert_eq!(a.scene.doc.objects.len(), 2);
@@ -1374,7 +1386,8 @@ mod tests {
         typed(&mut a, "Patch\nMethod=LoopFill\n\n");
         let t = a.hud.cmd.transcript();
         assert!(
-            t.iter().any(|l| l.starts_with("Patch (loop fill): 1 surface created")),
+            t.iter()
+                .any(|l| l.starts_with("Patch (loop fill): 1 surface created")),
             "{t:?}"
         );
         assert_eq!(a.scene.doc.objects.len(), 3);
@@ -1417,7 +1430,8 @@ mod tests {
         typed(&mut a, "Continuity=Curvature\n\n");
         let t = a.hud.cmd.transcript();
         assert!(
-            t.iter().any(|l| l.starts_with("Patch (loop fill): 1 surface created")),
+            t.iter()
+                .any(|l| l.starts_with("Patch (loop fill): 1 surface created")),
             "{t:?}"
         );
         assert_eq!(a.scene.doc.objects.len(), 2);
@@ -1427,24 +1441,46 @@ mod tests {
     /// the expected acts present, height accounted for.
     #[test]
     fn patch_tool_layout_rows_fit_the_window() {
-        use crate::ui::{patch_tool_default_rect, patch_tool_height, patch_tool_rows, PatchToolAct as A};
+        use crate::ui::{
+            patch_tool_default_rect, patch_tool_height, patch_tool_rows, PatchToolAct as A,
+        };
         let rect = [10.0, 20.0, 300.0, patch_tool_height(1.0)];
         let rows = patch_tool_rows(rect, 1.0);
         for (r, _) in &rows {
             assert!(r[0] >= rect[0] && r[1] >= rect[1], "{r:?} escapes top-left");
-            assert!(r[0] + r[2] <= rect[0] + rect[2] + 1e-9, "{r:?} escapes right");
-            assert!(r[1] + r[3] <= rect[1] + rect[3] + 1e-9, "{r:?} escapes bottom");
+            assert!(
+                r[0] + r[2] <= rect[0] + rect[2] + 1e-9,
+                "{r:?} escapes right"
+            );
+            assert!(
+                r[1] + r[3] <= rect[1] + rect[3] + 1e-9,
+                "{r:?} escapes bottom"
+            );
         }
         for act in [
-            A::Title, A::Close, A::Method, A::Continuity, A::ContinuityA, A::ContinuityB,
-            A::BulgeAMinus, A::BulgeAValue, A::BulgeAPlus,
-            A::BulgeBMinus, A::BulgeBValue, A::BulgeBPlus,
-            A::Status, A::Build, A::Cancel,
+            A::Title,
+            A::Close,
+            A::Method,
+            A::Continuity,
+            A::ContinuityA,
+            A::ContinuityB,
+            A::BulgeAMinus,
+            A::BulgeAValue,
+            A::BulgeAPlus,
+            A::BulgeBMinus,
+            A::BulgeBValue,
+            A::BulgeBPlus,
+            A::Status,
+            A::Build,
+            A::Cancel,
         ] {
             assert!(rows.iter().any(|(_, a)| *a == act), "{act:?} missing");
         }
         let d = patch_tool_default_rect(640.0, 400.0, 1.0);
-        assert!(d[0] + d[2] <= 640.0 && d[1] + d[3] <= 400.0, "{d:?} off-window");
+        assert!(
+            d[0] + d[2] <= 640.0 && d[1] + d[3] <= 400.0,
+            "{d:?} off-window"
+        );
     }
 
     /// BlendSrf pops the tool window out; its buttons drive the same sticky
@@ -1475,7 +1511,11 @@ mod tests {
         }
         assert_eq!(seeded, 2);
         typed(&mut a, "BlendSrf\n");
-        let view = a.hud.patch_tool_view.clone().expect("tool window popped out");
+        let view = a
+            .hud
+            .patch_tool_view
+            .clone()
+            .expect("tool window popped out");
         assert_eq!(view.title, "BlendSrf");
         assert_eq!(view.status, "Edges picked: 2");
         let click_act = |a: &mut App, act: A| {
@@ -1512,6 +1552,35 @@ mod tests {
         click_act(&mut a, A::Build);
         assert_eq!(a.scene.doc.objects.len(), 2);
         assert!(a.hud.patch_tool_view.is_none());
+    }
+
+    /// Regression (GUI click): picked edges only, plate method, no objects -
+    /// refused by name instead of indexing the empty object list.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn plate_with_only_picked_edges_refuses_by_name() {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        typed(&mut a, "Box\n0,0,0\n10,10,0\n10\n");
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            1,
+            "{}",
+            a.hud.cmd.transcript().join(" | ")
+        );
+        let oid = a.scene.doc.objects[0].id;
+        let d = a.scene.exact.get(&oid).expect("displayed exact box");
+        let edge = d.edge_ids[0];
+        let name = a.scene.doc.objects[0].id_string();
+        a.shapec_sticky.patch.method = 0;
+        let _ = a.patch_run(vec![], None, vec![(name, edge)]);
+        let t = a.hud.cmd.transcript();
+        assert!(
+            t.iter()
+                .any(|l| l.contains("pick at least one curve or surface")),
+            "{t:?}"
+        );
+        assert_eq!(a.scene.doc.objects.len(), 1, "{t:?}");
     }
 
     /// Method=LoopFill refuses picked points by name and changes nothing.
