@@ -91,6 +91,8 @@ fn add(row: &[f64], unit: &mut Vec<Vec<f64>>) -> bool {
     new
 }
 
+/// Smooth joints: three control points in a line and the ratio of their legs.
+type Joints = Vec<([usize; 3], f64)>;
 /// Which control points go together: each has the number of the first of them.
 struct Ties(Vec<usize>);
 
@@ -152,6 +154,7 @@ impl<'a> Shape<'a> {
 
     /// The values and first derivatives there, each with its control point's number: rows
     /// for the place and for both directions.
+    #[allow(clippy::needless_range_loop)] // i and j index u, v and the net alike
     fn rows(&self, at: [f64; 2]) -> [Vec<(usize, f64)>; 3] {
         let span: [usize; 2] = std::array::from_fn(|d| self.axes[d].span(at[d]));
         let [u, v] = [0, 1].map(|d| self.axes[d].jet(span[d], at[d]));
@@ -184,7 +187,7 @@ impl<'a> Shape<'a> {
 
     /// The control points that go together, and for each smooth joint the three in a line
     /// with the ratio of the second leg to the first.
-    fn kept(&self) -> Result<(Ties, Vec<([usize; 3], f64)>), Refusal> {
+    fn kept(&self) -> Result<(Ties, Joints), Refusal> {
         let mut ties = Ties((0..self.points.len()).collect());
         let mut joints = Vec::new();
         for d in 0..2 {

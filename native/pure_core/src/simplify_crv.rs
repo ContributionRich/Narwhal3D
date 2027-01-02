@@ -535,7 +535,7 @@ mod tests {
     fn a_nearly_tangent_line_arc_join_is_tuned_exactly_tangent() {
         let e = 1e-7f64;
         let rot = |p: [f64; 3], w: f64| {
-            let (c, s) = (e.cos(), e.sin());
+            let (c, s) = (e.dcos(), e.dsin());
             [(c * p[0] - s * p[1]) * w, (s * p[0] + c * p[1]) * w, 0.0, w]
         };
         let w = std::f64::consts::FRAC_1_SQRT_2;

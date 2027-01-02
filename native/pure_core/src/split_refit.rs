@@ -17,6 +17,7 @@
 //! OURS: a curve that is not an isocurve (the case the reference refits approximately) is
 //! refused by the caller as not implemented yet; [`classify`] only tells the two apart.
 
+use crate::detmath::DetMath;
 use crate::crease_split::{divide, Rows};
 use crate::srf_seam::Surface;
 
@@ -205,7 +206,7 @@ pub enum Along {
 }
 
 fn dist(a: P3, b: P3) -> f64 {
-    (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
+    (0..3).map(|i| (a[i] - b[i]).dpowi(2)).sum::<f64>().sqrt()
 }
 
 /// Is the curve sampled at `points` (with their surface parameters `uv`, in order along

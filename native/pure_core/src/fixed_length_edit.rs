@@ -19,6 +19,7 @@
 //! The result is measured (length and the point at `t`) and refused when either is off by
 //! more than the tolerance; rational and periodic curves are refused as not implemented yet.
 
+use crate::detmath::DetMath;
 use crate::arclength::nurbs_curve_length;
 use crate::nearest::Nurbs;
 
@@ -121,7 +122,7 @@ pub fn drag(
     let made = Nurbs::new(order, knots, &moved, false).ok_or(DragRefusal::Invalid)?;
     let p = made.point(t);
     let off = (0..3)
-        .map(|k| (p[k] - target[k]).powi(2))
+        .map(|k| (p[k] - target[k]).dpowi(2))
         .sum::<f64>()
         .sqrt();
     let worst = off.max((got - want).abs());
