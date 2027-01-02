@@ -715,6 +715,9 @@ edit MeshBox;0,3.5,0.5;2,4.5,0.5;1;1;1;1 >> +MeshBox1;MeshBooleanSplit;+*;
 edit MeshPlane;29,1,0;33,3,0;Line;31,0,1;31,4,1 >> +MeshPlane1;SplitMeshWithCurve Direction=Z;+*;
 view +MeshBox1;MeshSelfIntersect
 edit +Sheet1;ExtractRenderMesh
+edit +MeshBox1;ShrinkWrap
+edit +MeshBox1;QuadRemesh
+exact +Box1;CreateRegions
 edit +MeshBox1;PolylineOnMesh;0,4,2;1,4.5,1;
 edit MeshPlane;29,1,0;33,3,0;MeshBox;30,0,-1;31,4,-1;2;1;1;1 >> +MeshPlane1;MeshSplit;MeshBox2
 edit =Top;MeshBox;0,0,0;2,2,0;2;1;1;1 >> DrapePt;0,0,0;2,2,0

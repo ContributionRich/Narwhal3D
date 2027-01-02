@@ -245,8 +245,13 @@ mod mesh_from_lines;
 // Mesh, ReduceMesh, MeshToNURB: a child module sharing the running-tool state.
 #[path = "mesh_convert.rs"]
 mod mesh_convert;
+// ShrinkWrap (#1885), QuadRemesh (#1883), CreateRegions (#1876): the same.
+#[path = "create_regions.rs"]
+mod create_regions;
 #[path = "rev_cloud.rs"]
 mod rev_cloud;
+#[path = "shrink_wrap.rs"]
+mod shrink_wrap;
 // IntersectTwoSets (#91): a child module sharing the running-tool state.
 #[path = "intersect_two_sets.rs"]
 mod intersect_two_sets;
@@ -423,6 +428,9 @@ pub(super) enum Kind {
     CollapseMeshFacesByAspectRatio,
     Unweld,
     ExtractRenderMesh,
+    ShrinkWrap,
+    QuadRemesh,
+    CreateRegions,
     InterpCrvOnSrf,
     ShortPath,
     ExtendCrvOnSrf,
@@ -616,6 +624,9 @@ const NAMES: &[(&str, Kind)] = &[
     ),
     ("Unweld", Kind::Unweld),
     ("ExtractRenderMesh", Kind::ExtractRenderMesh),
+    ("ShrinkWrap", Kind::ShrinkWrap),
+    ("QuadRemesh", Kind::QuadRemesh),
+    ("CreateRegions", Kind::CreateRegions),
     ("InterpCrvOnSrf", Kind::InterpCrvOnSrf),
     ("ShortPath", Kind::ShortPath),
     ("ExtendCrvOnSrf", Kind::ExtendCrvOnSrf),
@@ -857,6 +868,9 @@ pub(super) struct Running {
     mesh_from_points: mesh_from_points::Session,
     point_cloud: point_cloud::Session,
     mesh_convert: mesh_convert::Session,
+    /// ShrinkWrap and QuadRemesh; CreateRegions.
+    wrap: shrink_wrap::Session,
+    regions: create_regions::Session,
     rev_cloud: rev_cloud::Session,
     face3d: face3d::Session,
     /// PolylineOnMesh's mesh and picks.
@@ -1436,6 +1450,9 @@ impl Kind {
             Kind::PointCloud => r.point_cloud.options(),
             Kind::ReducePointCloud => r.reduce_cloud.options(r.first.is_some()),
             Kind::Mesh | Kind::ReduceMesh | Kind::MeshToNURB => mesh_convert::options(r),
+            Kind::ShrinkWrap => r.wrap.options(false),
+            Kind::QuadRemesh => r.wrap.options(true),
+            Kind::CreateRegions => r.regions.options(),
             Kind::RevCloud => r.rev_cloud.options(r.points.len()),
             Kind::Face3D => r.face3d.options(),
             Kind::MergeSrf => r.merge_srf.shown(r.document_tolerance),
@@ -1850,6 +1867,12 @@ impl Kind {
             Kind::ExtractRenderMesh => {
                 "Select surfaces, polysurfaces or solids to extract render meshes from:"
             }
+            // OURS wording (#1885, #1883, #1876).
+            Kind::ShrinkWrap => {
+                "Select surfaces, polysurfaces, meshes, point clouds or points to wrap:"
+            }
+            Kind::QuadRemesh => "Select closed surfaces, polysurfaces or meshes to remesh:",
+            Kind::CreateRegions => "Select polysurfaces to divide into regions:",
             Kind::RevCloud if r.points.is_empty() => "Start of revision cloud:",
             Kind::RevCloud => "Next point of revision cloud. Press Enter when done:",
             Kind::MeshPlane | Kind::MeshCylinder | Kind::MeshCone => mesh_prims::prompt(r),
@@ -2231,6 +2254,8 @@ impl App {
             mesh_from_points: Default::default(),
             point_cloud: Default::default(),
             mesh_convert: Default::default(),
+            wrap: Default::default(),
+            regions: Default::default(),
             rev_cloud: Default::default(),
             face3d: Default::default(),
             on_mesh: Default::default(),
@@ -2459,6 +2484,11 @@ impl App {
             Kind::MeshToNURB if !ids.is_empty() => return Some(self.mesh_to_nurb(&ids)),
             Kind::ExtractRenderMesh if !ids.is_empty() => {
                 return Some(self.extract_render_meshes(&ids))
+            }
+            Kind::ShrinkWrap if !ids.is_empty() => return Some(self.shrink_wrap(&ids, r.wrap)),
+            Kind::QuadRemesh if !ids.is_empty() => return Some(self.quad_remesh(&ids, r.wrap)),
+            Kind::CreateRegions if !ids.is_empty() => {
+                return Some(self.create_regions(&ids, r.regions))
             }
             Kind::RemoveMultiKnot if !ids.is_empty() => return Some(self.remove_multi_knots(&ids)),
             Kind::SplitKink if !ids.is_empty() => {
@@ -3299,6 +3329,18 @@ impl App {
             Kind::Mesh | Kind::ReduceMesh => self.mesh_convert_begin(ids),
             Kind::MeshToNURB => self.mesh_to_nurb(&ids),
             Kind::ExtractRenderMesh => self.extract_render_meshes(&ids),
+            Kind::ShrinkWrap => {
+                let s = r.wrap;
+                self.shrink_wrap(&ids, s)
+            }
+            Kind::QuadRemesh => {
+                let s = r.wrap;
+                self.quad_remesh(&ids, s)
+            }
+            Kind::CreateRegions => {
+                let s = r.regions;
+                self.create_regions(&ids, s)
+            }
             Kind::RemoveMultiKnot => self.remove_multi_knots(&ids),
             Kind::SplitKink => {
                 let angle = r.split_kink.angle;
@@ -3765,6 +3807,21 @@ impl App {
                 quiet()
             }
             (Kind::ShowEnds, _) => self.show_ends_option(opt, value),
+            (Kind::ShrinkWrap | Kind::QuadRemesh, _) => {
+                let remesh = r.kind == Kind::QuadRemesh;
+                if let Err(e) = r.wrap.set(remesh, opt, value) {
+                    return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::CreateRegions, _) => {
+                if let Err(e) = r.regions.set(opt, value) {
+                    return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
             (Kind::Mesh | Kind::ReduceMesh | Kind::MeshToNURB, _) => {
                 self.mesh_convert_option(opt, value)
             }
