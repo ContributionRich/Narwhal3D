@@ -13,6 +13,8 @@
 mod cage;
 mod codec;
 mod slots;
+mod subdivide;
 
 pub use cage::{Cage, CageError, EdgeId, EdgeTag, FaceId, HalfEdge, VertexId, VertexTag};
 pub use codec::{CodecError, ContentHash, CODEC_VERSION};
+pub use subdivide::{subdivide, subdivide_faces, subdivide_levels, SubdivideError};

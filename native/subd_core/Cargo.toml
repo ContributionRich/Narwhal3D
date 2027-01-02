@@ -7,6 +7,7 @@ publish = false
 description = "SubD control cage topology, tags and binary record for Narwhal 3D"
 
 [dependencies]
+narwhal-detmath = { path = "../detmath" }
 sha2 = "=0.10.9"
 
 [lib]
