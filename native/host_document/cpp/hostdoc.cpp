@@ -952,6 +952,74 @@ uint8_t* nhd_geometry_validity(const uint8_t* bytes, size_t n, size_t* size, cha
     return r;
 }
 
+// Rescue3dmFile (#2019): the object records of an archive whose chunks fit together, one
+// verdict byte each: 0 right, 1 a wrong checksum, 2 cannot be read, 3 a class openNURBS does
+// not know, 4 not valid; then whether the archive lacks its layer, and its id. Should a record
+// leave the reader at another place than the next one, the archive is opened again there.
+// Fails when the archive without its objects cannot be read, or has a wrong checksum:
+// openNURBS refuses a file with one.
+uint8_t* nhd_check_objects(const uint8_t* bytes, size_t n, const uint64_t* starts, size_t count,
+                           size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        std::unique_ptr<BoundedReadArchive> a;
+        std::unique_ptr<ONX_Model> model;
+        const auto open = [&] {
+            model = std::make_unique<ONX_Model>();
+            a = std::make_unique<BoundedReadArchive>(n, bytes);
+            if (!model->IncrementalReadBegin(*a, true, 0, nullptr) || a->BadCRCCount() > 0 || !a->BeginRead3dmObjectTable())
+                throw std::runtime_error("the tables before the objects cannot be read");
+        };
+        Out o;
+        for (size_t i = 0; i < count; ++i) {
+            if (!a || a->CurrentPosition() != starts[i]) {
+                open();
+                const ON__UINT64 at = a->CurrentPosition();
+                if (starts[i] < at || !a->SeekForward(starts[i] - at))
+                    throw std::runtime_error("an object record is not in the object table");
+            }
+            const unsigned int bad = a->BadCRCCount(), critical = a->CriticalErrorCount();
+            ON_Object* raw = nullptr;
+            ON_3dmObjectAttributes attributes;
+            const int rc = a->Read3dmObject(&raw, &attributes, 0);
+            std::unique_ptr<ON_Object> object(raw);
+            uint8_t verdict = 0;
+            if (a->BadCRCCount() != bad) verdict = 1;
+            else if (rc == 3) verdict = 3;
+            else if (rc != 1 || a->CriticalErrorCount() != critical || !ON_Geometry::Cast(object.get())) verdict = 2;
+            else if (!object->IsValid()) verdict = 4;
+            o.u8(verdict);
+            o.u8(model->ComponentFromIndex(ON_ModelComponent::Type::Layer, attributes.m_layer_index).IsEmpty() ? 1 : 0);
+            o.id(attributes.m_uuid);
+        }
+        r = give(o.b, size);
+    });
+    return r;
+}
+
+// A model of archive version `version` that holds one layer, `name`.
+uint8_t* nhd_layer_archive(int version, const char* name, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        ONX_Model model;
+        model.AddDefaultLayer(ON_wString(name), ON_Color::Black);
+        ON_Write3dmBufferArchive a(0, max_stream, version, ON::Version());
+        if (!model.Write(a, version, nullptr)) throw std::runtime_error("openNURBS cannot write a layer for this version");
+        const auto* d = static_cast<const uint8_t*>(a.Buffer());
+        r = give(Bytes(d, d + a.SizeOfArchive()), size);
+    });
+    return r;
+}
+
+// Whether openNURBS opens the archive: ONX_Model::Read refuses one wrong checksum anywhere.
+int nhd_archive_opens(const uint8_t* bytes, size_t n, int* opens, char** error) {
+    return guard(error, [&] {
+        BoundedReadArchive a(n, bytes);
+        ONX_Model model;
+        *opens = model.Read(a, nullptr) ? 1 : 0;
+    });
+}
+
 uint8_t* nhd_geometry_what(const uint8_t* bytes, size_t n, size_t* size, char** error) {
     uint8_t* r = nullptr;
     guard(error, [&] {

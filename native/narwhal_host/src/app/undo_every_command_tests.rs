@@ -188,6 +188,9 @@ fn files(wanted: bool) -> Files {
     }
     let styles = dir.join("styles.3dm");
     narwhal_host_document::testing::write_styles_fixture(&styles, false).ok();
+    // without its end: Rescue3dmFile
+    let model = include_bytes!("../../tests/fixtures/import_3dm/reference.3dm");
+    std::fs::write(dir.join("damaged.3dm"), &model[..model.len() - 20]).unwrap();
     let png = crate::document::encode_png(40, 20, &rgba).unwrap();
     std::fs::write(dir.join("block.png"), png).unwrap();
     Files(dir.to_string_lossy().replace('\\', "/"))

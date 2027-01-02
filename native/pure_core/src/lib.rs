@@ -253,6 +253,7 @@ pub mod reduce_polyline;
 pub mod remove_control_point;
 pub mod remove_join_cv;
 pub mod remove_knot;
+pub mod rescue_3dm;
 pub mod revolve_options;
 pub mod ribbon;
 pub mod select_volume;

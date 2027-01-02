@@ -30,6 +30,8 @@ pub(super) enum DocPrompt {
     Workspace(Option<super::workspaces::Choice>),
     /// `ImportAnnotationStyles`: its option, then a file (`import_styles`).
     ImportStyles { overwrite: bool },
+    /// `Rescue3dmFile`: the file (`rescue`).
+    Rescue,
     /// `Layout`: its options and the page's name (`layouts`).
     Layout(super::layouts::NewPage),
     /// `Layouts`: what to do, to which page, and what it becomes (`layouts`).
@@ -115,6 +117,9 @@ impl App {
         if word.eq_ignore_ascii_case(super::import_styles::NAME) {
             return Some(self.import_styles_command(typed));
         }
+        if word.eq_ignore_ascii_case(super::rescue::NAME) {
+            return Some(self.rescue_command(typed));
+        }
         if word.eq_ignore_ascii_case(super::layouts::LAYOUT) {
             return Some(self.layout_command(typed));
         }
@@ -175,6 +180,7 @@ impl App {
             Some(DocPrompt::Revert(p)) => super::revert::question_of(p),
             Some(DocPrompt::Workspace(c)) => App::workspace_question(*c),
             Some(DocPrompt::ImportStyles { overwrite }) => App::import_styles_question(*overwrite),
+            Some(DocPrompt::Rescue) => super::rescue::QUESTION.into(),
             Some(DocPrompt::Layout(p)) => self.layout_question(p),
             Some(DocPrompt::Layouts(m)) => self.layouts_question(m),
             Some(DocPrompt::NamedSel(NamedAsk::Exists(n))) => {
@@ -204,6 +210,7 @@ impl App {
             Some(DocPrompt::Units(_)) => "Units cancelled".into(),
             Some(DocPrompt::Revert(_)) => "Revert cancelled".into(),
             Some(DocPrompt::ImportStyles { .. }) => "ImportAnnotationStyles cancelled".into(),
+            Some(DocPrompt::Rescue) => "Rescue3dmFile cancelled".into(),
             Some(DocPrompt::Layout(_)) => "Layout cancelled".into(),
             Some(DocPrompt::Layouts(_)) => "Layouts cancelled".into(),
             _ => "Cancelled".into(),
@@ -225,6 +232,7 @@ impl App {
             DocPrompt::Revert(p) => self.revert_input(p, line),
             DocPrompt::Workspace(c) => self.workspace_input(c, line),
             DocPrompt::ImportStyles { overwrite } => self.import_styles_input(overwrite, line),
+            DocPrompt::Rescue => self.rescue_input(line),
             DocPrompt::Layout(p) => self.layout_input(p, line),
             DocPrompt::Layouts(m) => self.layouts_input(m, line),
             DocPrompt::NamedSel(ask) => self.named_sel_input(ask, line),

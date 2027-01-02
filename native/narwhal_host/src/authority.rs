@@ -18,7 +18,7 @@
 use crate::document::{Face, Geometry, NurbsCurve, NurbsSurface, Object, TextMask};
 use narwhal_host_document as hd;
 
-mod import_3dm;
+pub(crate) mod import_3dm;
 use std::path::{Path, PathBuf};
 
 /// Attributes for one NEW object of the next edit (Python `add_geometry`'s name and

@@ -276,6 +276,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Layer", "Show the Layers panel; -Layer types a name to create a layer, or Rename OldName->NewName, Current <name>, Delete <name>."),
     ("LayerBook", "Page through the layers, showing the objects of one layer at a time."),
     ("ImportAnnotationStyles", "Copy the annotation styles of a .3dm file into this document; Overwrite=Yes replaces styles of the same name, No keeps them."),
+    ("Rescue3dmFile", "Add the objects that can still be read in a damaged .3dm file to this document; the file itself is never changed."),
     ("LayerStateManager", "Save, restore, rename, delete, list, or import layer states from the command line; panel UI pending."),
     ("Layout", "Add a layout page with a name and a size: Width, Height, Units. Details are not implemented yet."),
     ("Layouts", "List the layout pages, or rename, move, copy or delete one."),

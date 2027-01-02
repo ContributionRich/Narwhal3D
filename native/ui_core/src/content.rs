@@ -965,6 +965,7 @@ const NATIVE_MENU_ROWS: &[(&str, &str, &str, &str)] = &[
     ("Analyze", "Inspect", "zoomnonmanifold", "Zoom to Non-Manifold Edges"),
     ("Tools", "Document Settings and Maintenance", "audit", "Audit"),
     ("Tools", "Document Settings and Maintenance", "modelbasepoint", "Model Base Point"),
+    ("Tools", "Document Settings and Maintenance", "rescue3dmfile", "Rescue 3DM File..."),
     ("Help", "", "systeminfo", "System Information"),
     ("Help", "", "about", "About"),
 ];

@@ -194,6 +194,7 @@ mod project;
 mod rebuild_nonuniform;
 mod ref_snap;
 mod repeat_info;
+mod rescue;
 mod revert;
 mod revolved_hole;
 mod round_hole;
@@ -1582,6 +1583,8 @@ pub const HOST_RUN_COMMANDS: &[&str] = &[
     "BlockResetScale",
     "Hatch",
     "ImportAnnotationStyles",
+    // Rescue3dmFile (#2019): `rescue`.
+    "Rescue3dmFile",
     "LayerStateManager",
     "Layout",
     "Layouts",
@@ -2419,6 +2422,7 @@ pub const HOST_DISPATCH_KEYS: &[&str] = &[
     "isolate",
     "joincopy",
     "importannotationstyles",
+    "rescue3dmfile",
     "layerstatemanager",
     "layout",
     "layouts",
@@ -4092,20 +4096,25 @@ impl App {
             self.scene.selected.clear();
             self.scene.rebuild();
             if word == "import" {
-                let arrived: Vec<[u8; 16]> = self
-                    .scene
-                    .doc
-                    .objects
-                    .iter()
-                    .map(|o| o.id)
-                    .filter(|id| !before.contains(id))
-                    .collect();
-                self.scene.reselect(&arrived);
-                // The command loop rebuilds after a file command; keep them selected.
-                self.scene.keep_after_rebuild = arrived;
+                self.select_arrived(&before);
             }
         }
         Ok(done)
+    }
+
+    /// Selects the objects that are not in `before`.
+    fn select_arrived(&mut self, before: &std::collections::HashSet<[u8; 16]>) {
+        let arrived: Vec<[u8; 16]> = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .map(|o| o.id)
+            .filter(|id| !before.contains(id))
+            .collect();
+        self.scene.reselect(&arrived);
+        // The command loop rebuilds after a file command; keep them selected.
+        self.scene.keep_after_rebuild = arrived;
     }
 
     fn open_file(&mut self, path: Option<std::path::PathBuf>) -> Result<String, String> {

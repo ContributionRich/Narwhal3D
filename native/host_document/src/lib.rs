@@ -64,6 +64,7 @@ mod open_parity;
 mod purge;
 pub use purge::PurgeTable;
 mod recipe;
+pub mod rescue;
 
 use narwhal_document_core::{png::Rgba, preview};
 use std::collections::{BTreeSet, HashMap};
